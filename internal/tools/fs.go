@@ -333,12 +333,7 @@ func resolvePath(workspace, p string) (string, error) {
 	}
 	// Resolve symlinks for the target (or its parent, for a new file) so a
 	// symlink inside the workspace cannot escape it.
-	check := abs
-	if real, err := filepath.EvalSymlinks(abs); err == nil {
-		check = real
-	} else {
-		check = evalNearest(abs)
-	}
+	check := evalNearest(abs)
 	if !within(root, check) {
 		return "", fmt.Errorf("path %q resolves outside workspace %s", p, workspace)
 	}
