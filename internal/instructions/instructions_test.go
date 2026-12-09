@@ -71,3 +71,15 @@ func TestSharedBudget(t *testing.T) {
 		t.Fatalf("%v %v %v", got, w, err)
 	}
 }
+
+func TestInstructionReadWarnings(t *testing.T) {
+	dir := t.TempDir()
+	bad := filepath.Join(dir, "unreadable-as-file")
+	if err := os.Mkdir(bad, 0700); err != nil {
+		t.Fatal(err)
+	}
+	sections, warnings, err := Load(dir, []string{bad, filepath.Join(dir, "missing")}, 10)
+	if err != nil || len(sections) != 0 || len(warnings) != 1 || !strings.Contains(warnings[0], bad) {
+		t.Fatalf("%v %v %v", sections, warnings, err)
+	}
+}
