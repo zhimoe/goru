@@ -48,7 +48,6 @@ func (h *emitterHub) Emit(ev Event) {
 	}
 }
 
-// Notice emits a notice event.
 func (h *emitterHub) Notice(text string) {
 	if text == "" {
 		return

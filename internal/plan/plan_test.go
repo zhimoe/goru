@@ -23,3 +23,13 @@ func TestBoardUpdate(t *testing.T) {
 		t.Fatal("expected empty plan error")
 	}
 }
+
+func TestTrimPreservesNonbreakingSpace(t *testing.T) {
+	b := New()
+	if err := b.Update([]Step{{Step: " \t\u00a0x\u00a0\r\n"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.Steps()[0].Step; got != "\u00a0x\u00a0" {
+		t.Fatalf("%q", got)
+	}
+}

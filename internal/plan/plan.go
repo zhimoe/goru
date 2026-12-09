@@ -2,6 +2,7 @@ package plan
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 )
 
@@ -49,7 +50,7 @@ func (b *Board) Update(steps []Step) error {
 	}
 	clean := make([]Step, 0, len(steps))
 	for i, s := range steps {
-		s.Step = trim(s.Step)
+		s.Step = strings.Trim(s.Step, " \t\n\r")
 		if s.Step == "" {
 			return fmt.Errorf("plan step %d is empty", i+1)
 		}
@@ -75,18 +76,4 @@ func (b *Board) Steps() []Step {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return append([]Step(nil), b.steps...)
-}
-
-func trim(s string) string {
-	for len(s) > 0 && (s[0] == ' ' || s[0] == '\t' || s[0] == '\n' || s[0] == '\r') {
-		s = s[1:]
-	}
-	for len(s) > 0 {
-		c := s[len(s)-1]
-		if c != ' ' && c != '\t' && c != '\n' && c != '\r' {
-			break
-		}
-		s = s[:len(s)-1]
-	}
-	return s
 }
