@@ -70,15 +70,23 @@ func TestPolicyPrecedenceAndSessionGrant(t *testing.T) {
 
 func TestPhase3ReadOnlyTools(t *testing.T) {
 	ro := NewPolicy(config.PermissionsConfig{}, config.ApprovalReadOnly)
-	for _, tool := range []string{"task", "web_fetch", "web_search", "bash_output", "kill_shell"} {
+	for _, tool := range []string{"task", "bash_output", "kill_shell"} {
 		if err := ro.Authorize(context.Background(), req(tool), nil); err != nil {
 			t.Fatalf("read-only should allow %s: %v", tool, err)
 		}
 	}
 	auto := NewPolicy(config.PermissionsConfig{}, config.ApprovalAutoEdit)
-	for _, tool := range []string{"task", "web_fetch", "web_search", "bash_output", "kill_shell"} {
+	for _, tool := range []string{"task", "bash_output", "kill_shell"} {
 		if err := auto.Authorize(context.Background(), req(tool), nil); err != nil {
 			t.Fatalf("auto-edit should allow %s: %v", tool, err)
+		}
+	}
+	for _, tool := range []string{"web_fetch", "web_search"} {
+		if err := ro.Authorize(t.Context(), req(tool), nil); err == nil {
+			t.Fatalf("read-only should prompt for %s without an explicit rule", tool)
+		}
+		if err := ro.Authorize(t.Context(), req(tool), AutoApprover{}); err != nil {
+			t.Fatalf("read-only should allow an approved %s: %v", tool, err)
 		}
 	}
 }
@@ -102,8 +110,11 @@ func TestApprovalModes(t *testing.T) {
 	}
 
 	auto := NewPolicy(cfg, "accept-edits")
-	if err := auto.Authorize(ctx, req("write_file"), nil); err != nil {
-		t.Fatalf("auto-edit write: %v", err)
+	if err := auto.Authorize(ctx, req("write_file"), nil); err == nil {
+		t.Fatal("auto-edit must respect explicit approval rules")
+	}
+	if err := auto.Authorize(ctx, req("edit_file"), nil); err != nil {
+		t.Fatalf("auto-edit default edit: %v", err)
 	}
 	if err := auto.Authorize(ctx, req("run_command"), nil); err == nil {
 		t.Fatal("auto-edit should ask for command")
@@ -122,5 +133,46 @@ func TestApprovalModes(t *testing.T) {
 	full.SetMode(config.ApprovalAsk)
 	if full.Mode() != config.ApprovalAsk {
 		t.Fatalf("mode = %q", full.Mode())
+	}
+}
+
+func TestScopedApprovals(t *testing.T) {
+	p := NewPolicy(config.PermissionsConfig{
+		CommandRules: []config.CommandRule{
+			{Prefix: []string{"go", "test"}, Action: "allow"},
+		},
+		PathRules: []config.PathRule{
+			{Tool: "write_file", Path: "private/**", Action: "deny"},
+		},
+	}, config.ApprovalAutoEdit)
+	ctx := t.Context()
+	cmd := func(command, cwd string) ApprovalRequest {
+		return ApprovalRequest{ToolName: "run_command", Args: map[string]any{"command": command, "cwd": cwd}}
+	}
+	if err := p.Authorize(ctx, cmd("go test ./...", "."), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Authorize(ctx, cmd("go testing", "."), nil); err == nil {
+		t.Fatal("command prefix matched a partial word")
+	}
+	r := cmd("gofmt main.go", ".")
+	if err := p.Authorize(ctx, r, &fakeApprover{decision: DecisionAllowSession}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Authorize(ctx, r, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Authorize(ctx, cmd("gofmt main.go", "other"), nil); err == nil {
+		t.Fatal("session approval applied to a different directory")
+	}
+	p.RevokeSession("run_command")
+	if err := p.Authorize(ctx, r, nil); err == nil {
+		t.Fatal("revoked grant still active")
+	}
+	if err := p.Authorize(ctx, ApprovalRequest{ToolName: "write_file", Path: "private/nested/file"}, AutoApprover{}); err == nil {
+		t.Fatal("deny rule did not cover nested path")
+	}
+	if err := p.Authorize(WithReadOnly(ctx), ApprovalRequest{ToolName: "write_file", Path: "src/file"}, AutoApprover{}); err == nil {
+		t.Fatal("read-only turn approved writes")
 	}
 }

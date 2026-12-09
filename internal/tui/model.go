@@ -4,24 +4,29 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/textarea"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/glamour/v2"
+	"google.golang.org/genai"
 
 	"github.com/zhimoe/aglet/internal/agent"
-	"github.com/zhimoe/aglet/internal/commands"
 	"github.com/zhimoe/aglet/internal/config"
 	"github.com/zhimoe/aglet/internal/permissions"
 	"github.com/zhimoe/aglet/internal/plan"
+	"github.com/zhimoe/aglet/internal/textutil"
 )
 
 // Config is the immutable setup passed to the TUI model.
 type Config struct {
 	Runtime      *agent.Runtime
+	Context      context.Context
+	MCPConfig    func() (map[string]config.MCPServerConfig, error)
 	Profile      string
 	ModelName    string
 	SessionID    string
@@ -57,8 +62,14 @@ type item struct {
 }
 
 type approvalState struct {
-	req  permissions.ApprovalRequest
-	resp chan permissions.Decision
+	req    permissions.ApprovalRequest
+	resp   chan permissions.Decision
+	offset int
+}
+
+type queuedPrompt struct {
+	text   string
+	images []*genai.Part
 }
 
 // Model is the Bubble Tea model.
@@ -72,13 +83,24 @@ type Model struct {
 	width  int
 	height int
 
-	items        []*item
-	usage        agent.Usage
-	planSteps    []plan.Step
-	pending      *approvalState
-	queue        []*approvalState
-	approvalMode string
-	sessionID    string
+	items          []*item
+	usage          agent.Usage
+	planSteps      []plan.Step
+	pending        *approvalState
+	queue          []*approvalState
+	approvalMode   string
+	inputHistory   []string
+	historyIndex   int
+	draft          string
+	followups      []queuedPrompt
+	images         []*genai.Part
+	collapsedTools bool
+	switching      bool
+	latestPrompt   int32
+	started        time.Time
+	elapsed        time.Duration
+	reviewMode     bool
+	sessionID      string
 
 	mdRenderer *glamour.TermRenderer
 	mdWidth    int
@@ -88,7 +110,6 @@ type Model struct {
 	ch     <-chan agent.Event
 	shell  <-chan shellEvent
 	cancel context.CancelFunc
-	err    error
 }
 
 type eventMsg struct {
@@ -134,6 +155,7 @@ func NewModel(cfg Config) *Model {
 	for _, ev := range cfg.History {
 		m.applyEvent(ev)
 	}
+	m.historyIndex = len(m.inputHistory)
 	if len(m.items) == 0 {
 		m.items = append(m.items, &item{
 			kind: itemInfo,
@@ -155,6 +177,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = msg.Width, msg.Height
 		m.layout()
 		return m, nil
+	case tea.MouseWheelMsg:
+		if m.pending != nil {
+			switch msg.Mouse().Button {
+			case tea.MouseWheelUp:
+				m.scrollApproval(-3)
+			case tea.MouseWheelDown:
+				m.scrollApproval(3)
+			}
+			return m, nil
+		}
+		var cmd tea.Cmd
+		m.vp, cmd = m.vp.Update(msg)
+		return m, cmd
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 	case tea.PasteMsg:
@@ -166,6 +201,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.sp, cmd = m.sp.Update(msg)
 		return m, cmd
 	case approvalRequestMsg:
+		if msg.ctx != nil && msg.ctx.Err() != nil {
+			return m, nil
+		}
 		st := &approvalState{req: msg.req, resp: msg.resp}
 		if m.pending == nil {
 			m.pending = st
@@ -174,37 +212,32 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.refresh()
 		return m, nil
+	case approvalCanceledMsg:
+		if m.pending != nil && m.pending.resp == msg.resp {
+			m.respondPending(permissions.DecisionDeny)
+		} else {
+			m.queue = slices.DeleteFunc(m.queue, func(st *approvalState) bool { return st.resp == msg.resp })
+		}
+		return m, nil
 	case eventMsg:
 		if msg.run != m.runID {
 			return m, nil
 		}
 		m.applyEvent(msg.ev)
 		if msg.ev.Type == agent.EventDone {
-			m.busy = false
-			if m.cancel != nil {
-				m.cancel()
-			}
-			m.cancel = nil
-			m.markNotStreaming()
-			m.refresh()
-			return m, nil
+			return m, m.finishRun()
 		}
 		m.refresh()
 		return m, waitForEvent(m.ch, msg.run)
 	case streamClosedMsg:
 		if msg.run == m.runID {
-			m.busy = false
-			m.cancel = nil
-			m.markNotStreaming()
-			m.refresh()
+			return m, m.finishRun()
 		}
 		return m, nil
 	case shellEventMsg:
 		if msg.event.run != m.runID {
 			return m, nil
 		}
-		m.busy = false
-		m.cancel = nil
 		ev := msg.event
 		status := "ok"
 		if ev.err != nil || ev.timedOut || ev.exitCode != 0 {
@@ -221,9 +254,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			kind: itemTool, toolName: "run_command", toolArgs: ev.command,
 			toolStatus: status, toolOutput: output,
 		})
-		m.markNotStreaming()
-		m.refresh()
-		return m, nil
+		return m, m.finishRun()
 	case sessionsMsg:
 		if msg.err != nil {
 			m.items = append(m.items, &item{kind: itemError, text: msg.err.Error()})
@@ -234,7 +265,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			b.WriteString("Sessions (newest first):\n")
 			for i := len(msg.infos) - 1; i >= 0; i-- {
 				in := msg.infos[i]
-				fmt.Fprintf(&b, "  %s  %s  %d events  %s\n", in.ID, in.UpdatedAt.Format("2006-01-02 15:04"), in.Events, in.Preview)
+				label := in.ID
+				if in.Name != "" {
+					label += " (" + in.Name + ")"
+				}
+				fmt.Fprintf(&b, "  %s  %s  %d events  %s\n", label, in.UpdatedAt.Format("2006-01-02 15:04"), in.Events, in.Preview)
 			}
 			b.WriteString("Use /resume <id> to switch.")
 			m.items = append(m.items, &item{kind: itemInfo, text: b.String()})
@@ -242,6 +277,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.refresh()
 		return m, nil
 	case resumedMsg:
+		m.switching = false
 		if msg.err != nil {
 			m.items = append(m.items, &item{kind: itemError, text: msg.err.Error()})
 			m.refresh()
@@ -250,6 +286,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.sessionID = msg.id
 		m.cfg.SessionID = msg.id
 		m.items = nil
+		m.images = nil
+		m.inputHistory = nil
 		m.planSteps = nil
 		m.usage = agent.Usage{}
 		m.mdRenderer = nil
@@ -263,6 +301,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.applyEvent(ev)
 			}
 			m.items = append(m.items, &item{kind: itemInfo, text: "resumed session " + msg.id})
+		}
+		m.historyIndex = len(m.inputHistory)
+		m.draft = ""
+		m.vp.GotoBottom()
+		m.refresh()
+		return m, nil
+	case mcpReloadedMsg:
+		m.switching = false
+		if msg.err != nil {
+			m.items = append(m.items, &item{kind: itemError, text: msg.err.Error()})
+		} else {
+			m.items = append(m.items, &item{kind: itemInfo, text: "MCP servers reloaded"})
 		}
 		m.refresh()
 		return m, nil
@@ -289,11 +339,20 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.respondPending(permissions.DecisionAllowOnce)
 		case "a", "A":
 			m.respondPending(permissions.DecisionAllowSession)
+		case "up":
+			m.scrollApproval(-1)
+		case "down":
+			m.scrollApproval(1)
+		case "pgup":
+			m.scrollApproval(-max(1, m.approvalRows()-1))
+		case "pgdown":
+			m.scrollApproval(max(1, m.approvalRows()-1))
 		case "n", "N", "esc":
 			m.respondPending(permissions.DecisionDeny)
 		case "ctrl+c":
 			m.respondPending(permissions.DecisionDeny)
 			m.cancelRun()
+			return m, m.startNextPrompt()
 		}
 		return m, nil
 	}
@@ -302,31 +361,35 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+c":
 		if m.busy {
 			m.cancelRun()
-			return m, nil
+			return m, m.startNextPrompt()
 		}
 		m.denyAll()
 		return m, tea.Quit
 	case "esc":
 		if m.busy {
 			m.cancelRun()
-		} else {
-			m.ta.Reset()
+			return m, m.startNextPrompt()
 		}
+		m.resetInput()
+		return m, nil
+	case "up", "down":
+		if m.recallInput(msg.String()) {
+			return m, nil
+		}
+	case "tab":
+		m.completeInput()
 		return m, nil
 	case "enter":
 		text := strings.TrimSpace(m.ta.Value())
-		if text == "" {
+		if (text == "" && len(m.images) == 0) || m.switching {
 			return m, nil
 		}
-		if strings.HasPrefix(text, "!") {
-			if m.busy {
+		if command, shell := strings.CutPrefix(text, "!"); shell {
+			command = strings.TrimSpace(command)
+			if m.busy || command == "" {
 				return m, nil
 			}
-			command := strings.TrimSpace(text[1:])
-			if command == "" {
-				return m, nil
-			}
-			m.ta.Reset()
+			m.rememberInput(text)
 			m.items = append(m.items, &item{kind: itemUser, text: "!" + command})
 			m.busy = true
 			m.markNotStreaming()
@@ -334,18 +397,21 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, m.startShell(command)
 		}
 		if strings.HasPrefix(text, "/") {
-			m.ta.Reset()
+			m.rememberInput(text)
 			return m.handleSlash(text)
 		}
 		if m.busy {
+			if len(m.followups) < 16 {
+				m.followups = append(m.followups, queuedPrompt{text: text, images: m.images})
+				m.images = nil
+				m.rememberInput(text)
+			}
 			return m, nil
 		}
-		m.ta.Reset()
-		m.items = append(m.items, &item{kind: itemUser, text: text})
-		m.busy = true
-		m.markNotStreaming()
-		m.refresh()
-		return m, m.startRun(text)
+		m.rememberInput(text)
+		prompt := queuedPrompt{text: text, images: m.images}
+		m.images = nil
+		return m, m.submitPrompt(prompt)
 	case "pgup", "pgdown":
 		var cmd tea.Cmd
 		m.vp, cmd = m.vp.Update(msg)
@@ -356,221 +422,67 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
-func (m *Model) handleSlash(text string) (tea.Model, tea.Cmd) {
-	text = strings.TrimSpace(text)
-	command, args, _ := strings.Cut(text, " ")
-	args = strings.TrimSpace(args)
-	switch command {
-	case "/quit", "/exit":
-		m.denyAll()
-		if m.cancel != nil {
-			m.cancel()
-		}
-		return m, tea.Quit
-	case "/clear":
-		m.items = nil
-		m.planSteps = nil
-		m.usage = agent.Usage{}
-		m.refresh()
-		return m, nil
-	case "/help":
-		m.items = append(m.items, &item{kind: itemInfo, text: `/help  /clear  /quit
-/sessions  /resume <id>  /new
-/skills  /agents  /commands  /status  /permissions  /mode <name>
-/plan [task]  /mcp  /diff  /review  /model
-/name args runs a custom command from .aglet/commands.
-!command runs a shell command; Enter sends; Ctrl+J newline; Esc cancels.`})
-		m.refresh()
-		return m, nil
-	case "/sessions":
-		m.items = append(m.items, &item{kind: itemInfo, text: "loading sessions..."})
-		m.refresh()
-		return m, loadSessionsCmd(m.cfg.Runtime)
-	case "/resume":
-		if m.busy {
-			m.items = append(m.items, &item{kind: itemInfo, text: "cancel the current run before switching sessions"})
-			m.refresh()
-			return m, nil
-		}
-		if args == "" {
-			m.items = append(m.items, &item{kind: itemInfo, text: "usage: /resume <session-id>"})
-			m.refresh()
-			return m, nil
-		}
-		m.items = append(m.items, &item{kind: itemInfo, text: "resuming " + args + "..."})
-		m.refresh()
-		return m, resumeSessionCmd(m.cfg.Runtime, args)
-	case "/new":
-		if m.busy {
-			m.items = append(m.items, &item{kind: itemInfo, text: "cancel the current run before creating a session"})
-			m.refresh()
-			return m, nil
-		}
-		m.items = append(m.items, &item{kind: itemInfo, text: "creating new session..."})
-		m.refresh()
-		return m, newSessionCmd(m.cfg.Runtime)
-	case "/skills":
-		list := m.cfg.Runtime.Skills()
-		if len(list) == 0 {
-			m.items = append(m.items, &item{kind: itemInfo, text: "no skills discovered"})
-		} else {
-			var b strings.Builder
-			b.WriteString("Skills:\n")
-			for _, s := range list {
-				fmt.Fprintf(&b, "  %s — %s\n", s.Name, s.Description)
-			}
-			m.items = append(m.items, &item{kind: itemInfo, text: strings.TrimRight(b.String(), "\n")})
-		}
-		m.refresh()
-		return m, nil
-	case "/agents":
-		list := m.cfg.Runtime.Subagents()
-		if len(list) == 0 {
-			m.items = append(m.items, &item{kind: itemInfo, text: "no subagents"})
-		} else {
-			var b strings.Builder
-			b.WriteString("Subagents:\n")
-			for _, def := range list {
-				tools := "all tools"
-				if len(def.Tools) > 0 {
-					tools = strings.Join(def.Tools, ", ")
-				}
-				fmt.Fprintf(&b, "  %s — %s (tools: %s)\n", def.Name, def.Description, tools)
-			}
-			b.WriteString("The model invokes these through the task tool.")
-			m.items = append(m.items, &item{kind: itemInfo, text: b.String()})
-		}
-		m.refresh()
-		return m, nil
-	case "/commands":
-		list := m.cfg.Runtime.Commands()
-		if len(list) == 0 {
-			m.items = append(m.items, &item{kind: itemInfo, text: "no custom commands (add .aglet/commands/*.md)"})
-		} else {
-			var b strings.Builder
-			b.WriteString("Commands:\n")
-			for _, cmd := range list {
-				hint := ""
-				if cmd.ArgumentHint != "" {
-					hint = " " + cmd.ArgumentHint
-				}
-				fmt.Fprintf(&b, "  /%s%s — %s\n", cmd.Name, hint, cmd.Description)
-			}
-			m.items = append(m.items, &item{kind: itemInfo, text: strings.TrimRight(b.String(), "\n")})
-		}
-		m.refresh()
-		return m, nil
-	case "/status":
-		m.items = append(m.items, &item{kind: itemInfo, text: fmt.Sprintf(
-			"profile: %s\nmodel: %s\nsession: %s\napproval mode: %s\ntokens: %d/%d/%d\nworkspace: %s",
-			m.cfg.Profile, m.cfg.ModelName, m.sessionID, m.approvalMode,
-			m.usage.Prompt, m.usage.Completion, m.usage.Total, m.cfg.Workspace)})
-		m.refresh()
-		return m, nil
-	case "/permissions":
-		m.items = append(m.items, &item{kind: itemInfo, text: "approval mode: " + m.approvalMode +
-			"\nuse /mode ask|read-only|auto-edit|full-auto"})
-		m.refresh()
-		return m, nil
-	case "/mode":
-		if m.busy {
-			m.items = append(m.items, &item{kind: itemInfo, text: "cancel the current run before changing approval mode"})
-			m.refresh()
-			return m, nil
-		}
-		if args == "" {
-			m.items = append(m.items, &item{kind: itemInfo, text: "approval mode: " + m.approvalMode})
-			m.refresh()
-			return m, nil
-		}
-		mode := config.NormalizeApprovalMode(args)
-		switch mode {
-		case config.ApprovalAsk, config.ApprovalReadOnly, config.ApprovalAutoEdit, config.ApprovalFullAuto:
-			m.approvalMode = mode
-			m.cfg.Runtime.SetApprovalMode(mode)
-			m.items = append(m.items, &item{kind: itemInfo, text: "approval mode: " + mode})
-		default:
-			m.items = append(m.items, &item{kind: itemError, text: "invalid mode: " + args})
-		}
-		m.refresh()
-		return m, nil
-	case "/plan":
-		if m.busy {
-			m.items = append(m.items, &item{kind: itemInfo, text: "cancel the current run before entering plan mode"})
-			m.refresh()
-			return m, nil
-		}
-		m.approvalMode = config.ApprovalReadOnly
-		m.cfg.Runtime.SetApprovalMode(config.ApprovalReadOnly)
-		if args == "" {
-			m.items = append(m.items, &item{kind: itemInfo, text: "plan mode: read-only. Describe a task, or use /plan <task>."})
-			m.refresh()
-			return m, nil
-		}
-		prompt := "Create a plan for the following task. Use update_plan and do not edit files.\n\n" + args
-		m.items = append(m.items, &item{kind: itemUser, text: "/plan " + args})
-		m.busy = true
-		m.markNotStreaming()
-		m.refresh()
-		return m, m.startRun(prompt)
-	case "/mcp":
-		list := m.cfg.Runtime.MCPTools()
-		if len(list) == 0 {
-			m.items = append(m.items, &item{kind: itemInfo, text: "no MCP tools"})
-		} else {
-			m.items = append(m.items, &item{kind: itemInfo, text: "MCP tools:\n  " + strings.Join(list, "\n  ")})
-		}
-		m.refresh()
-		return m, nil
-	case "/diff":
-		return m, gitDiffCmd(m.cfg.Workspace)
-	case "/review":
-		if m.busy {
-			return m, nil
-		}
-		m.approvalMode = config.ApprovalReadOnly
-		m.cfg.Runtime.SetApprovalMode(config.ApprovalReadOnly)
-		prompt := "Review the current uncommitted changes with git_diff. Report correctness issues, risks, and missing tests. Do not edit files."
-		m.items = append(m.items, &item{kind: itemUser, text: "/review"})
-		m.busy = true
-		m.markNotStreaming()
-		m.refresh()
-		return m, m.startRun(prompt)
-	case "/model":
-		m.items = append(m.items, &item{kind: itemInfo, text: "profile: " + m.cfg.Profile + "\nmodel: " + m.cfg.ModelName + "\nedit aglet.json to change models"})
-		m.refresh()
-		return m, nil
-	default:
-		if cmd, ok := commands.Find(m.cfg.Runtime.Commands(), strings.TrimPrefix(command, "/")); ok {
-			if m.busy {
-				m.items = append(m.items, &item{kind: itemInfo, text: "cancel the current run before running a command"})
-				m.refresh()
-				return m, nil
-			}
-			expanded := commands.Expand(cmd, args)
-			m.items = append(m.items, &item{kind: itemUser, text: text})
-			m.busy = true
-			m.markNotStreaming()
-			m.refresh()
-			return m, m.startRun(expanded)
-		}
-		m.items = append(m.items, &item{kind: itemInfo, text: "unknown command: " + text})
-		m.refresh()
-		return m, nil
+func (m *Model) submitPrompt(prompt queuedPrompt) tea.Cmd {
+	text := prompt.text
+	for _, image := range prompt.images {
+		text += " [image: " + image.InlineData.DisplayName + "]"
 	}
+	m.items = append(m.items, &item{kind: itemUser, text: strings.TrimSpace(text)})
+	m.busy = true
+	m.markNotStreaming()
+	m.refresh()
+	return m.startRun(prompt.text, prompt.images...)
 }
 
-func (m *Model) startRun(prompt string) tea.Cmd {
+func (m *Model) startNextPrompt() tea.Cmd {
+	if len(m.followups) == 0 {
+		return nil
+	}
+	text := m.followups[0]
+	m.followups = slices.Delete(m.followups, 0, 1)
+	return m.submitPrompt(text)
+}
+
+func (m *Model) finishRun() tea.Cmd {
+	m.reviewMode = false
+	m.busy = false
+	if m.cancel != nil {
+		m.cancel()
+	}
+	m.cancel = nil
+	if !m.started.IsZero() {
+		m.elapsed = time.Since(m.started)
+		m.started = time.Time{}
+	}
+	m.denyAll()
+	m.markNotStreaming()
+	m.refresh()
+	return m.startNextPrompt()
+}
+
+func (m *Model) runContext() (context.Context, context.CancelFunc) {
+	parent := m.cfg.Context
+	if parent == nil {
+		parent = context.Background()
+	}
+	m.started = time.Now()
+	return context.WithCancel(parent)
+}
+
+func (m *Model) startRun(prompt string, images ...*genai.Part) tea.Cmd {
 	m.runID++
 	run := m.runID
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := m.runContext()
+	if m.reviewMode {
+		ctx = permissions.WithReadOnly(ctx)
+	}
 	m.cancel = cancel
 	ch := make(chan agent.Event, 256)
 	m.ch = ch
 
 	go func() {
 		defer close(ch)
-		_ = m.cfg.Runtime.Run(ctx, prompt, func(ev agent.Event) {
+		_ = m.cfg.Runtime.RunWithImages(ctx, prompt, images, func(ev agent.Event) {
 			select {
 			case ch <- ev:
 			case <-ctx.Done():
@@ -583,7 +495,7 @@ func (m *Model) startRun(prompt string) tea.Cmd {
 func (m *Model) startShell(command string) tea.Cmd {
 	m.runID++
 	run := m.runID
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := m.runContext()
 	m.cancel = cancel
 	m.shell = startShellRun(m.cfg.Runtime, command, run, ctx)
 	return waitShell(m.shell, run)
@@ -600,12 +512,17 @@ func waitForEvent(ch <-chan agent.Event, run int) tea.Cmd {
 }
 
 func (m *Model) cancelRun() {
-	m.denyAll()
 	if m.cancel != nil {
 		m.cancel()
 	}
+	m.denyAll()
 	m.cancel = nil
 	m.busy = false
+	m.reviewMode = false
+	if !m.started.IsZero() {
+		m.elapsed = time.Since(m.started)
+		m.started = time.Time{}
+	}
 	m.runID++
 	m.markNotStreaming()
 	m.items = append(m.items, &item{kind: itemInfo, text: "cancelled"})
@@ -649,6 +566,7 @@ func (m *Model) applyEvent(ev agent.Event) {
 	switch ev.Type {
 	case agent.EventTextDelta:
 		if ev.Author == "user" {
+			m.inputHistory = append(m.inputHistory, ev.Text)
 			m.items = append(m.items, &item{kind: itemUser, text: ev.Text})
 			return
 		}
@@ -690,13 +608,13 @@ func (m *Model) applyEvent(ev agent.Event) {
 		m.markNotStreaming()
 	case agent.EventUsage:
 		if ev.Usage != nil {
+			m.latestPrompt = ev.Usage.Prompt
 			m.usage.Prompt += ev.Usage.Prompt
 			m.usage.Completion += ev.Usage.Completion
 			m.usage.Total += ev.Usage.Total
 		}
 	case agent.EventError:
 		if ev.Err != nil {
-			m.err = ev.Err
 			m.items = append(m.items, &item{kind: itemError, text: ev.Err.Error()})
 			m.markNotStreaming()
 		}
@@ -745,17 +663,9 @@ func (m *Model) layout() {
 	if m.width <= 0 || m.height <= 0 {
 		return
 	}
-	inputH := m.ta.Height()
-	if inputH <= 0 {
-		inputH = 3
-	}
-	m.ta.SetWidth(max(20, m.width))
-	vpHeight := m.height - inputH - 5
-	if vpHeight < 3 {
-		vpHeight = 3
-	}
-	m.vp.SetWidth(max(20, m.width))
-	m.vp.SetHeight(vpHeight)
+	m.ta.SetWidth(max(1, m.width))
+	m.ta.SetHeight(min(3, max(1, m.height-3)))
+	m.vp.SetWidth(max(1, m.width))
 	m.mdRenderer = nil
 	m.mdWidth = 0
 	for _, it := range m.items {
@@ -766,8 +676,18 @@ func (m *Model) layout() {
 }
 
 func (m *Model) refresh() {
+	follow := m.vp.AtBottom()
+	if m.height > 0 {
+		bottomHeight := m.ta.Height()
+		if m.pending != nil {
+			bottomHeight = lipglossHeight(m.renderApproval())
+		}
+		m.vp.SetHeight(max(1, m.height-bottomHeight-2))
+	}
 	m.vp.SetContent(m.renderTranscript())
-	m.vp.GotoBottom()
+	if follow {
+		m.vp.GotoBottom()
+	}
 }
 
 func (m *Model) View() tea.View {
@@ -778,12 +698,19 @@ func (m *Model) View() tea.View {
 	if m.pending != nil {
 		bottom = m.renderApproval()
 	}
-	content := strings.Join([]string{header, vpView, status, bottom}, "\n")
+	panels := []string{header, vpView, status, bottom}
+	cursorY := lipglossHeight(header) + lipglossHeight(vpView) + lipglossHeight(status)
+	if m.height > 0 && m.height < len(panels) {
+		panels = panels[len(panels)-m.height:]
+		cursorY = max(0, m.height-1)
+	}
+	content := strings.Join(panels, "\n")
 	v := tea.NewView(content)
 	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion
 	if m.pending == nil {
 		if c := m.ta.Cursor(); c != nil {
-			c.Y += lipglossHeight(header) + lipglossHeight(vpView) + lipglossHeight(status)
+			c.Y += cursorY
 			v.Cursor = c
 		}
 	}
@@ -795,9 +722,5 @@ func compactArgs(v map[string]any) string {
 	if err != nil {
 		return fmt.Sprint(v)
 	}
-	s := string(b)
-	if len(s) > 300 {
-		s = s[:300] + "..."
-	}
-	return s
+	return textutil.ClipBytes(string(b), 300, "...")
 }

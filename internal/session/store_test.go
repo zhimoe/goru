@@ -2,7 +2,9 @@ package session
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"google.golang.org/adk/v2/session"
@@ -52,5 +54,50 @@ func TestListPreview(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("session %s missing: %#v", id1, infos)
+	}
+}
+
+func TestConcurrentStoreOpenAndLatest(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sessions.db")
+	const instances = 4
+	var wg sync.WaitGroup
+	ready := make(chan struct{})
+	for i := range instances {
+		wg.Go(func() {
+			<-ready
+			s, err := Open(path, "", "")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer s.Close()
+			if _, err := s.Ensure(t.Context(), fmt.Sprint(i)); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	close(ready)
+	wg.Wait()
+
+	s, err := Open(path, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var journal string
+	var busy int
+	if err := s.DB.Raw("PRAGMA journal_mode").Scan(&journal).Error; err != nil || journal != "wal" {
+		t.Fatalf("journal mode = %q, %v", journal, err)
+	}
+	if err := s.DB.Raw("PRAGMA busy_timeout").Scan(&busy).Error; err != nil || busy != 5000 {
+		t.Fatalf("busy timeout = %d, %v", busy, err)
+	}
+	infos, err := s.List(t.Context())
+	if err != nil || len(infos) != instances {
+		t.Fatalf("sessions = %v, %v", infos, err)
+	}
+	id, err := s.LatestID(t.Context())
+	if err != nil || id != infos[len(infos)-1].ID {
+		t.Fatalf("latest = %q, %v", id, err)
 	}
 }

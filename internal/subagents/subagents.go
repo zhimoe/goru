@@ -13,6 +13,7 @@ import (
 
 	"github.com/zhimoe/aglet/internal/config"
 	"github.com/zhimoe/aglet/internal/frontmatter"
+	"github.com/zhimoe/aglet/internal/textutil"
 )
 
 // Definition describes a subagent role.
@@ -177,9 +178,7 @@ func parse(path string, data []byte, maxBytes int) (Definition, error) {
 		return Definition{}, fmt.Errorf("invalid subagent name %q", name)
 	}
 	body := strings.TrimSpace(doc.Body)
-	if len(body) > maxBytes {
-		body = body[:maxBytes] + "\n...[truncated]"
-	}
+	body = textutil.ClipBytes(body, maxBytes, textutil.Truncation)
 	desc := strings.TrimSpace(fm.Description)
 	if desc == "" {
 		for line := range strings.SplitSeq(body, "\n") {

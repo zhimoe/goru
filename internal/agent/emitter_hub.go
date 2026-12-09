@@ -1,6 +1,13 @@
 package agent
 
-import "sync"
+import (
+	"context"
+	"log/slog"
+	"strings"
+	"sync"
+
+	"github.com/zhimoe/aglet/internal/textutil"
+)
 
 // emitterHub serializes events from the model loop, parallel tool callbacks,
 // hooks, and subagents into a single sink.
@@ -47,4 +54,45 @@ func (h *emitterHub) Notice(text string) {
 		return
 	}
 	h.Emit(Event{Type: EventNotice, Text: text})
+}
+
+// drainNotices is used when the TUI is ready to display startup warnings.
+func (h *emitterHub) drainNotices() []Event {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	events := make([]Event, 0, len(h.pending))
+	for _, message := range h.pending {
+		events = append(events, Event{Type: EventNotice, Text: message})
+	}
+	h.pending = nil
+	return events
+}
+
+type noticeLogger struct {
+	slog.Handler
+	hub *emitterHub
+}
+
+func (h noticeLogger) Handle(ctx context.Context, record slog.Record) error {
+	if record.Level >= slog.LevelWarn {
+		var message strings.Builder
+		message.WriteString(record.Message)
+		record.Attrs(func(attr slog.Attr) bool {
+			if attr.Key == "server" || attr.Key == "error" || attr.Key == "detail" {
+				message.WriteString(" · ")
+				message.WriteString(attr.Value.String())
+			}
+			return true
+		})
+		h.hub.Notice(textutil.ClipBytes(message.String(), 4096, "..."))
+	}
+	return h.Handler.Handle(ctx, record)
+}
+
+func (h noticeLogger) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return noticeLogger{Handler: h.Handler.WithAttrs(attrs), hub: h.hub}
+}
+
+func (h noticeLogger) WithGroup(name string) slog.Handler {
+	return noticeLogger{Handler: h.Handler.WithGroup(name), hub: h.hub}
 }

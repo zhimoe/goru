@@ -15,13 +15,14 @@ import (
 
 // Deps carries shared state for local tools.
 type Deps struct {
-	Workspace string
-	Policy    *permissions.Policy
-	Approver  permissions.Approver
-	Plan      *plan.Board
-	Skills    []skills.Skill
-	Jobs      *JobManager
-	Web       config.WebConfig
+	Workspace  string
+	Policy     *permissions.Policy
+	Approver   permissions.Approver
+	Plan       *plan.Board
+	Skills     []skills.Skill
+	Jobs       *JobManager
+	Web        config.WebConfig
+	LSPServers map[string]config.LSPServerConfig
 }
 
 // NewLocalTools constructs the built-in local tool set.
@@ -39,6 +40,8 @@ func NewLocalTools(deps Deps) ([]tool.Tool, error) {
 		newReadFileTool,
 		newWriteFileTool,
 		newEditFileTool,
+		newDeleteFileTool,
+		newMoveFileTool,
 		newListDirTool,
 		newGlobTool,
 		newGrepTool,
@@ -51,6 +54,9 @@ func NewLocalTools(deps Deps) ([]tool.Tool, error) {
 		newGitDiffTool,
 		newGitLogTool,
 		newGitCommitTool,
+	}
+	if len(deps.LSPServers) > 0 {
+		builders = append(builders, newLSPTool)
 	}
 	if deps.Web.FetchEnabledValue() {
 		builders = append(builders, newWebFetchTool)

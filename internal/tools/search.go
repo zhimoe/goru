@@ -3,16 +3,17 @@ package tools
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
+	"github.com/zhimoe/aglet/internal/textutil"
 	adkagent "google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/tool"
 	"google.golang.org/adk/v2/tool/functiontool"
@@ -56,21 +57,10 @@ func newGrepTool(deps Deps) (tool.Tool, error) {
 		if err != nil {
 			return grepResult{}, err
 		}
-		if out, ok, err := runRipgrep(ctx, abs, args); ok {
-			if err != nil {
-				return grepResult{}, err
-			}
-			matches, truncated := truncateUTF8(out, maxGrepBytes)
-			count := strings.Count(strings.TrimSpace(out), "\n") + 1
-			if strings.TrimSpace(out) == "" {
-				count = 0
-			}
-			if count > maxGrepMatches {
-				count = maxGrepMatches
-			}
-			return grepResult{Matches: matches, Count: count, Truncated: truncated}, nil
+		if out, ok, err := runRipgrep(ctx, deps.Workspace, abs, args); ok {
+			return out, err
 		}
-		return walkGrep(abs, args)
+		return walkGrep(ctx, deps.Workspace, abs, args)
 	}
 	return functiontool.New(functiontool.Config{
 		Name:        "grep",
@@ -78,39 +68,111 @@ func newGrepTool(deps Deps) (tool.Tool, error) {
 	}, handler)
 }
 
-func runRipgrep(ctx context.Context, abs string, args grepArgs) (string, bool, error) {
+// grepOutput retains complete match lines until the result limit. If a single
+// line would exceed the byte budget, its prefix is returned with a marker.
+type grepOutput struct {
+	buffer    limitedBuffer
+	count     int
+	truncated bool
+}
+
+func newGrepOutput() *grepOutput {
+	return &grepOutput{buffer: limitedBuffer{limit: maxGrepBytes + 1}}
+}
+
+func (o *grepOutput) Write(p []byte) (int, error) {
+	size := len(p)
+	for len(p) > 0 && !o.truncated {
+		if o.count >= maxGrepMatches {
+			o.truncated = true
+			break
+		}
+		line, rest, found := bytes.Cut(p, []byte{'\n'})
+		if found {
+			line = p[:len(line)+1]
+			o.count++
+		}
+		_, _ = o.buffer.Write(line)
+		o.truncated = o.buffer.truncated
+		p = rest
+	}
+	return size, nil
+}
+
+func (o *grepOutput) result() grepResult {
+	raw := strings.TrimSuffix(o.buffer.String(), "\n")
+	var normalized strings.Builder
+	for line := range strings.SplitSeq(raw, "\n") {
+		if normalized.Len() > 0 {
+			normalized.WriteByte('\n')
+		}
+		normalized.WriteString(strings.TrimPrefix(line, "./"))
+	}
+	out, cut := textutil.Bytes(normalized.String(), maxGrepBytes, textutil.Truncation)
+	if o.truncated && !cut && o.count < maxGrepMatches {
+		out += textutil.Truncation
+	}
+	count := strings.Count(raw, "\n")
+	if raw != "" {
+		count++
+	}
+	return grepResult{Matches: out, Count: count, Truncated: o.truncated || cut}
+}
+
+type ripgrepOutput struct {
+	*grepOutput
+	cancel context.CancelFunc
+}
+
+func (o ripgrepOutput) Write(p []byte) (int, error) {
+	n, err := o.grepOutput.Write(p)
+	if o.truncated {
+		o.cancel()
+	}
+	return n, err
+}
+
+func runRipgrep(ctx context.Context, workspace, abs string, args grepArgs) (grepResult, bool, error) {
 	rg, err := exec.LookPath("rg")
 	if err != nil {
-		return "", false, nil
+		return grepResult{}, false, nil
 	}
-	cmdArgs := []string{"--line-number", "--no-heading", "--color", "never", "--max-count", "50", "-e", args.Pattern}
+	rel, err := filepath.Rel(workspace, abs)
+	if err != nil {
+		return grepResult{}, true, err
+	}
+	cmdArgs := []string{"--no-config", "--line-number", "--with-filename", "--no-heading", "--color", "never", "--path-separator", "/", "-e", args.Pattern}
 	if args.IgnoreCase {
 		cmdArgs = append(cmdArgs, "-i")
 	}
 	if args.Glob != "" {
 		cmdArgs = append(cmdArgs, "--glob", args.Glob)
 	}
-	cmdArgs = append(cmdArgs, "--", abs)
-	cmd := exec.CommandContext(ctx, rg, cmdArgs...)
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, rg, append(cmdArgs, "--", rel)...)
+	cmd.Dir = workspace
+	stdout := newGrepOutput()
+	stderr := &limitedBuffer{limit: 4096}
+	cmd.Stdout = ripgrepOutput{grepOutput: stdout, cancel: cancel}
+	cmd.Stderr = stderr
 	err = cmd.Run()
-	if err == nil {
-		return stdout.String(), true, nil
+	if ctx.Err() != nil {
+		return grepResult{}, true, ctx.Err()
 	}
-	if ee, ok := err.(*exec.ExitError); ok && ee.ExitCode() == 1 {
-		return "", true, nil
+	if err == nil || stdout.truncated {
+		return stdout.result(), true, nil
 	}
-	// rg failed for another reason (bad pattern, permission, etc.).
-	if stderr.Len() > 0 {
-		return "", true, fmt.Errorf("ripgrep: %s", strings.TrimSpace(stderr.String()))
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 {
+		return grepResult{}, true, nil
 	}
-	return "", false, nil
+	if msg := strings.TrimSpace(stderr.String()); msg != "" {
+		return grepResult{}, true, fmt.Errorf("ripgrep: %s", msg)
+	}
+	return grepResult{}, true, fmt.Errorf("ripgrep: %w", err)
 }
 
-func walkGrep(abs string, args grepArgs) (grepResult, error) {
+func walkGrep(ctx context.Context, workspace, abs string, args grepArgs) (grepResult, error) {
 	flags := ""
 	if args.IgnoreCase {
 		flags = "(?i)"
@@ -119,51 +181,85 @@ func walkGrep(abs string, args grepArgs) (grepResult, error) {
 	if err != nil {
 		return grepResult{}, fmt.Errorf("invalid pattern: %w", err)
 	}
-	var lines []string
-	truncated := false
-	err = filepath.WalkDir(abs, func(path string, d fs.DirEntry, walkErr error) error {
+	physical, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return grepResult{}, err
+	}
+	workspaceRoot, err := filepath.EvalSymlinks(workspace)
+	if err != nil {
+		return grepResult{}, err
+	}
+	root, err := os.OpenRoot(workspaceRoot)
+	if err != nil {
+		return grepResult{}, err
+	}
+	defer root.Close()
+	out := newGrepOutput()
+	err = filepath.WalkDir(physical, func(path string, d fs.DirEntry, walkErr error) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if walkErr != nil {
+			if path == physical {
+				return walkErr
+			}
 			return nil
 		}
 		if d.IsDir() {
 			switch d.Name() {
 			case ".git", ".hg", ".svn", "node_modules", "vendor", ".venv", "__pycache__":
-				return filepath.SkipDir
+				if path != physical {
+					return filepath.SkipDir
+				}
 			}
 			return nil
 		}
-		if len(lines) >= maxGrepMatches {
-			truncated = true
-			return filepath.SkipAll
-		}
-		rel, err := filepath.Rel(abs, path)
-		if err != nil {
+		if !d.Type().IsRegular() {
 			return nil
 		}
-		relSlash := filepath.ToSlash(rel)
+		rel, err := filepath.Rel(physical, path)
+		if err != nil {
+			return err
+		}
+		workspaceRel, err := filepath.Rel(workspace, filepath.Join(abs, rel))
+		if err != nil {
+			return err
+		}
+		relSlash := filepath.ToSlash(workspaceRel)
 		if args.Glob != "" {
-			ok, err := doublestar.Match(args.Glob, relSlash)
-			if err != nil || !ok {
+			matchPath := rel
+			if matchPath == "." {
+				matchPath = filepath.Base(path)
+			}
+			ok, err := doublestar.Match(args.Glob, filepath.ToSlash(matchPath))
+			if err != nil {
+				return err
+			}
+			if !ok {
 				return nil
 			}
 		}
-		info, err := d.Info()
-		if err != nil || info.Size() > maxGrepFile {
-			return nil
-		}
-		data, err := os.ReadFile(path)
+		file, err := filepath.Rel(workspaceRoot, path)
 		if err != nil {
+			return err
+		}
+		data, err := readRegularFile(root, file, maxGrepFile)
+		if err != nil || bytes.IndexByte(data, 0) >= 0 {
 			return nil
 		}
-		if bytes.IndexByte(data, 0) >= 0 {
-			return nil
-		}
-		for i, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
+		lineNumber := 0
+		for line := range strings.SplitSeq(strings.TrimSuffix(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n"), "\n") {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if len(data) == 0 {
+				break
+			}
+			lineNumber++
 			if re.MatchString(line) {
-				lines = append(lines, fmt.Sprintf("%s:%d:%s", relSlash, i+1, line))
-				if len(lines) >= maxGrepMatches {
-					truncated = true
-					break
+				fmt.Fprintf(out, "%s:%d:%s\n", relSlash, lineNumber, line)
+				if out.truncated {
+					return filepath.SkipAll
 				}
 			}
 		}
@@ -172,7 +268,5 @@ func walkGrep(abs string, args grepArgs) (grepResult, error) {
 	if err != nil {
 		return grepResult{}, err
 	}
-	sort.Strings(lines)
-	out, cut := truncateUTF8(strings.Join(lines, "\n"), maxGrepBytes)
-	return grepResult{Matches: out, Count: len(lines), Truncated: truncated || cut}, nil
+	return out.result(), nil
 }

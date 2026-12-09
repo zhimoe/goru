@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
-	"sort"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -24,72 +26,134 @@ import (
 
 	"github.com/zhimoe/aglet/internal/config"
 	"github.com/zhimoe/aglet/internal/permissions"
+	"github.com/zhimoe/aglet/internal/textutil"
 	"github.com/zhimoe/aglet/internal/version"
 )
 
-const maxMCPResultBytes = 100 * 1024
+const (
+	maxMCPResultBytes = 100 * 1024
+	discoveryTimeout  = 15 * time.Second
+	callTimeout       = 60 * time.Second
+)
 
 // Manager owns MCP client sessions and exposes their tools as ADK tools.
 type Manager struct {
-	tools   []tool.Tool
-	closers []io.Closer
-	log     *slog.Logger
+	tools    []tool.Tool
+	sessions map[string]*mcpsdk.ClientSession
+	closers  []io.Closer
 }
 
 // New connects to every enabled MCP server and discovers its tools.
-func New(ctx context.Context, servers map[string]config.MCPServerConfig, policy *permissions.Policy, approver permissions.Approver, strict bool, logger *slog.Logger) (*Manager, error) {
+func New(ctx context.Context, servers map[string]config.MCPServerConfig, policy *permissions.Policy, approver permissions.Approver, strict bool, logger *slog.Logger, reserved ...string) (*Manager, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	m := &Manager{log: logger}
+	m := &Manager{sessions: make(map[string]*mcpsdk.ClientSession)}
+	if policy == nil {
+		policy = permissions.NewPolicy(config.PermissionsConfig{})
+	}
 	names := make([]string, 0, len(servers))
 	for name, s := range servers {
 		if s.IsEnabled() {
 			names = append(names, name)
 		}
 	}
-	sort.Strings(names)
+	slices.Sort(names)
+	type discovery struct {
+		session *mcpsdk.ClientSession
+		tools   []*mcpsdk.Tool
+		err     error
+	}
+	results := make([]discovery, len(names))
+	var wg sync.WaitGroup
+	for i, name := range names {
+		wg.Go(func() {
+			s := servers[name]
+			timeout := time.Duration(s.ConnectTimeoutSec) * time.Second
+			if timeout <= 0 {
+				timeout = 10 * time.Second
+			}
+			connectCtx, cancel := context.WithTimeout(ctx, timeout)
+			cs, err := connect(connectCtx, s, name, logger)
+			cancel()
+			if err != nil {
+				results[i].err = err
+				return
+			}
+			if caps := cs.InitializeResult().Capabilities; caps != nil && caps.Tools != nil {
+				listCtx, cancel := context.WithTimeout(ctx, discoveryTimeout)
+				defer cancel()
+				for mt, err := range cs.Tools(listCtx, nil) {
+					if err != nil {
+						_ = cs.Close()
+						results[i].err = err
+						return
+					}
+					if mt != nil {
+						results[i].tools = append(results[i].tools, mt)
+					}
+				}
+			}
+			results[i].session = cs
+		})
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		for _, result := range results {
+			if result.session != nil {
+				_ = result.session.Close()
+			}
+		}
+		return nil, err
+	}
+
 	used := map[string]bool{}
-	for _, name := range names {
-		s := servers[name]
-		timeout := time.Duration(s.ConnectTimeoutSec) * time.Second
-		if timeout <= 0 {
-			timeout = 10 * time.Second
-		}
-		connectCtx, cancel := context.WithTimeout(ctx, timeout)
-		cs, err := connect(connectCtx, s, name)
-		cancel()
-		if err != nil {
-			if strict {
-				_ = m.Close()
-				return nil, fmt.Errorf("mcp server %s: %w", name, err)
+	for _, name := range reserved {
+		used[name] = true
+	}
+	var startupErr error
+	for i, name := range names {
+		result := results[i]
+		if result.err == nil {
+			session := result.session
+			namesInUse := maps.Clone(used)
+			tools, err := wrapTools(name, servers[name], session, result.tools, policy, approver, namesInUse)
+			if err == nil {
+				var additional []tool.Tool
+				additional, err = m.capabilityTools(name, servers[name], session, policy, approver, namesInUse)
+				tools = append(tools, additional...)
 			}
-			logger.Warn("mcp server unavailable", "server", name, "error", err)
-			continue
-		}
-		m.closers = append(m.closers, closerFunc(func() error { return cs.Close() }))
-		tools, err := discoverTools(ctx, name, s, cs, policy, approver, used)
-		if err != nil {
-			if strict {
-				_ = m.Close()
-				return nil, fmt.Errorf("mcp server %s: %w", name, err)
+			if err == nil {
+				used = namesInUse
+				m.sessions[name] = session
+				m.closers = append(m.closers, session)
+				m.tools = append(m.tools, tools...)
+				logger.Info("mcp server connected", "server", name, "tools", len(tools))
+				continue
 			}
-			logger.Warn("mcp tool discovery failed", "server", name, "error", err)
-			continue
+			_ = session.Close()
+			result.err = err
 		}
-		m.tools = append(m.tools, tools...)
-		logger.Info("mcp server connected", "server", name, "tools", len(tools))
+		if strict {
+			startupErr = errors.Join(startupErr, fmt.Errorf("mcp server %s: %w", name, result.err))
+		} else {
+			logger.Warn("mcp server unavailable", "server", name, "error", result.err)
+		}
+	}
+	if startupErr != nil {
+		return nil, errors.Join(startupErr, m.Close())
 	}
 	return m, nil
 }
 
-func connect(ctx context.Context, s config.MCPServerConfig, name string) (*mcpsdk.ClientSession, error) {
-	client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "aglet", Version: version.Version}, nil)
+func connect(ctx context.Context, s config.MCPServerConfig, name string, logger *slog.Logger) (*mcpsdk.ClientSession, error) {
+	client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "aglet", Version: version.Version}, &mcpsdk.ClientOptions{Logger: logger})
 	var transport mcpsdk.Transport
 	switch s.Transport {
 	case "stdio":
 		cmd := exec.Command(s.Command, s.Args...)
 		cmd.Env = os.Environ()
+		cmd.Stderr = logWriter{logger.With("server", name)}
 		for k, v := range s.Env {
 			cmd.Env = append(cmd.Env, k+"="+v)
 		}
@@ -128,16 +192,16 @@ func (h *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 	return h.base.RoundTrip(r)
 }
 
-func discoverTools(ctx context.Context, serverName string, s config.MCPServerConfig, cs *mcpsdk.ClientSession, policy *permissions.Policy, approver permissions.Approver, used map[string]bool) ([]tool.Tool, error) {
-	res, err := cs.ListTools(ctx, &mcpsdk.ListToolsParams{})
-	if err != nil {
-		return nil, err
-	}
+type logWriter struct{ logger *slog.Logger }
+
+func (w logWriter) Write(p []byte) (int, error) {
+	w.logger.Debug("mcp stderr", "output", textutil.ClipBytes(strings.TrimSpace(string(p)), 4096, "..."))
+	return len(p), nil
+}
+
+func wrapTools(serverName string, s config.MCPServerConfig, cs *mcpsdk.ClientSession, discovered []*mcpsdk.Tool, policy *permissions.Policy, approver permissions.Approver, used map[string]bool) ([]tool.Tool, error) {
 	var out []tool.Tool
-	for _, mt := range res.Tools {
-		if mt == nil {
-			continue
-		}
+	for _, mt := range discovered {
 		name := uniqueToolName(s.ToolPrefix, serverName, mt.Name, used)
 		schema, err := toInputSchema(mt.InputSchema)
 		if err != nil {
@@ -149,29 +213,25 @@ func discoverTools(ctx context.Context, serverName string, s config.MCPServerCon
 		}
 		mcpName := mt.Name
 		server := serverName
-		needsConfirm := s.NeedsConfirmation()
+		defaultAllow := !s.NeedsConfirmation()
 		handler := func(ctx adkagent.Context, args map[string]any) (map[string]any, error) {
 			if args == nil {
 				args = map[string]any{}
 			}
 			summary := fmt.Sprintf("%s/%s", server, mcpName)
-			if policy != nil {
-				if err := policy.Authorize(ctx, permissions.ApprovalRequest{
-					ToolName: name, Server: server, Agent: ctx.AgentName(), Summary: summary, Args: args,
-				}, approver); err != nil {
-					return nil, err
-				}
-			} else if needsConfirm {
-				if err := authorizeMCP(ctx, name, server, ctx.AgentName(), summary, args, approver); err != nil {
-					return nil, err
-				}
+			if err := policy.Authorize(ctx, permissions.ApprovalRequest{
+				ToolName: name, Server: server, Agent: ctx.AgentName(), Summary: summary, Args: args, DefaultAllow: defaultAllow,
+			}, approver); err != nil {
+				return nil, err
 			}
-			callRes, err := cs.CallTool(ctx, &mcpsdk.CallToolParams{Name: mcpName, Arguments: args})
+			callCtx, cancel := context.WithTimeout(ctx, callTimeout)
+			defer cancel()
+			callRes, err := cs.CallTool(callCtx, &mcpsdk.CallToolParams{Name: mcpName, Arguments: args})
 			if err != nil {
 				return nil, err
 			}
 			text := formatContent(callRes)
-			text, truncated := truncate(text, maxMCPResultBytes)
+			text, truncated := textutil.Bytes(text, maxMCPResultBytes, textutil.Truncation)
 			return map[string]any{
 				"content":   text,
 				"is_error":  callRes.IsError,
@@ -189,22 +249,6 @@ func discoverTools(ctx context.Context, serverName string, s config.MCPServerCon
 		out = append(out, t)
 	}
 	return out, nil
-}
-
-func authorizeMCP(ctx context.Context, name, server, agent, summary string, args map[string]any, approver permissions.Approver) error {
-	if approver == nil {
-		return fmt.Errorf("tool %q requires approval but no approver is configured", name)
-	}
-	d, err := approver.Approve(ctx, permissions.ApprovalRequest{
-		ToolName: name, Server: server, Agent: agent, Summary: summary, Args: args,
-	})
-	if err != nil {
-		return err
-	}
-	if d == permissions.DecisionDeny {
-		return fmt.Errorf("tool %q rejected by user", name)
-	}
-	return nil
 }
 
 func toInputSchema(v any) (*jsonschema.Schema, error) {
@@ -234,13 +278,14 @@ func uniqueToolName(prefix, server, toolName string, used map[string]bool) strin
 		sanitized = sanitized[:55] + "_" + suffix
 	}
 	if used[sanitized] {
-		sum := sha1.Sum([]byte(raw))
-		suffix := hex.EncodeToString(sum[:4])
-		prefixLen := len(sanitized)
-		if prefixLen > 55 {
-			prefixLen = 55
+		base := sanitized[:min(len(sanitized), 55)]
+		for suffix := 0; ; suffix++ {
+			sum := sha1.Sum(fmt.Appendf(nil, "%s/%d", raw, suffix))
+			sanitized = base + "_" + hex.EncodeToString(sum[:4])
+			if !used[sanitized] {
+				break
+			}
 		}
-		sanitized = sanitized[:prefixLen] + "_" + suffix
 	}
 	used[sanitized] = true
 	return sanitized
@@ -292,17 +337,6 @@ func formatContent(res *mcpsdk.CallToolResult) string {
 	return strings.Join(parts, "\n")
 }
 
-func truncate(s string, max int) (string, bool) {
-	if len(s) <= max {
-		return s, false
-	}
-	return s[:max] + "\n...[truncated]", true
-}
-
-type closerFunc func() error
-
-func (f closerFunc) Close() error { return f() }
-
 func (m *Manager) Tools() []tool.Tool {
 	out := make([]tool.Tool, len(m.tools))
 	copy(out, m.tools)
@@ -317,5 +351,6 @@ func (m *Manager) Close() error {
 		}
 	}
 	m.closers = nil
+	clear(m.sessions)
 	return errors.Join(errs...)
 }

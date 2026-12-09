@@ -37,8 +37,8 @@
   },
   "workspace": ".",
   "permissions": {
-    "auto_approve": ["read_file", "list_dir", "glob", "grep", "git_status", "git_diff", "git_log", "load_skill", "update_plan", "task", "web_fetch", "web_search", "bash_output", "kill_shell"],
-    "require_approval": ["write_file", "edit_file", "run_command", "git_commit", "mcp_*"],
+    "auto_approve": ["read_file", "list_dir", "glob", "grep", "git_status", "git_diff", "git_log", "load_skill", "update_plan", "task", "bash_output", "kill_shell"],
+    "require_approval": [],
     "deny": []
   },
   "hooks": {},

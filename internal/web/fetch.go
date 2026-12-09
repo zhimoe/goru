@@ -8,11 +8,13 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/zhimoe/aglet/internal/textutil"
 	"github.com/zhimoe/aglet/internal/version"
 )
 
@@ -86,6 +88,7 @@ func Fetch(ctx context.Context, rawURL string, opts FetchOptions, maxChars int) 
 	}
 
 	client := fetchClient(opts)
+	defer client.CloseIdleConnections()
 	reqCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, nil)
@@ -122,11 +125,11 @@ func Fetch(ctx context.Context, rawURL string, opts FetchOptions, maxChars int) 
 			return result, err
 		}
 		result.Title = title
-		content, cut := truncateRunes(text, maxChars)
+		content, cut := textutil.Runes(text, maxChars, textutil.Truncation)
 		result.Content = content
 		result.Truncated = result.Truncated || cut
 	case isPlainText(mediaType):
-		content, cut := truncateRunes(string(body), maxChars)
+		content, cut := textutil.Runes(string(body), maxChars, textutil.Truncation)
 		result.Content = content
 		result.Truncated = result.Truncated || cut
 	case resp.StatusCode >= 400:
@@ -146,11 +149,11 @@ func fetchClient(opts FetchOptions) *http.Client {
 			if err != nil {
 				return err
 			}
-			ip := net.ParseIP(host)
-			if ip == nil {
-				return nil
+			ip, err := netip.ParseAddr(host)
+			if err != nil {
+				return fmt.Errorf("invalid dial address: %w", err)
 			}
-			if !opts.AllowPrivate && isBlockedIP(ip) {
+			if !opts.AllowPrivate && isBlockedIP(net.IP(ip.Unmap().AsSlice())) {
 				return fmt.Errorf("blocked private address %s", ip)
 			}
 			return nil
@@ -220,7 +223,7 @@ func isBlockedIP(ip net.IP) bool {
 }
 
 var blockedCIDRs = func() []*net.IPNet {
-	ranges := []string{"100.64.0.0/10", "192.0.0.0/24", "198.18.0.0/15", "2001:db8::/32"}
+	ranges := []string{"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "198.18.0.0/15", "2001:db8::/32"}
 	out := make([]*net.IPNet, 0, len(ranges))
 	for _, raw := range ranges {
 		if _, network, err := net.ParseCIDR(raw); err == nil {
@@ -254,15 +257,6 @@ func checkAllowedHost(host string, patterns []string) error {
 	return fmt.Errorf("host %q is not in web.fetch.allowed_hosts", host)
 }
 
-func truncateRunes(s string, max int) (string, bool) {
-	r := []rune(s)
-	if len(r) <= max {
-		return s, false
-	}
-	return string(r[:max]) + "\n...[truncated]", true
-}
-
 func clipRunes(s string, max int) string {
-	out, _ := truncateRunes(s, max)
-	return out
+	return textutil.ClipRunes(s, max, textutil.Truncation)
 }

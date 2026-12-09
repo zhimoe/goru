@@ -12,6 +12,9 @@ import (
 	adkagent "google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/tool"
 	"google.golang.org/adk/v2/tool/functiontool"
+
+	"github.com/zhimoe/aglet/internal/proc"
+	"github.com/zhimoe/aglet/internal/textutil"
 )
 
 const (
@@ -83,15 +86,16 @@ func RunShell(ctx context.Context, deps Deps, req ShellRequest) (ShellResult, er
 	if cwd == "" {
 		cwd = "."
 	}
-	if err := authorize(ctx, deps, "run_command", "Run: "+req.Command, map[string]any{
-		"command": req.Command, "cwd": cwd, "timeout_sec": req.TimeoutSec,
-	}); err != nil {
-		return ShellResult{}, err
-	}
 	dir, err := resolvePath(deps.Workspace, cwd)
 	if err != nil {
 		return ShellResult{}, err
 	}
+	if err := authorize(ctx, deps, "run_command", "Run: "+req.Command, map[string]any{
+		"command": req.Command, "cwd": policyPath(deps.Workspace, dir), "timeout_sec": req.TimeoutSec,
+	}); err != nil {
+		return ShellResult{}, err
+	}
+
 	timeout := time.Duration(req.TimeoutSec) * time.Second
 	if req.TimeoutSec <= 0 {
 		timeout = defaultCommandTimeout
@@ -102,13 +106,13 @@ func RunShell(ctx context.Context, deps Deps, req ShellRequest) (ShellResult, er
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := newShellCommand(runCtx, req.Command)
+	cmd := proc.Command(runCtx, req.Command)
 	cmd.Dir = dir
 	cmd.Env = os.Environ()
-	out := &limitedBuffer{limit: maxCommandOutput}
+	out := &limitedBuffer{limit: maxCommandOutput + 1}
 	cmd.Stdout = out
 	cmd.Stderr = out
-	setProcessGroup(cmd)
+	proc.Configure(cmd)
 
 	if err := cmd.Start(); err != nil {
 		return ShellResult{}, err
@@ -118,18 +122,20 @@ func RunShell(ctx context.Context, deps Deps, req ShellRequest) (ShellResult, er
 
 	select {
 	case <-runCtx.Done():
-		killProcessGroup(cmd.Process.Pid)
+		proc.KillGroup(cmd.Process.Pid)
 		<-done
+		output, truncated := textutil.Bytes(out.String(), maxCommandOutput, "")
 		res := ShellResult{
-			Command: req.Command, Stdout: out.String(), Status: JobTimedOut,
-			TimedOut: true, Truncated: out.truncated, ExitCode: -1,
+			Command: req.Command, Stdout: output, Status: JobTimedOut,
+			TimedOut: true, Truncated: truncated || out.truncated, ExitCode: -1,
 		}
 		if ctx.Err() != nil {
 			return res, ctx.Err()
 		}
 		return res, nil
 	case err := <-done:
-		res := ShellResult{Command: req.Command, Stdout: out.String(), Status: JobExited, Truncated: out.truncated}
+		output, truncated := textutil.Bytes(out.String(), maxCommandOutput, "")
+		res := ShellResult{Command: req.Command, Stdout: output, Status: JobExited, Truncated: truncated || out.truncated}
 		if err != nil {
 			if ee, ok := err.(*exec.ExitError); ok {
 				res.ExitCode = ee.ExitCode()
@@ -171,15 +177,16 @@ func runBackgroundCommand(ctx adkagent.Context, deps Deps, args runCommandArgs) 
 	if args.Description != "" {
 		summary = "Run in background (" + args.Description + "): " + args.Command
 	}
-	if err := authorize(ctx, deps, "run_command", summary, map[string]any{
-		"command": args.Command, "cwd": cwd, "timeout_sec": args.TimeoutSec, "run_in_background": true,
-	}); err != nil {
-		return runCommandResult{}, err
-	}
 	dir, err := resolvePath(deps.Workspace, cwd)
 	if err != nil {
 		return runCommandResult{}, err
 	}
+	if err := authorize(ctx, deps, "run_command", summary, map[string]any{
+		"command": args.Command, "cwd": policyPath(deps.Workspace, dir), "timeout_sec": args.TimeoutSec, "run_in_background": true,
+	}); err != nil {
+		return runCommandResult{}, err
+	}
+
 	timeout := time.Duration(args.TimeoutSec) * time.Second
 	if timeout < 0 {
 		timeout = 0

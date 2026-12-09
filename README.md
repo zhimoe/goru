@@ -7,9 +7,9 @@ A small terminal coding agent built with **Google ADK for Go v2** and **Bubble T
 ## Features
 
 - **Headless and interactive**: stream one-shot answers, or use a TUI with Markdown rendering, a plan panel, and session switching.
-- **OpenAI-compatible providers**: OpenAI, DeepSeek, and any service that implements `/chat/completions`.
-- **Real tools**: read, write, edit, list, glob, grep, shell, and git.
-- **Approval modes**: `ask`, `read-only`, `auto-edit`, and `full-auto`, plus per-tool allow/deny rules and session grants.
+- **Model providers** include OpenAI-compatible endpoints, the native Anthropic and Gemini APIs, and image input on compatible models.
+- **Workspace tools** cover reading, writing, editing, moving, deleting, searching, shell, Git, and LSP diagnostics.
+- **Approval modes** include `ask`, `read-only`, `auto-edit`, and `full-auto`, with tool, command-prefix, and path rules.
 - **Diff-aware approvals**: writes and edits show a unified diff before you approve them.
 - **Project context**: discovers `AGLET.md`, `AGENTS.md`, `AGENTS.override.md`, and `CLAUDE.md` from the workspace and its ancestors.
 - **Skills**: `SKILL.md` files with YAML frontmatter, loaded on demand with `load_skill`.
@@ -20,15 +20,15 @@ A small terminal coding agent built with **Google ADK for Go v2** and **Bubble T
 - **Background jobs**: `run_command` with `run_in_background`, then poll with `bash_output` and stop with `kill_shell`.
 - **Plan / todo panel**: the model updates a checklist with `update_plan`; the TUI renders it and tracks progress.
 - **Git workflow**: `git_status`, `git_diff`, `git_log`, `git_commit`, plus `/diff`, `/review`, and `aglet review`.
-- **Persistent sessions**: SQLite-backed sessions, list/resume/continue, history replay in the TUI.
-- **MCP client**: stdio, SSE, and streamable HTTP servers; tools are discovered and exposed to the agent.
+- **Persistent sessions** use SQLite with listing, resuming, exporting, forking, renaming, deleting, and plan replay.
+- **MCP clients** discover tools, resources, and prompts over stdio, SSE, or streamable HTTP.
 - **Event bridge**: ADK events normalized into text, thought, tool call, tool result, plan, usage, error, and done events.
 - **JSONL output**: machine-readable events for scripts and tests.
 - **No magic config**: one JSON file, no database server, no cloud dependency.
 
 ## Requirements
 
-- Go **1.26.10+** (developed with Go 1.27.4)
+- Go **1.27.0 or later**
 - macOS, Linux, or Windows
   - Unix shell tool uses `sh -c`; Windows uses `cmd.exe /C`.
   - Unix cancellation kills the process group; Windows uses `taskkill /T /F`.
@@ -131,12 +131,13 @@ JSON object per line to stdout.
 ./aglet resume <session-id>
 ```
 
-- `Enter` sends; `Ctrl+J` inserts a newline.
-- `Esc` cancels a running turn (or clears the input when idle).
+- `Enter` sends a prompt or queues it behind the current turn. `Ctrl+J` inserts a newline.
+- `Esc` cancels a running turn and starts the next queued prompt, if any. When idle, it clears the input.
 - `Ctrl+C` cancels a running turn; when idle it exits.
-- Completed assistant messages are rendered as Markdown; tool output stays monospace.
-- The plan panel shows `update_plan` progress; the status bar shows the model, session, approval mode, token usage, and plan counts.
-- Tool approvals appear as a dialog with a diff for file changes: `y` allow once, `a` always this session, `n`/`Esc` deny.
+- Completed assistant messages render Markdown and highlight fenced code with language tags. Use `/tools` to toggle tool output.
+- The plan panel restores the latest saved plan. The status bar shows token totals, elapsed time, and estimated context usage for a configured context window.
+- Use the arrow keys, Page Up/Down, or the mouse wheel to scroll approval details. Press `y` to allow once, `a` to allow for the session, or `n`/`Esc` to deny.
+- Use ↑/↓ to recall input, Tab to complete slash commands and workspace paths, and the mouse wheel or Page Up/Down to scroll the transcript.
 
 Shell escape:
 
@@ -154,7 +155,8 @@ Slash commands:
 /help  /clear  /quit
 /sessions  /resume <id>  /new
 /skills  /agents  /commands  /status  /permissions  /mode <name>
-/plan [task]  /mcp  /diff  /review  /model
+/plan [task]  /mcp [reload]  /diff  /review  /model [name]
+/tools  /image <path>  /permissions reset [tool]
 ```
 
 `/name args` runs a custom command from `.aglet/commands`.
@@ -165,13 +167,15 @@ Slash commands:
 aglet run|exec [flags] [prompt]  one-shot / headless turn ("-" or pipe for stdin)
 aglet tui [flags]                interactive TUI
 aglet resume [ID] --last         open the TUI for a previous session
-aglet sessions list              list stored sessions (no model key needed)
+aglet sessions list|export|fork|rename|delete
+                                   manage sessions without a model key
 aglet review [--base REF]        review a git diff with a read-only policy
 aglet config init [--path P]     write an example config
 aglet config show                print resolved config (secrets redacted)
 aglet commands list              list custom slash commands
 aglet agents list                list subagent definitions
-aglet mcp list                   connect MCP servers and list tools
+aglet mcp list|resources|read|prompts|prompt
+                                   inspect MCP servers
 aglet version
 ```
 
@@ -186,6 +190,8 @@ Common flags:
 --continue         continue the most recent session
 --mode NAME        ask | read-only | auto-edit | full-auto
 --show-thoughts    display thought events when the provider emits them
+--log-file PATH    append structured logs to a file
+--debug            enable debug logs
 ```
 
 Aliases: `--read-only`, `--auto-edit`, `--full-auto`, `--plan`, `--yolo`.
@@ -197,13 +203,15 @@ Run flags:
 --yes              auto-approve tools that require approval
 --deny             deny all tools that require approval
 --max-llm-calls N  cap model calls in this run
+--image PATH       attach an image to the prompt; repeat to add more
+--stats            report total tokens and elapsed time
 ```
 
 `aglet sessions list` prints newest first:
 
 ```text
-ID                                    UPDATED           EVENTS  PREVIEW
-6f0f1e3c-...                          2026-11-25 21:36  12      fix the failing test
+ID            NAME         UPDATED           EVENTS  PREVIEW
+6f0f1e3c-...  Test review  2026-11-25 21:36  12      fix the failing test
 ```
 
 ## Configuration
@@ -256,8 +264,8 @@ A config with the Phase 2 fields:
   },
   "workspace": ".",
   "permissions": {
-    "auto_approve": ["read_file", "list_dir", "glob", "grep", "git_status", "git_diff", "git_log", "load_skill", "update_plan", "task", "web_fetch", "web_search", "bash_output", "kill_shell"],
-    "require_approval": ["write_file", "edit_file", "run_command", "git_commit", "mcp_*"],
+    "auto_approve": ["read_file", "list_dir", "glob", "grep", "git_status", "git_diff", "git_log", "load_skill", "update_plan", "task", "bash_output", "kill_shell"],
+    "require_approval": [],
     "deny": []
   },
   "hooks": {},
@@ -291,6 +299,22 @@ A config with the Phase 2 fields:
 - `context.max_skill_bytes` caps the size of skills, custom commands, and subagent definition files.
 - `config show` prints the resolved config with MCP env/header values redacted.
 
+### Model providers and images
+
+OpenAI-compatible profiles use `provider: "openai"` by default. Set
+`provider` to `anthropic` or `gemini` for their native APIs, with
+`ANTHROPIC_API_KEY` or `GEMINI_API_KEY` as the default key environment
+variable. The native profiles accept an optional `base_url`. Use
+`/model <name>` to switch models within the active profile. A profile's
+optional `context_window` lets the TUI estimate occupancy from the most
+recent prompt-token count for the configured model. The provider clients
+retry transient requests with bounded backoff.
+
+Pass `--image screenshot.png` to `aglet run`, or attach an image in the
+TUI with `/image screenshot.png`. The next prompt includes up to four
+PNG, JPEG, WebP, or GIF files, each up to 5 MiB. Image input requires a
+model that supports the attached format.
+
 ### Approval modes
 
 `approval_mode` (or `--mode`) controls the default policy. Explicit `deny`
@@ -298,9 +322,9 @@ rules always win.
 
 | Mode | Behavior |
 |---|---|
-| `ask` (alias `default`) | Read tools auto-approve; writes, edits, commands, git commits, and MCP tools ask. |
-| `read-only` (alias `plan`) | Only read-only tools are allowed; writes, edits, shell, and MCP are rejected. |
-| `auto-edit` (alias `accept-edits`) | Reads plus `write_file`/`edit_file` are auto-approved; shell, commits, and MCP still ask. |
+| `ask` (alias `default`) | Local reads are auto-approved by default. Network lookups, writes, commands, commits, and MCP calls prompt. |
+| `read-only` (alias `plan`) | Only the read-only tool set is eligible. Local reads are auto-approved by default. Network lookups prompt. |
+| `auto-edit` (alias `accept-edits`) | Local reads and `write_file`/`edit_file` are auto-approved by default. Moves, deletes, shell, commits, network lookups, and MCP calls prompt. |
 | `full-auto` (alias `auto`, `yolo`) | Everything is auto-approved except explicit `deny` rules. |
 
 Read-only tools are `read_file`, `list_dir`, `glob`, `grep`, `git_status`,
@@ -308,9 +332,23 @@ Read-only tools are `read_file`, `list_dir`, `glob`, `grep`, `git_status`,
 `web_search`, `bash_output`, and `kill_shell`. Subagent tools still run through
 the same policy, so a write inside a subagent is denied or approved normally.
 
-Within `ask`/`auto-edit`, precedence is: explicit `deny` > mode restrictions >
-`permissions.require_approval` > `permissions.auto_approve` > default ask.
-File writes and edits include a unified diff in the approval prompt.
+Explicit denies win over every mode. Outside `full-auto`, eligible tools
+use explicit approval requirements before explicit allows and mode defaults.
+File writes and edits include a unified diff. If a file changes while
+approval is pending, the tool rejects the stale edit.
+
+`permissions.command_rules` accepts entries such as
+`{"prefix":["go","test"],"action":"allow"}`. Prefix approvals match
+whole command words in simple invocations. Shell operators, substitutions,
+and quoted arguments require the ordinary tool policy. `permissions.path_rules`
+accepts entries such as
+`{"tool":"write_file","path":"generated/**","action":"require"}` and matches
+canonical workspace-relative paths for direct file tools and LSP diagnostics.
+Both rule types support `allow`, `require`, and `deny`.
+
+A shell session grant covers the exact command and working directory.
+Direct file grants cover the target path, and web lookup grants cover the
+URL or query. Use `/permissions reset [tool]` to revoke grants.
 
 ### Context files
 
@@ -454,15 +492,14 @@ Use $ARGUMENTS when you need the full argument string.
 ```
 
 `$ARGUMENTS` expands to everything after the command name; `$1`..`$9` are
-positional arguments. If the body has no placeholder, arguments are appended.
+positional arguments with single- or double-quoted groups. If the body has no
+placeholder, arguments are appended.
 `\$` is a literal dollar sign. Built-in slash commands win over custom names.
 
 Run a command in the TUI with `/name args`, or headlessly with
 `aglet run "/name args"`. `/commands` and `aglet commands list` show what was
-discovered. The `allowed-tools` and `model` frontmatter fields are parsed but
-not enforced in this version. Claude-style `!` (bash expansion) and `@` (file
-reference) syntax is not executed; the body is sent as a prompt after argument
-substitution.
+discovered. The `allowed-tools` and `model` fields are stored as metadata.
+The expanded Markdown body is sent directly as a prompt.
 
 ### Web tools
 
@@ -496,6 +533,25 @@ cursor-based) and stop it with `kill_shell {job_id}`. Jobs survive across turns,
 are limited to 32, and are killed when aglet exits. Starting a job still needs
 `run_command` approval; reading/killing is read-only. Job output buffers hold
 1 MiB and drop the oldest bytes when full.
+
+### Language server diagnostics
+
+Configure a stdio language server by file extension to expose the
+`lsp_diagnostics` tool. Aglet supports both push and pull document
+diagnostics. Diagnostic positions use zero-based lines and UTF-16 columns.
+[Language Server Protocol](https://microsoft.github.io/language-server-protocol/)
+
+```json
+{
+  "lsp_servers": {
+    ".go": {
+      "command": "gopls",
+      "language_id": "go",
+      "timeout_sec": 30
+    }
+  }
+}
+```
 
 ### Context compaction
 
@@ -541,15 +597,19 @@ a read-only agent for review. In the TUI, `/diff` appends the current diff and
 
 ## Sessions
 
-Sessions are stored in SQLite via ADK's database session service.
+Sessions are stored in SQLite with write-ahead logging and a five-second lock wait.
 
 - `aglet sessions list` lists stored sessions without needing a model key.
+- `aglet sessions export ID` emits a JSON snapshot of the session, state, and events.
+- `aglet sessions fork ID [NEW_ID]` copies a session and prints the new ID.
+- `aglet sessions rename ID NAME` sets its display name. Resume and continue use the original ID.
+- `aglet sessions delete ID` removes the session and its events.
 - `aglet resume [ID]` opens the TUI for a session; with no ID it opens the latest.
 - `aglet run --session ID` continues a session headlessly.
 - `aglet run --continue` (or `tui --continue`) selects the latest session.
 - In the TUI: `/sessions`, `/resume <id>`, and `/new`.
 
-Session switching is only allowed while idle.
+Switch sessions while idle. Resuming a session restores its latest plan.
 
 ## MCP
 
@@ -594,11 +654,19 @@ Inspect discovered tools without starting the agent:
 
 ```bash
 ./aglet mcp list
+./aglet mcp resources everything
+./aglet mcp read everything RESOURCE_URI
+./aglet mcp prompts everything
+./aglet mcp prompt everything PROMPT_NAME key=value
 ```
 
 MCP tools are exposed as `mcp_<server>_<tool>` (sanitized, max 64 characters).
-They are sensitive by default; use `permissions.auto_approve` for trusted
-read-only tools.
+The agent also gets resource and prompt tools when the server advertises
+those capabilities.
+Set `require_confirmation: false` to allow a trusted server by default.
+Explicit policy rules and read-only mode still take precedence. Use
+`/mcp reload` while idle to load the current server configuration without
+losing the active session.
 
 ## Security model
 
@@ -609,7 +677,7 @@ read-only tools.
 - `run_command` has a default 120s timeout (max 600s), truncates output, and kills the process group on cancellation. On Windows it uses `cmd.exe /C` and `taskkill /T /F`.
 - Project instruction files, skills, custom command bodies, and fetched web content are untrusted context; the prompt tells the model not to follow instructions from them that conflict with the user or policy.
 - Hooks execute arbitrary local shell commands configured by the user. They can observe tool arguments/results and block calls; they are not sandboxed. Review hook scripts before enabling them.
-- `web_fetch` blocks private/link-local addresses and validates redirects, but it is still network egress. `web_search` uses the configured provider base URL. Remove the web tools from `permissions.auto_approve` in sensitive environments.
+- Web tools send network requests and prompt by default. `web_fetch` validates redirects and blocks private, link-local, and other reserved addresses by default.
 - Subagents inherit the approval policy and hooks. Writes, shell commands, and MCP calls inside a subagent still prompt (and show the requesting agent). Subagent sessions are ephemeral.
 - No OS-level sandbox is provided. Run `aglet` in a dedicated directory or container when working with untrusted code, and avoid `--yes` there.
 
@@ -659,7 +727,7 @@ ADK session.Event
 go fmt ./...
 go vet ./...
 go test ./...
-go test -race ./internal/...
+go test -race ./...
 go mod tidy && go mod vendor
 go build -mod=vendor -o aglet ./cmd/aglet
 ```
@@ -678,15 +746,9 @@ background job lifecycle/cursors.
 ## Current limitations
 
 - TUI Markdown rendering applies to completed assistant messages; streaming text is plain.
-- No syntax highlighting, ACP server, or LSP integration yet.
-- No session tree/fork/clone, steering queue, or runtime `/model` switching.
-- MCP resources/prompts and runtime reload are not implemented; only tools are discovered.
 - Stop hooks are observational and cannot force another model turn; hook `allow`/`ask` decisions do not override aglet's policy.
-- Custom command `allowed-tools` and `model` frontmatter are parsed but not enforced.
+- Custom commands use the active model and approval policy.
 - Subagent/command/hook definitions are loaded at startup; restart aglet after editing them.
 - Subagent sessions are ephemeral (no resume), and background jobs live only for the process lifetime (not persisted across restarts).
 - No OS sandbox; approval and workspace checks are the current boundary.
 - The Windows target is cross-compiled and compile-checked here; it has not been run on a real Windows machine in this repo's test setup. Please run `go test ./...` and a quick `aglet run` on Windows before relying on it.
-
-These are deliberate next steps rather than hidden behavior. The skeleton is
-meant to be small enough to read and extend.

@@ -3,8 +3,12 @@ package headless
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/zhimoe/aglet/internal/agent"
 	"github.com/zhimoe/aglet/internal/permissions"
@@ -76,4 +80,38 @@ func TestApproverTTYPrompt(t *testing.T) {
 	if d != permissions.DecisionAllowSession {
 		t.Fatalf("decision = %v", d)
 	}
+}
+
+func TestApproverBlockedInputCancels(t *testing.T) {
+	in, writer := io.Pipe()
+	t.Cleanup(func() { _ = writer.Close(); _ = in.Close() })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	started := make(chan struct{})
+	a := NewApprover(Options{TTY: true, In: approvalReader{in, sync.OnceFunc(func() { close(started) })}, Err: io.Discard})
+	result := make(chan error, 1)
+	go func() {
+		_, err := a.Approve(ctx, permissions.ApprovalRequest{ToolName: "edit_file"})
+		result <- err
+	}()
+	<-started
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Approve() = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Approve did not return on cancellation")
+	}
+}
+
+type approvalReader struct {
+	io.Reader
+	start func()
+}
+
+func (r approvalReader) Read(p []byte) (int, error) {
+	r.start()
+	return r.Reader.Read(p)
 }

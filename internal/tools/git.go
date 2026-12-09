@@ -4,12 +4,16 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"path/filepath"
+
 	"strings"
 	"time"
 
 	adkagent "google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/tool"
 	"google.golang.org/adk/v2/tool/functiontool"
+
+	"github.com/zhimoe/aglet/internal/textutil"
 )
 
 const (
@@ -36,18 +40,17 @@ type gitCommitArgs struct {
 	All     bool   `json:"all,omitempty" jsonschema:"Stage all changes with git add -A before committing."`
 }
 
-type gitTextResult struct {
+type GitResult struct {
 	Output    string `json:"output"`
 	Truncated bool   `json:"truncated"`
 }
 
 func newGitStatusTool(deps Deps) (tool.Tool, error) {
-	handler := func(ctx adkagent.Context, _ gitStatusArgs) (gitTextResult, error) {
+	handler := func(ctx adkagent.Context, _ gitStatusArgs) (GitResult, error) {
 		if err := authorize(ctx, deps, "git_status", "git status", nil); err != nil {
-			return gitTextResult{}, err
+			return GitResult{}, err
 		}
-		out, err := runGit(ctx, deps.Workspace, "status", "--short", "--branch")
-		return gitTextResult{Output: out}, err
+		return runGit(ctx, deps.Workspace, "--no-optional-locks", "status", "--short", "--branch")
 	}
 	return functiontool.New(functiontool.Config{
 		Name:        "git_status",
@@ -56,7 +59,7 @@ func newGitStatusTool(deps Deps) (tool.Tool, error) {
 }
 
 func newGitDiffTool(deps Deps) (tool.Tool, error) {
-	handler := func(ctx adkagent.Context, args gitDiffArgs) (gitTextResult, error) {
+	handler := func(ctx adkagent.Context, args gitDiffArgs) (GitResult, error) {
 		summary := "git diff"
 		if args.Staged {
 			summary = "git diff --staged"
@@ -64,23 +67,9 @@ func newGitDiffTool(deps Deps) (tool.Tool, error) {
 		if err := authorize(ctx, deps, "git_diff", summary, map[string]any{
 			"staged": args.Staged, "path": args.Path, "base": args.Base,
 		}); err != nil {
-			return gitTextResult{}, err
+			return GitResult{}, err
 		}
-		cmdArgs := []string{"diff", "--no-color"}
-		if args.Staged {
-			cmdArgs = append(cmdArgs, "--staged")
-		}
-		if args.Base != "" {
-			cmdArgs = append(cmdArgs, args.Base)
-		}
-		if args.Path != "" {
-			if strings.Contains(args.Path, "..") {
-				return gitTextResult{}, fmt.Errorf("path must not contain '..'")
-			}
-			cmdArgs = append(cmdArgs, "--", args.Path)
-		}
-		out, err := runGit(ctx, deps.Workspace, cmdArgs...)
-		return gitTextResult{Output: out}, err
+		return GitDiff(ctx, deps.Workspace, args.Base, args.Path, args.Staged)
 	}
 	return functiontool.New(functiontool.Config{
 		Name:        "git_diff",
@@ -89,7 +78,7 @@ func newGitDiffTool(deps Deps) (tool.Tool, error) {
 }
 
 func newGitLogTool(deps Deps) (tool.Tool, error) {
-	handler := func(ctx adkagent.Context, args gitLogArgs) (gitTextResult, error) {
+	handler := func(ctx adkagent.Context, args gitLogArgs) (GitResult, error) {
 		limit := args.Limit
 		if limit <= 0 {
 			limit = 10
@@ -98,17 +87,14 @@ func newGitLogTool(deps Deps) (tool.Tool, error) {
 			limit = maxGitLogRows
 		}
 		if err := authorize(ctx, deps, "git_log", "git log", map[string]any{"limit": limit, "path": args.Path}); err != nil {
-			return gitTextResult{}, err
+			return GitResult{}, err
 		}
-		cmdArgs := []string{"log", "--oneline", "-n", fmt.Sprint(limit)}
-		if args.Path != "" {
-			if strings.Contains(args.Path, "..") {
-				return gitTextResult{}, fmt.Errorf("path must not contain '..'")
-			}
-			cmdArgs = append(cmdArgs, "--", args.Path)
+		cmdArgs := []string{"--no-optional-locks", "--literal-pathspecs", "log", "--oneline", "-n", fmt.Sprint(limit)}
+		path, err := gitPath(deps.Workspace, args.Path)
+		if err != nil {
+			return GitResult{}, err
 		}
-		out, err := runGit(ctx, deps.Workspace, cmdArgs...)
-		return gitTextResult{Output: out}, err
+		return runGit(ctx, deps.Workspace, append(cmdArgs, path...)...)
 	}
 	return functiontool.New(functiontool.Config{
 		Name:        "git_log",
@@ -117,22 +103,21 @@ func newGitLogTool(deps Deps) (tool.Tool, error) {
 }
 
 func newGitCommitTool(deps Deps) (tool.Tool, error) {
-	handler := func(ctx adkagent.Context, args gitCommitArgs) (gitTextResult, error) {
+	handler := func(ctx adkagent.Context, args gitCommitArgs) (GitResult, error) {
 		if strings.TrimSpace(args.Message) == "" {
-			return gitTextResult{}, fmt.Errorf("commit message is required")
+			return GitResult{}, fmt.Errorf("commit message is required")
 		}
 		if err := authorize(ctx, deps, "git_commit", "Commit: "+args.Message, map[string]any{
 			"message": args.Message, "all": args.All,
 		}); err != nil {
-			return gitTextResult{}, err
+			return GitResult{}, err
 		}
 		if args.All {
 			if _, err := runGit(ctx, deps.Workspace, "add", "-A"); err != nil {
-				return gitTextResult{}, err
+				return GitResult{}, err
 			}
 		}
-		out, err := runGit(ctx, deps.Workspace, "commit", "-m", args.Message)
-		return gitTextResult{Output: out}, err
+		return runGit(ctx, deps.Workspace, "commit", "-m", args.Message)
 	}
 	return functiontool.New(functiontool.Config{
 		Name:        "git_commit",
@@ -140,20 +125,63 @@ func newGitCommitTool(deps Deps) (tool.Tool, error) {
 	}, handler)
 }
 
-func runGit(ctx context.Context, workspace string, args ...string) (string, error) {
+// GitDiff produces a bounded diff for both tool calls and frontends.
+func GitDiff(ctx context.Context, workspace, base, path string, staged bool) (GitResult, error) {
+	if strings.HasPrefix(base, "-") {
+		return GitResult{}, fmt.Errorf("git diff base must be a revision")
+	}
+	pathArgs, err := gitPath(workspace, path)
+	if err != nil {
+		return GitResult{}, err
+	}
+	args := []string{"--no-optional-locks", "--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv"}
+	if staged {
+		args = append(args, "--staged")
+	}
+	if base != "" {
+		args = append(args, base)
+	}
+	if len(pathArgs) == 0 {
+		pathArgs = []string{"--"}
+	}
+	return runGit(ctx, workspace, append(args, pathArgs...)...)
+}
+
+func gitPath(workspace, path string) ([]string, error) {
+	if path == "" {
+		return nil, nil
+	}
+	abs, err := resolvePath(workspace, path)
+	if err != nil {
+		return nil, err
+	}
+	relative, err := filepath.Rel(workspace, abs)
+	if err != nil {
+		return nil, err
+	}
+	return []string{"--", filepath.ToSlash(relative)}, nil
+}
+
+func runGit(ctx context.Context, workspace string, args ...string) (GitResult, error) {
 	cctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, "git", args...)
 	cmd.Dir = workspace
-	out, err := cmd.CombinedOutput()
-	text, truncated := truncateUTF8(string(out), maxGitBytes)
-	_ = truncated
-	if err != nil {
-		msg := strings.TrimSpace(string(out))
-		if msg == "" {
-			return text, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
-		}
-		return text, fmt.Errorf("git %s: %s", strings.Join(args, " "), msg)
+	out := &limitedBuffer{limit: maxGitBytes + 1}
+	cmd.Stdout = out
+	cmd.Stderr = out
+	err := cmd.Run()
+	text, truncated := textutil.Bytes(out.String(), maxGitBytes, textutil.Truncation)
+	result := GitResult{Output: text, Truncated: truncated || out.truncated}
+	if cctx.Err() != nil {
+		return result, cctx.Err()
 	}
-	return text, nil
+	if err != nil {
+		msg := strings.TrimSpace(text)
+		if msg == "" {
+			return result, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+		}
+		return result, fmt.Errorf("git %s: %s", strings.Join(args, " "), msg)
+	}
+	return result, nil
 }

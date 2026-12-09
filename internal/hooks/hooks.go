@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/zhimoe/aglet/internal/config"
+	"github.com/zhimoe/aglet/internal/permissions"
+	"github.com/zhimoe/aglet/internal/textutil"
 )
 
 // Input is the JSON payload written to a hook command's stdin.
@@ -158,7 +160,7 @@ func (r *Runner) Run(ctx context.Context, event string, in Input) Result {
 		in.Cwd = r.opts.Workspace
 	}
 	if in.PermissionMode == "" && r.opts.PermissionMode != nil {
-		in.PermissionMode = r.opts.PermissionMode()
+		in.PermissionMode = permissions.EffectiveMode(ctx, r.opts.PermissionMode())
 	}
 	matchValue := ""
 	switch canonical {
@@ -235,6 +237,9 @@ func (r *Runner) runOne(ctx context.Context, event string, hook config.HookComma
 }
 
 func (r *Runner) applyOutput(res *Result, event string, out Output) {
+	if msg := strings.TrimSpace(out.SystemMessage); msg != "" {
+		res.SystemMessages = append(res.SystemMessages, textutil.ClipBytes(msg, 4096, "..."))
+	}
 	if out.Continue != nil && !*out.Continue {
 		res.Blocked = true
 		res.Reason = reasonText([]byte(out.StopReason), "hook requested to stop")
@@ -244,9 +249,6 @@ func (r *Runner) applyOutput(res *Result, event string, out Output) {
 		res.Blocked = true
 		res.Reason = reasonText([]byte(out.Reason), "blocked by "+event+" hook")
 		return
-	}
-	if msg := strings.TrimSpace(out.SystemMessage); msg != "" {
-		res.SystemMessages = append(res.SystemMessages, truncateString(msg, 4096))
 	}
 	decision := strings.ToLower(strings.TrimSpace(out.HookSpecificOutput.PermissionDecision))
 	if decision == "deny" {
@@ -259,10 +261,10 @@ func (r *Runner) applyOutput(res *Result, event string, out Output) {
 	}
 	if ctx := strings.TrimSpace(out.HookSpecificOutput.AdditionalContext); ctx != "" {
 		if res.AdditionalContext == "" {
-			res.AdditionalContext = truncateString(ctx, 16*1024)
+			res.AdditionalContext = textutil.ClipBytes(ctx, 16*1024, "...")
 		} else if len(res.AdditionalContext) < 32*1024 {
-			res.AdditionalContext += "\n" + truncateString(ctx, 16*1024)
-			res.AdditionalContext = truncateString(res.AdditionalContext, 32*1024)
+			res.AdditionalContext += "\n" + textutil.ClipBytes(ctx, 16*1024, "...")
+			res.AdditionalContext = textutil.ClipBytes(res.AdditionalContext, 32*1024, "...")
 		}
 	}
 }
@@ -302,7 +304,7 @@ func sanitizeMap(in map[string]any, depth int) map[string]any {
 func sanitizeValue(v any, depth int) any {
 	switch value := v.(type) {
 	case string:
-		return truncateString(value, 8*1024)
+		return textutil.ClipBytes(value, 8*1024, "...")
 	case map[string]any:
 		return sanitizeMap(value, depth)
 	case []any:
@@ -324,12 +326,5 @@ func reasonText(stderr []byte, fallback string) string {
 	if text == "" {
 		return fallback
 	}
-	return truncateString(text, 2048)
-}
-
-func truncateString(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	return s[:max] + "..."
+	return textutil.ClipBytes(text, 2048, "...")
 }

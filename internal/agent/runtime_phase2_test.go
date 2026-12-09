@@ -91,13 +91,17 @@ func TestRuntimePlanAndSessionSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	foundUser := false
+	foundPlan := false
 	for _, ev := range history {
+		if ev.Type == EventPlan && slices.Equal(ev.Plan, planEvents) {
+			foundPlan = true
+		}
 		if ev.Author == "user" && ev.Text == "make a plan" {
 			foundUser = true
 		}
 	}
-	if !foundUser {
-		t.Fatalf("history missing user message: %#v", history)
+	if !foundUser || !foundPlan {
+		t.Fatalf("history missing original user message or plan: %#v", history)
 	}
 	infos, err := rt.ListSessions(context.Background())
 	if err != nil {

@@ -2,11 +2,11 @@ package tools
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/bmatcuk/doublestar/v4"
 	adkagent "google.golang.org/adk/v2/agent"
@@ -15,6 +15,7 @@ import (
 
 	diffutil "github.com/zhimoe/aglet/internal/diff"
 	"github.com/zhimoe/aglet/internal/permissions"
+	"github.com/zhimoe/aglet/internal/textutil"
 )
 
 const (
@@ -87,24 +88,21 @@ type globResult struct {
 
 func newReadFileTool(deps Deps) (tool.Tool, error) {
 	handler := func(ctx adkagent.Context, args readFileArgs) (readFileResult, error) {
-		if err := authorize(ctx, deps, "read_file", "Read "+args.Path, map[string]any{"path": args.Path}); err != nil {
-			return readFileResult{}, err
-		}
 		abs, err := resolvePath(deps.Workspace, args.Path)
 		if err != nil {
 			return readFileResult{}, err
 		}
-		st, err := os.Stat(abs)
-		if err != nil {
+		target := policyPath(deps.Workspace, abs)
+		if err := authorizeRequest(ctx, deps, permissions.ApprovalRequest{
+			ToolName: "read_file", Summary: "Read " + args.Path,
+			Args: map[string]any{"path": args.Path}, Path: target,
+		}); err != nil {
 			return readFileResult{}, err
 		}
-		if st.IsDir() {
-			return readFileResult{}, fmt.Errorf("%s is a directory", args.Path)
+		if policyPath(deps.Workspace, abs) != target {
+			return readFileResult{}, fmt.Errorf("%q changed while waiting for approval", args.Path)
 		}
-		if st.Size() > maxFileBytes {
-			return readFileResult{}, fmt.Errorf("file %s is too large (%d bytes, max %d)", args.Path, st.Size(), maxFileBytes)
-		}
-		data, err := os.ReadFile(abs)
+		data, err := readWorkspaceFile(deps.Workspace, target, maxFileBytes)
 		if err != nil {
 			return readFileResult{}, err
 		}
@@ -132,7 +130,7 @@ func newReadFileTool(deps Deps) (tool.Tool, error) {
 		for i := start - 1; i < end; i++ {
 			fmt.Fprintf(&b, "%6d\t%s\n", i+1, lines[i])
 		}
-		content, truncated := truncateUTF8(b.String(), maxReadBytes)
+		content, truncated := textutil.Bytes(b.String(), maxReadBytes, textutil.Truncation)
 		return readFileResult{
 			Path:      args.Path,
 			Content:   content,
@@ -148,28 +146,24 @@ func newReadFileTool(deps Deps) (tool.Tool, error) {
 
 func newWriteFileTool(deps Deps) (tool.Tool, error) {
 	handler := func(ctx adkagent.Context, args writeFileArgs) (writeFileResult, error) {
-		abs, err := resolvePath(deps.Workspace, args.Path)
+		target, err := openFileTarget(deps.Workspace, args.Path)
 		if err != nil {
 			return writeFileResult{}, err
 		}
-		oldText := ""
-		if data, err := os.ReadFile(abs); err == nil {
-			oldText = string(data)
-		}
+		defer target.root.Close()
+		oldText := string(target.data)
 		diffText := diffutil.Unified(args.Path, oldText, args.Content, 3)
 		summary := fmt.Sprintf("Write %d bytes to %s", len(args.Content), args.Path)
 		if err := authorizeRequest(ctx, deps, permissions.ApprovalRequest{
 			ToolName: "write_file",
+			Path:     filepath.ToSlash(target.name),
 			Summary:  summary,
 			Args:     map[string]any{"path": args.Path, "content": args.Content},
 			Diff:     diffText,
 		}); err != nil {
 			return writeFileResult{}, err
 		}
-		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
-			return writeFileResult{}, err
-		}
-		if err := os.WriteFile(abs, []byte(args.Content), 0o644); err != nil {
+		if err := target.write(ctx, args.Content); err != nil {
 			return writeFileResult{}, err
 		}
 		return writeFileResult{Path: args.Path, Bytes: len(args.Content), Diff: diffText}, nil
@@ -185,27 +179,41 @@ func newEditFileTool(deps Deps) (tool.Tool, error) {
 		if args.OldString == "" {
 			return editFileResult{}, fmt.Errorf("old_string must not be empty")
 		}
-		abs, err := resolvePath(deps.Workspace, args.Path)
+		target, err := openFileTarget(deps.Workspace, args.Path)
 		if err != nil {
 			return editFileResult{}, err
 		}
-		data, err := os.ReadFile(abs)
-		if err != nil {
-			return editFileResult{}, err
+		defer target.root.Close()
+		if target.info == nil {
+			return editFileResult{}, &os.PathError{Op: "edit", Path: args.Path, Err: os.ErrNotExist}
 		}
-		text := string(data)
-		count := strings.Count(text, args.OldString)
+		text := string(target.data)
+		old, replacement := args.OldString, args.NewString
+		count := strings.Count(text, old)
+		if strings.Contains(text, "\r\n") {
+			toCRLF := func(s string) string {
+				return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\n", "\r\n")
+			}
+			if count == 0 {
+				old = toCRLF(old)
+				count = strings.Count(text, old)
+				replacement = toCRLF(replacement)
+			} else if !strings.Contains(strings.ReplaceAll(text, "\r\n", ""), "\n") {
+				replacement = toCRLF(replacement)
+			}
+		}
 		if count == 0 {
 			return editFileResult{}, fmt.Errorf("old_string not found in %s", args.Path)
 		}
 		if count > 1 && !args.ReplaceAll {
 			return editFileResult{}, fmt.Errorf("old_string occurs %d times in %s; pass replace_all=true or provide a more specific string", count, args.Path)
 		}
-		updated := strings.ReplaceAll(text, args.OldString, args.NewString)
+		updated := strings.ReplaceAll(text, old, replacement)
 		diffText := diffutil.Unified(args.Path, text, updated, 3)
-		summary := fmt.Sprintf("Edit %s (replace %q)", args.Path, short(args.OldString, 80))
+		summary := fmt.Sprintf("Edit %s (replace %q)", args.Path, textutil.ClipBytes(args.OldString, 80, "..."))
 		if err := authorizeRequest(ctx, deps, permissions.ApprovalRequest{
 			ToolName: "edit_file",
+			Path:     filepath.ToSlash(target.name),
 			Summary:  summary,
 			Args: map[string]any{
 				"path": args.Path, "old_string": args.OldString, "new_string": args.NewString,
@@ -214,7 +222,7 @@ func newEditFileTool(deps Deps) (tool.Tool, error) {
 		}); err != nil {
 			return editFileResult{}, err
 		}
-		if err := os.WriteFile(abs, []byte(updated), 0o644); err != nil {
+		if err := target.write(ctx, updated); err != nil {
 			return editFileResult{}, err
 		}
 		return editFileResult{Path: args.Path, Replacements: count, Diff: diffText}, nil
@@ -331,6 +339,57 @@ func resolvePath(workspace, p string) (string, error) {
 	return abs, nil
 }
 
+func readWorkspaceFile(workspace, canonicalPath string, limit int) ([]byte, error) {
+	root, err := os.OpenRoot(workspace)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return readRegularFile(root, canonicalPath, limit)
+}
+
+func readRegularFile(root *os.Root, canonicalPath string, limit int) ([]byte, error) {
+	if canonicalPath == "" {
+		return nil, fmt.Errorf("invalid workspace path")
+	}
+	name := filepath.FromSlash(canonicalPath)
+	info, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > int64(limit) {
+		return nil, fmt.Errorf("%q must be a regular file of at most %d bytes", canonicalPath, limit)
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(info, opened) {
+		return nil, fmt.Errorf("%q changed while being opened", canonicalPath)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > limit {
+		return nil, fmt.Errorf("%q must be at most %d bytes", canonicalPath, limit)
+	}
+	return data, nil
+}
+
+func policyPath(workspace, abs string) string {
+	relative, err := filepath.Rel(evalNearest(workspace), evalNearest(abs))
+	if err != nil {
+		return ""
+	}
+	return filepath.ToSlash(relative)
+}
+
 // evalNearest resolves symlinks in the nearest existing ancestor and appends
 // the not-yet-existing suffix. This handles new files/directories.
 func evalNearest(p string) string {
@@ -357,22 +416,4 @@ func within(root, p string) bool {
 		return false
 	}
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
-func truncateUTF8(s string, max int) (string, bool) {
-	if len(s) <= max {
-		return s, false
-	}
-	cut := max
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut] + "\n...[truncated]", true
-}
-
-func short(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "..."
 }

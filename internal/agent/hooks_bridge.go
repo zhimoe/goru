@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"strings"
@@ -19,10 +20,21 @@ const rootAgentName = "aglet"
 
 // hookBridge adapts the hooks runner to ADK plugin callbacks.
 type hookBridge struct {
-	runner     *hooks.Runner
-	hub        *emitterHub
-	denied     sync.Map
-	preContext sync.Map
+	runner *hooks.Runner
+	hub    *emitterHub
+}
+
+type hookToolStateKey struct{}
+
+type hookToolState struct {
+	blocked bool
+	context string
+}
+
+// Each runner invocation owns its pending hook results, including when a tool
+// never reaches the after callback.
+func withHookToolState(ctx context.Context) context.Context {
+	return context.WithValue(ctx, hookToolStateKey{}, &sync.Map{})
 }
 
 func newHookBridge(runner *hooks.Runner, hub *emitterHub) *hookBridge {
@@ -85,14 +97,11 @@ func (b *hookBridge) beforeTool(ctx agent.Context, t tool.Tool, args map[string]
 		ToolUseID: ctx.FunctionCallID(),
 	})
 	b.notice(res)
-	if !res.Blocked {
-		if id := ctx.FunctionCallID(); id != "" && res.AdditionalContext != "" {
-			b.preContext.Store(id, res.AdditionalContext)
-		}
-		return nil, nil
+	if state, _ := ctx.Value(hookToolStateKey{}).(*sync.Map); state != nil && ctx.FunctionCallID() != "" && (res.Blocked || res.AdditionalContext != "") {
+		state.Store(ctx.FunctionCallID(), hookToolState{blocked: res.Blocked, context: res.AdditionalContext})
 	}
-	if id := ctx.FunctionCallID(); id != "" {
-		b.denied.Store(id, struct{}{})
+	if !res.Blocked {
+		return nil, nil
 	}
 	return map[string]any{
 		"error":        "blocked by PreToolUse hook: " + res.Reason,
@@ -102,15 +111,14 @@ func (b *hookBridge) beforeTool(ctx agent.Context, t tool.Tool, args map[string]
 
 func (b *hookBridge) afterTool(ctx agent.Context, t tool.Tool, args, result map[string]any, toolErr error) (map[string]any, error) {
 	callID := ctx.FunctionCallID()
-	if callID != "" {
-		if _, blocked := b.denied.LoadAndDelete(callID); blocked {
-			return nil, nil
-		}
-	}
 	var preContext string
-	if callID != "" {
-		if value, ok := b.preContext.LoadAndDelete(callID); ok {
-			preContext, _ = value.(string)
+	if state, _ := ctx.Value(hookToolStateKey{}).(*sync.Map); state != nil && callID != "" {
+		if value, ok := state.LoadAndDelete(callID); ok {
+			pending := value.(hookToolState)
+			if pending.blocked {
+				return nil, nil
+			}
+			preContext = pending.context
 		}
 	}
 	input := hooks.Input{

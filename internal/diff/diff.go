@@ -2,9 +2,10 @@ package diff
 
 import (
 	"strings"
-	"unicode/utf8"
 
 	"github.com/pmezard/go-difflib/difflib"
+
+	"github.com/zhimoe/aglet/internal/textutil"
 )
 
 const (
@@ -52,13 +53,7 @@ func splitLines(s string) []string {
 }
 
 func truncate(s string) string {
-	if len(s) > maxBytes {
-		cut := maxBytes
-		for cut > 0 && !utf8.RuneStart(s[cut]) {
-			cut--
-		}
-		s = s[:cut] + "\n...[diff truncated]"
-	}
+	s = textutil.ClipBytes(s, maxBytes, "\n...[diff truncated]")
 	lines := strings.Split(s, "\n")
 	if len(lines) > maxLines {
 		s = strings.Join(lines[:maxLines], "\n") + "\n...[diff truncated]"

@@ -8,10 +8,13 @@ import (
 	"io"
 	"os"
 	"strings"
-	"sync"
+	"time"
+
+	"google.golang.org/genai"
 
 	"github.com/zhimoe/aglet/internal/agent"
 	"github.com/zhimoe/aglet/internal/permissions"
+	"github.com/zhimoe/aglet/internal/textutil"
 )
 
 type Options struct {
@@ -23,6 +26,8 @@ type Options struct {
 	TTY          bool
 	Yes          bool
 	Deny         bool
+	Stats        bool
+	Images       []*genai.Part
 }
 
 func (o *Options) normalize() {
@@ -40,14 +45,20 @@ func (o *Options) normalize() {
 // Approver implements permissions.Approver for non-interactive and
 // stdin-prompted use.
 type Approver struct {
-	opts Options
-	rd   *bufio.Reader
-	mu   sync.Mutex
+	opts    Options
+	rd      *bufio.Reader
+	gate    chan struct{}
+	pending <-chan approvalLine
+}
+
+type approvalLine struct {
+	text string
+	err  error
 }
 
 func NewApprover(opts Options) *Approver {
 	opts.normalize()
-	return &Approver{opts: opts, rd: bufio.NewReader(opts.In)}
+	return &Approver{opts: opts, rd: bufio.NewReader(opts.In), gate: make(chan struct{}, 1)}
 }
 
 func (a *Approver) Approve(ctx context.Context, req permissions.ApprovalRequest) (permissions.Decision, error) {
@@ -63,8 +74,25 @@ func (a *Approver) Approve(ctx context.Context, req permissions.ApprovalRequest)
 	if err := ctx.Err(); err != nil {
 		return permissions.DecisionDeny, err
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	select {
+	case a.gate <- struct{}{}:
+	case <-ctx.Done():
+		return permissions.DecisionDeny, ctx.Err()
+	}
+	defer func() { <-a.gate }()
+	// A canceled approval may still own a read on a blocking input. Discard
+	// that answer before presenting another approval to the same input.
+	if a.pending != nil {
+		select {
+		case <-a.pending:
+			a.pending = nil
+		case <-ctx.Done():
+			return permissions.DecisionDeny, ctx.Err()
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return permissions.DecisionDeny, err
+	}
 	fmt.Fprintf(a.opts.Err, "\n[approval] %s", req.ToolName)
 	if req.Server != "" {
 		fmt.Fprintf(a.opts.Err, " (%s)", req.Server)
@@ -78,21 +106,35 @@ func (a *Approver) Approve(ctx context.Context, req permissions.ApprovalRequest)
 	}
 	if len(req.Args) > 0 {
 		if b, err := json.MarshalIndent(req.Args, "  ", "  "); err == nil {
-			s := string(b)
-			if len(s) > 4000 {
-				s = s[:4000] + "..."
-			}
+			s := textutil.ClipBytes(string(b), 4000, "...")
 			fmt.Fprintln(a.opts.Err, "  "+strings.ReplaceAll(s, "\n", "\n  "))
 		}
 	}
 	if req.Diff != "" {
 		fmt.Fprintln(a.opts.Err, "  diff:")
-		for _, line := range strings.Split(strings.TrimRight(req.Diff, "\n"), "\n") {
+		for line := range strings.SplitSeq(strings.TrimRight(req.Diff, "\n"), "\n") {
 			fmt.Fprintln(a.opts.Err, "    "+line)
 		}
 	}
 	fmt.Fprint(a.opts.Err, "Allow? [y]es once / [n]o / [a]lways this session: ")
-	line, err := a.rd.ReadString('\n')
+	read := make(chan approvalLine, 1)
+	a.pending = read
+	go func() {
+		line, err := a.rd.ReadString('\n')
+		read <- approvalLine{text: line, err: err}
+	}()
+	var line string
+	var err error
+	select {
+	case answer := <-read:
+		a.pending = nil
+		line, err = answer.text, answer.err
+	case <-ctx.Done():
+		return permissions.DecisionDeny, ctx.Err()
+	}
+	if ctx.Err() != nil {
+		return permissions.DecisionDeny, ctx.Err()
+	}
 	if err != nil && len(line) == 0 {
 		return permissions.DecisionDeny, fmt.Errorf("read approval: %w", err)
 	}
@@ -114,9 +156,16 @@ func Run(ctx context.Context, rt *agent.Runtime, prompt string, opts Options) er
 	} else {
 		fmt.Fprintf(opts.Err, "session: %s\n", rt.SessionID())
 	}
+	started := time.Now()
+	var totals agent.Usage
 	wroteText := false
 	endedWithNewline := true
 	emit := func(ev agent.Event) {
+		if ev.Type == agent.EventUsage && ev.Usage != nil {
+			totals.Prompt += ev.Usage.Prompt
+			totals.Completion += ev.Usage.Completion
+			totals.Total += ev.Usage.Total
+		}
 		if opts.JSON {
 			emitJSON(opts.Out, eventJSON(ev))
 			return
@@ -137,7 +186,7 @@ func Run(ctx context.Context, rt *agent.Runtime, prompt string, opts Options) er
 			if ev.Result.IsError {
 				status = "error"
 			}
-			fmt.Fprintf(opts.Err, "[tool:%s] %s\n", status, truncate(ev.Result.Text, 4000))
+			fmt.Fprintf(opts.Err, "[tool:%s] %s\n", status, textutil.ClipBytes(ev.Result.Text, 4000, textutil.Truncation))
 		case agent.EventUsage:
 			if ev.Usage != nil {
 				fmt.Fprintf(opts.Err, "[usage] prompt=%d completion=%d total=%d\n", ev.Usage.Prompt, ev.Usage.Completion, ev.Usage.Total)
@@ -155,9 +204,21 @@ func Run(ctx context.Context, rt *agent.Runtime, prompt string, opts Options) er
 			fmt.Fprintf(opts.Err, "[notice] %s\n", ev.Text)
 		}
 	}
-	err := rt.Run(ctx, prompt, emit)
+	err := rt.RunWithImages(ctx, prompt, opts.Images, emit)
 	if wroteText && !endedWithNewline {
 		fmt.Fprintln(opts.Out)
+	}
+	if opts.Stats {
+		elapsed := time.Since(started)
+		if opts.JSON {
+			emitJSON(opts.Out, map[string]any{
+				"type": "summary", "duration_ms": elapsed.Milliseconds(),
+				"usage": map[string]int32{"prompt": totals.Prompt, "completion": totals.Completion, "total": totals.Total},
+			})
+		} else {
+			fmt.Fprintf(opts.Err, "[summary] elapsed=%s prompt=%d completion=%d total=%d\n",
+				elapsed.Round(time.Millisecond), totals.Prompt, totals.Completion, totals.Total)
+		}
 	}
 	return err
 }
@@ -203,12 +264,5 @@ func compactJSON(v any, max int) string {
 	if err != nil {
 		return fmt.Sprint(v)
 	}
-	return truncate(string(b), max)
-}
-
-func truncate(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	return s[:max] + "\n...[truncated]"
+	return textutil.ClipBytes(string(b), max, textutil.Truncation)
 }

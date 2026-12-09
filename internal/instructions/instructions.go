@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/zhimoe/aglet/internal/config"
+	"github.com/zhimoe/aglet/internal/textutil"
 )
 
 type Section struct {
@@ -85,12 +86,7 @@ func Load(workspace string, files []string, maxBytes int) ([]Section, error) {
 			break
 		}
 		content := string(data)
-		truncated := false
-		if len(content) > remaining {
-			content = content[:remaining]
-			truncated = true
-		}
-		total += len(content)
+		content, truncated := textutil.Bytes(content, remaining, "")
 		out = append(out, Section{Path: p, Content: content, Truncated: truncated})
 		if truncated {
 			break

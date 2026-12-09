@@ -182,7 +182,7 @@ func TestPhase3Defaults(t *testing.T) {
 	if cfg.Hooks == nil {
 		t.Fatal("hooks map should be initialized")
 	}
-	for _, tool := range []string{"task", "web_fetch", "web_search", "bash_output", "kill_shell"} {
+	for _, tool := range []string{"task", "bash_output", "kill_shell"} {
 		if !slices.Contains(cfg.Permissions.AutoApprove, tool) {
 			t.Fatalf("auto_approve missing %s: %v", tool, cfg.Permissions.AutoApprove)
 		}

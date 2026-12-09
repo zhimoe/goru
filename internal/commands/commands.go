@@ -7,13 +7,15 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 
 	"github.com/zhimoe/aglet/internal/config"
 	"github.com/zhimoe/aglet/internal/frontmatter"
+	"github.com/zhimoe/aglet/internal/textutil"
 )
 
 // Command is a Markdown prompt template invoked as /name.
@@ -21,6 +23,8 @@ type Command struct {
 	Name         string
 	Description  string
 	ArgumentHint string
+	AllowedTools []string
+	Model        string
 	Path         string
 	Body         string
 }
@@ -28,6 +32,8 @@ type Command struct {
 type commandFrontmatter struct {
 	Description  string     `yaml:"description"`
 	ArgumentHint hintString `yaml:"argument-hint"`
+	AllowedTools toolList   `yaml:"allowed-tools"`
+	Model        string     `yaml:"model"`
 }
 
 // hintString accepts both `argument-hint: "[base]"` and the unquoted YAML
@@ -49,6 +55,16 @@ func (h *hintString) UnmarshalYAML(node *yaml.Node) error {
 	default:
 		return fmt.Errorf("argument-hint must be a string or a list")
 	}
+}
+
+type toolList []string
+
+func (t *toolList) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind == yaml.ScalarNode {
+		*t = strings.FieldsFunc(node.Value, func(r rune) bool { return unicode.IsSpace(r) || r == ',' })
+		return nil
+	}
+	return node.Decode((*[]string)(t))
 }
 
 var namePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_:-]*$`)
@@ -134,9 +150,7 @@ func parse(root, path string, data []byte, maxBytes int) (Command, error) {
 		return Command{}, fmt.Errorf("invalid command name %q", name)
 	}
 	body := strings.TrimSpace(doc.Body)
-	if len(body) > maxBytes {
-		body = body[:maxBytes] + "\n...[truncated]"
-	}
+	body = textutil.ClipBytes(body, maxBytes, textutil.Truncation)
 	desc := strings.TrimSpace(fm.Description)
 	if desc == "" {
 		for line := range strings.SplitSeq(body, "\n") {
@@ -151,6 +165,8 @@ func parse(root, path string, data []byte, maxBytes int) (Command, error) {
 		Name:         name,
 		Description:  desc,
 		ArgumentHint: strings.TrimSpace(string(fm.ArgumentHint)),
+		AllowedTools: []string(fm.AllowedTools),
+		Model:        strings.TrimSpace(fm.Model),
 		Path:         path,
 		Body:         body,
 	}, nil
@@ -176,38 +192,85 @@ func ParseInvocation(line string) (name, args string, ok bool) {
 	if rest == "" {
 		return "", "", false
 	}
-	name, args, _ = strings.Cut(rest, " ")
-	return name, strings.TrimSpace(args), true
+	if i := strings.IndexFunc(rest, unicode.IsSpace); i >= 0 {
+		return rest[:i], strings.TrimSpace(rest[i:]), true
+	}
+	return rest, "", true
 }
-
-const dollarSentinel = "\x00aglet-dollar\x00"
 
 // Expand substitutes $ARGUMENTS and $1..$9, then appends args when the body
 // has no placeholder. A literal dollar is written as \$.
 func Expand(c Command, args string) string {
 	args = strings.TrimSpace(args)
-	fields := strings.Fields(args)
-	body := strings.ReplaceAll(c.Body, `\$`, dollarSentinel)
+	fields := splitArguments(args)
+	var body strings.Builder
 	replaced := false
-	for i := 1; i <= 9; i++ {
-		placeholder := "$" + strconv.Itoa(i)
-		if !strings.Contains(body, placeholder) {
-			continue
+	for rest := c.Body; rest != ""; {
+		switch {
+		case strings.HasPrefix(rest, `\$`):
+			body.WriteByte('$')
+			rest = rest[2:]
+		case strings.HasPrefix(rest, "$ARGUMENTS"):
+			body.WriteString(args)
+			rest = rest[len("$ARGUMENTS"):]
+			replaced = true
+		case len(rest) > 1 && rest[0] == '$' && rest[1] >= '1' && rest[1] <= '9':
+			if i := int(rest[1] - '1'); i < len(fields) {
+				body.WriteString(fields[i])
+			}
+			rest = rest[2:]
+			replaced = true
+		default:
+			body.WriteByte(rest[0])
+			rest = rest[1:]
 		}
-		value := ""
-		if i-1 < len(fields) {
-			value = fields[i-1]
-		}
-		body = strings.ReplaceAll(body, placeholder, value)
-		replaced = true
 	}
-	if strings.Contains(body, "$ARGUMENTS") {
-		body = strings.ReplaceAll(body, "$ARGUMENTS", args)
-		replaced = true
-	}
-	body = strings.ReplaceAll(body, dollarSentinel, "$")
 	if !replaced && args != "" {
-		body += "\n\n" + args
+		body.WriteString("\n\n")
+		body.WriteString(args)
 	}
-	return body
+	return body.String()
+}
+
+// splitArguments recognizes quotes and escapes in positional arguments.
+// Unclosed quotes consume the remaining argument, so prompt text is preserved.
+func splitArguments(args string) []string {
+	var fields []string
+	var field strings.Builder
+	var quote rune
+	started := false
+	for args != "" {
+		r, size := utf8.DecodeRuneInString(args)
+		args = args[size:]
+		switch {
+		case r == quote:
+			quote = 0
+		case r == '\\' && quote != '\'' && args != "":
+			next, n := utf8.DecodeRuneInString(args)
+			if unicode.IsSpace(next) || next == '\\' || next == '"' || next == '\'' {
+				args = args[n:]
+				r = next
+			}
+			field.WriteRune(r)
+			started = true
+		case quote != 0:
+			field.WriteRune(r)
+		case r == '"' || r == '\'':
+			quote = r
+			started = true
+		case unicode.IsSpace(r):
+			if started {
+				fields = append(fields, field.String())
+				field.Reset()
+				started = false
+			}
+		default:
+			field.WriteRune(r)
+			started = true
+		}
+	}
+	if started {
+		fields = append(fields, field.String())
+	}
+	return fields
 }

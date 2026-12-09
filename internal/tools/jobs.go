@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	adkagent "google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/tool"
@@ -149,7 +151,7 @@ func (m *JobManager) Get(id string) (*Job, bool) {
 }
 
 // Read returns the job's unread output, optionally waiting for it to exit.
-func (m *JobManager) Read(id string, wait time.Duration, maxBytes int) (JobSnapshot, error) {
+func (m *JobManager) Read(ctx context.Context, id string, wait time.Duration, maxBytes int) (JobSnapshot, error) {
 	job, ok := m.Get(id)
 	if !ok {
 		return JobSnapshot{}, fmt.Errorf("unknown job %q", id)
@@ -158,9 +160,14 @@ func (m *JobManager) Read(id string, wait time.Duration, maxBytes int) (JobSnaps
 		timer := time.NewTimer(wait)
 		defer timer.Stop()
 		select {
+		case <-ctx.Done():
+			return JobSnapshot{}, ctx.Err()
 		case <-job.done:
 		case <-timer.C:
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return JobSnapshot{}, err
 	}
 	if maxBytes <= 0 {
 		maxBytes = defaultJobRead
@@ -168,7 +175,7 @@ func (m *JobManager) Read(id string, wait time.Duration, maxBytes int) (JobSnaps
 	if maxBytes > maxJobRead {
 		maxBytes = maxJobRead
 	}
-	output, truncated, more, status, exitCode := job.read(maxBytes)
+	output, truncated, more, status, exitCode := job.read(max(utf8.UTFMax, maxBytes))
 	return JobSnapshot{
 		ID: id, Command: job.Command, Status: status, ExitCode: exitCode,
 		Output: output, Truncated: truncated, More: more,
@@ -271,8 +278,31 @@ func (j *Job) read(max int) (output string, truncated, more bool, status string,
 	if start > int64(len(j.data)) {
 		start = int64(len(j.data))
 	}
+	if truncated {
+		for start < int64(len(j.data)) && start < utf8.UTFMax-1 && !utf8.RuneStart(j.data[start]) {
+			start++
+		}
+	}
 	end := min(int64(len(j.data)), start+int64(max))
-	output = string(j.data[start:end])
+	if end < int64(len(j.data)) {
+		// There can be at most three continuation bytes in a valid rune.
+		cut := end
+		for cut > start && end-cut < utf8.UTFMax-1 && !utf8.RuneStart(j.data[cut]) {
+			cut--
+		}
+		if utf8.RuneStart(j.data[cut]) {
+			end = cut
+		}
+	} else if j.status == JobRunning && end > start {
+		cut := end - 1
+		for cut > start && end-cut < utf8.UTFMax && !utf8.RuneStart(j.data[cut]) {
+			cut--
+		}
+		if !utf8.FullRune(j.data[cut:end]) {
+			end = cut
+		}
+	}
+	output = strings.ToValidUTF8(string(j.data[start:end]), "�")
 	j.readAt = base + end
 	more = j.readAt < j.total
 	return output, truncated, more, j.status, j.exitCode
@@ -384,7 +414,7 @@ func newBashOutputTool(deps Deps) (tool.Tool, error) {
 		if wait > 30*time.Second {
 			wait = 30 * time.Second
 		}
-		snap, err := deps.Jobs.Read(args.JobID, wait, args.MaxBytes)
+		snap, err := deps.Jobs.Read(ctx, args.JobID, wait, args.MaxBytes)
 		if err != nil {
 			return bashOutputResult{}, err
 		}

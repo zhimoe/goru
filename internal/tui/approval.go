@@ -16,9 +16,12 @@ type ProgramHolder struct {
 }
 
 type approvalRequestMsg struct {
+	ctx  context.Context
 	req  permissions.ApprovalRequest
 	resp chan permissions.Decision
 }
+
+type approvalCanceledMsg struct{ resp chan permissions.Decision }
 
 // Approver bridges a tool approval request into the TUI.
 type Approver struct {
@@ -33,12 +36,16 @@ func (a *Approver) Approve(ctx context.Context, req permissions.ApprovalRequest)
 	if a.holder == nil || a.holder.Program == nil {
 		return permissions.DecisionDeny, fmt.Errorf("tui is not ready to approve %s", req.ToolName)
 	}
+	if err := ctx.Err(); err != nil {
+		return permissions.DecisionDeny, err
+	}
 	resp := make(chan permissions.Decision, 1)
-	a.holder.Program.Send(approvalRequestMsg{req: req, resp: resp})
+	a.holder.Program.Send(approvalRequestMsg{ctx: ctx, req: req, resp: resp})
 	select {
 	case d := <-resp:
 		return d, nil
 	case <-ctx.Done():
+		a.holder.Program.Send(approvalCanceledMsg{resp: resp})
 		return permissions.DecisionDeny, ctx.Err()
 	}
 }

@@ -10,7 +10,7 @@ $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 
 if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
-    throw "go was not found in PATH. Install Go 1.26.10 or later."
+    throw "go was not found in PATH. Install Go 1.27.0 or later."
 }
 if (-not (Test-Path "vendor/modules.txt")) {
     throw "vendor/modules.txt not found. Run: go mod vendor"

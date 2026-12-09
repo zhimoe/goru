@@ -93,3 +93,12 @@ func TestExpand(t *testing.T) {
 		t.Fatalf("empty positional = %q", got)
 	}
 }
+
+func TestExpandQuotedAndSinglePass(t *testing.T) {
+	cmd := Command{Body: `$1 | $2 | $3 | $4 | $ARGUMENTS | \$2`}
+	args := `'$2' "two words" '' $ARGUMENTS`
+	want := `$2 | two words |  | $ARGUMENTS | '$2' "two words" '' $ARGUMENTS | $2`
+	if got := Expand(cmd, args); got != want {
+		t.Fatalf("Expand() = %q, want %q", got, want)
+	}
+}

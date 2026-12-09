@@ -1,10 +1,17 @@
 package tools
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	adkagent "google.golang.org/adk/v2/agent"
+	"google.golang.org/adk/v2/tool"
+	"google.golang.org/adk/v2/tool/toolconfirmation"
+
+	"github.com/zhimoe/aglet/internal/textutil"
 )
 
 func TestResolvePath(t *testing.T) {
@@ -38,7 +45,7 @@ func TestResolvePath(t *testing.T) {
 
 func TestTruncateUTF8(t *testing.T) {
 	s := strings.Repeat("你好", 100)
-	out, cut := truncateUTF8(s, 10)
+	out, cut := textutil.Bytes(s, 10, textutil.Truncation)
 	if !cut {
 		t.Fatal("expected truncation")
 	}
@@ -66,14 +73,14 @@ func TestWalkGrep(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "b.md"), []byte("foo again"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	res, err := walkGrep(dir, grepArgs{Pattern: "foo"})
+	res, err := walkGrep(t.Context(), dir, dir, grepArgs{Pattern: "foo"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.Count != 2 || !strings.Contains(res.Matches, "a.txt:1") || !strings.Contains(res.Matches, "b.md:1") {
 		t.Fatalf("result = %#v", res)
 	}
-	res, err = walkGrep(dir, grepArgs{Pattern: "foo", Glob: "**/*.txt"})
+	res, err = walkGrep(t.Context(), dir, dir, grepArgs{Pattern: "foo", Glob: "**/*.txt"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,3 +88,78 @@ func TestWalkGrep(t *testing.T) {
 		t.Fatalf("glob result = %#v", res)
 	}
 }
+
+func TestFileTargetDetectsApprovalRace(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "file.txt")
+	if err := os.WriteFile(path, []byte("before"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	target, err := openFileTarget(root, "file.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = target.root.Close() })
+	if err := os.WriteFile(path, []byte("changed while pending"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := target.write(t.Context(), "previewed change"); err == nil {
+		t.Fatal("applied a diff based on stale content")
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != "changed while pending" {
+		t.Fatalf("file = %q, %v", got, err)
+	}
+}
+
+func TestGrepOutputLimit(t *testing.T) {
+	out := newGrepOutput()
+	_, _ = out.Write([]byte(strings.Repeat("x:1:match\n", maxGrepMatches+5)))
+	res := out.result()
+	if !res.Truncated || res.Count != maxGrepMatches || strings.Count(res.Matches, "\n") != maxGrepMatches-1 {
+		t.Fatalf("unexpected grep result, matches=%d truncated=%v", res.Count, res.Truncated)
+	}
+}
+
+func TestFileEditMoveAndDelete(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "original.txt")
+	if err := os.WriteFile(path, []byte("a\r\nb\r\nc\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deps := Deps{Workspace: root}
+	ctx := &workspaceToolContext{adkagent.NewStrictContextMock(t.Context())}
+	run := func(builder func(Deps) (tool.Tool, error), args map[string]any) {
+		t.Helper()
+		current, err := builder(deps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = current.(interface {
+			Run(adkagent.Context, any) (map[string]any, error)
+		}).Run(ctx, args)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(newEditFileTool, map[string]any{"path": "original.txt", "old_string": "a\nb", "new_string": "新\n文本"})
+	run(newMoveFileTool, map[string]any{"source": "original.txt", "destination": "nested/edited.txt"})
+	dest := filepath.Join(root, "nested", "edited.txt")
+	got, err := os.ReadFile(dest)
+	if err != nil || string(got) != "新\r\n文本\r\nc\r\n" {
+		t.Fatalf("edited file = %q, %v", got, err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("source still exists: %v", err)
+	}
+	run(newDeleteFileTool, map[string]any{"path": "nested/edited.txt"})
+	if _, err := os.Stat(dest); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("destination still exists: %v", err)
+	}
+}
+
+type workspaceToolContext struct{ adkagent.StrictContextMock }
+
+func (*workspaceToolContext) AgentName() string { return "test" }
+
+func (*workspaceToolContext) ToolConfirmation() *toolconfirmation.ToolConfirmation { return nil }

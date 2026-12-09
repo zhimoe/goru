@@ -1,6 +1,8 @@
 package tools
 
 import (
+	"context"
+	"errors"
 	"runtime"
 	"strings"
 	"testing"
@@ -27,7 +29,7 @@ func TestJobEchoAndCursor(t *testing.T) {
 		t.Fatalf("snap = %#v", snap)
 	}
 	var output strings.Builder
-	snap, err = m.Read(snap.ID, 5*time.Second, 0)
+	snap, err = m.Read(t.Context(), snap.ID, 5*time.Second, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +37,7 @@ func TestJobEchoAndCursor(t *testing.T) {
 	if snap.Status != JobExited || snap.ExitCode != 0 {
 		t.Fatalf("snap = %#v", snap)
 	}
-	snap, err = m.Read(snap.ID, 0, 0)
+	snap, err = m.Read(t.Context(), snap.ID, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +68,7 @@ func TestJobTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	snap, err = m.Read(snap.ID, 5*time.Second, 0)
+	snap, err = m.Read(t.Context(), snap.ID, 5*time.Second, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,11 +107,32 @@ func TestJobOutputTruncation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	snap, err = m.Read(snap.ID, 5*time.Second, 1024)
+	snap, err = m.Read(t.Context(), snap.ID, 5*time.Second, 1024)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(snap.Output) != 1024 || !snap.More {
 		t.Fatalf("len=%d more=%v status=%s", len(snap.Output), snap.More, snap.Status)
+	}
+}
+
+func TestJobReadCancelsAndPreservesUTF8(t *testing.T) {
+	job := &Job{status: JobRunning, done: make(chan struct{})}
+	mgr := NewJobManager()
+	mgr.jobs["test"] = job
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := mgr.Read(ctx, "test", time.Hour, 4); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Read returned %v after cancellation", err)
+	}
+	_, _ = job.Write([]byte("a你"))
+	_, _ = job.Write([]byte("好"))
+	got, err := mgr.Read(t.Context(), "test", 0, 5)
+	if err != nil || got.Output != "a你" || !got.More {
+		t.Fatalf("first read = %#v, %v", got, err)
+	}
+	got, err = mgr.Read(t.Context(), "test", 0, 5)
+	if err != nil || got.Output != "好" || got.More {
+		t.Fatalf("second read = %#v, %v", got, err)
 	}
 }

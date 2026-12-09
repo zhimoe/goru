@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	adksession "google.golang.org/adk/v2/session"
 
@@ -58,16 +59,14 @@ type Usage struct {
 // Emitter receives normalized events. It may be called from a runtime goroutine.
 type Emitter func(Event)
 
-// Mapper converts ADK session events into UI events. It keeps per-turn state so
+// Mapper converts ADK session events into UI events. It keeps per-response state so
 // partial text deltas are not duplicated by the final aggregate event.
 type Mapper struct {
-	streamed   strings.Builder
-	sawPartial bool
+	streamed strings.Builder
 }
 
 func (m *Mapper) Reset() {
 	m.streamed.Reset()
-	m.sawPartial = false
 }
 
 // Map converts one ADK event into zero or more UI events.
@@ -75,12 +74,15 @@ func (m *Mapper) Map(ev *adksession.Event) []Event {
 	if ev == nil {
 		return nil
 	}
+	if !ev.Partial && (ev.Content != nil || ev.ErrorCode != "") {
+		defer m.Reset()
+	}
 	var out []Event
 	if ev.ErrorCode != "" {
 		out = append(out, Event{Type: EventError, Err: fmt.Errorf("%s: %s", ev.ErrorCode, ev.ErrorMessage)})
 	}
 	if ev.Content != nil {
-		var finalText strings.Builder
+		pending := m.streamed.String()
 		for _, p := range ev.Content.Parts {
 			if p == nil {
 				continue
@@ -112,26 +114,27 @@ func (m *Mapper) Map(ev *adksession.Event) []Event {
 			case p.Text != "" && p.Thought:
 				out = append(out, Event{Type: EventThought, Author: ev.Author, Text: p.Text})
 			case p.Text != "":
+				text := p.Text
 				if ev.Partial {
-					out = append(out, Event{Type: EventTextDelta, Author: ev.Author, Text: p.Text})
-					m.streamed.WriteString(p.Text)
-					m.sawPartial = true
+					m.streamed.WriteString(text)
+				} else if strings.HasPrefix(pending, text) {
+					pending = pending[len(text):]
+					text = ""
 				} else {
-					finalText.WriteString(p.Text)
+					// Completions normally repeat the partial text verbatim.
+					// If a provider changes it, retain the new suffix.
+					common := 0
+					for common < min(len(pending), len(text)) && pending[common] == text[common] {
+						common++
+					}
+					for common > 0 && common < len(text) && !utf8.RuneStart(text[common]) {
+						common--
+					}
+					text = text[common:]
+					pending = ""
 				}
-			}
-		}
-		if finalText.Len() > 0 {
-			final := finalText.String()
-			switch {
-			case !m.sawPartial:
-				out = append(out, Event{Type: EventTextDelta, Author: ev.Author, Text: final})
-				m.streamed.WriteString(final)
-			case strings.HasPrefix(final, m.streamed.String()):
-				extra := final[m.streamed.Len():]
-				if extra != "" {
-					out = append(out, Event{Type: EventTextDelta, Author: ev.Author, Text: extra})
-					m.streamed.WriteString(extra)
+				if text != "" {
+					out = append(out, Event{Type: EventTextDelta, Author: ev.Author, Text: text})
 				}
 			}
 		}
@@ -170,6 +173,12 @@ func MapHistory(ev *adksession.Event) []Event {
 				}})
 			case p.Text != "" && p.Thought:
 				out = append(out, Event{Type: EventThought, Author: ev.Author, Text: p.Text})
+			case ev.Author == "user" && p.InlineData != nil:
+				name := p.InlineData.DisplayName
+				if name == "" {
+					name = p.InlineData.MIMEType
+				}
+				out = append(out, Event{Type: EventTextDelta, Author: ev.Author, Text: "[image: " + name + "]"})
 			case p.Text != "":
 				out = append(out, Event{Type: EventTextDelta, Author: ev.Author, Text: p.Text})
 			}

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"slices"
 	"testing"
 
 	"google.golang.org/adk/v2/model"
@@ -97,5 +98,30 @@ func TestMapHistorySkipsPartialAndKeepsAuthor(t *testing.T) {
 	got := MapHistory(full)
 	if len(got) != 1 || got[0].Author != "user" || got[0].Text != "hello" {
 		t.Fatalf("history = %#v", got)
+	}
+}
+
+func TestMapperStreamingAcrossToolSteps(t *testing.T) {
+	var m Mapper
+	events := []*adksession.Event{
+		testEvent(true, &genai.Part{Text: "Reading"}),
+		testEvent(false, &genai.Part{Text: "Reading"}, &genai.Part{Text: " now."},
+			&genai.Part{FunctionCall: &genai.FunctionCall{ID: "a", Name: "read_file"}}),
+		testEvent(false, &genai.Part{FunctionResponse: &genai.FunctionResponse{ID: "a", Name: "read_file"}}),
+		testEvent(false, &genai.Part{Text: "Second response."}),
+	}
+	var got []string
+	for _, raw := range events {
+		for _, ev := range m.Map(raw) {
+			if ev.Type == EventTextDelta {
+				got = append(got, ev.Text)
+			} else {
+				got = append(got, string(ev.Type))
+			}
+		}
+	}
+	want := []string{"Reading", " now.", "tool_call", "tool_result", "Second response."}
+	if !slices.Equal(got, want) {
+		t.Fatalf("events = %q, want %q", got, want)
 	}
 }

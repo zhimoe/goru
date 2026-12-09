@@ -2,15 +2,16 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	adkagent "google.golang.org/adk/v2/agent"
-	"google.golang.org/adk/v2/agent/llmagent"
 	"google.golang.org/adk/v2/model"
 	"google.golang.org/adk/v2/plugin"
 	"google.golang.org/adk/v2/runner"
@@ -32,14 +33,15 @@ import (
 )
 
 type Options struct {
-	Profile   string
-	Model     string
-	Workspace string
-	SessionID string
-	Continue  bool
-	Policy    *permissions.Policy
-	Approver  permissions.Approver
-	Logger    *slog.Logger
+	Profile         string
+	Model           string
+	Workspace       string
+	SessionID       string
+	Continue        bool
+	Policy          *permissions.Policy
+	Approver        permissions.Approver
+	Logger          *slog.Logger
+	ShowLogWarnings bool
 
 	// ModelLLM is a test/integration hook. When set, it replaces the
 	// openaimodel instance (and skips the API key requirement).
@@ -48,19 +50,23 @@ type Options struct {
 
 // Runtime owns the ADK agent, runner, tools and session store.
 type Runtime struct {
-	cfg       *config.Config
-	profile   string
-	modelName string
-	llm       model.LLM
-	testLLM   model.LLM
-	userID    string
-	appName   string
-	runner    *runner.Runner
-	store     *sessionstore.Store
-	mcp       *mcpmanager.Manager
-	plan      *plan.Board
-	jobs      *tools.JobManager
-	log       *slog.Logger
+	cfg          *config.Config
+	profile      string
+	modelName    string
+	llm          model.LLM
+	testLLM      model.LLM
+	userID       string
+	appName      string
+	runner       *runner.Runner
+	systemPrompt string
+	rootTools    []tool.Tool
+	localTools   []tool.Tool
+	compaction   *compaction.Config
+	store        *sessionstore.Store
+	mcp          *mcpmanager.Manager
+	plan         *plan.Board
+	jobs         *tools.JobManager
+	log          *slog.Logger
 
 	hookRunner     *hooks.Runner
 	hookBridge     *hookBridge
@@ -91,6 +97,10 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Runtime, error
 	logger := opts.Logger
 	if logger == nil {
 		logger = slog.Default()
+	}
+	hub := newEmitterHub()
+	if opts.ShowLogWarnings {
+		logger = slog.New(noticeLogger{Handler: logger.Handler(), hub: hub})
 	}
 	profileName, profile, err := cfg.ResolveProfile(opts.Profile, opts.Model)
 	if err != nil {
@@ -139,13 +149,14 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Runtime, error
 	board := plan.New()
 	jobs := tools.NewJobManager()
 	toolDeps := tools.Deps{
-		Workspace: workspace,
-		Policy:    opts.Policy,
-		Approver:  opts.Approver,
-		Plan:      board,
-		Skills:    skillList,
-		Jobs:      jobs,
-		Web:       cfg.Web,
+		Workspace:  workspace,
+		Policy:     opts.Policy,
+		Approver:   opts.Approver,
+		Plan:       board,
+		Skills:     skillList,
+		Jobs:       jobs,
+		Web:        cfg.Web,
+		LSPServers: cfg.LSPServers,
 	}
 
 	var store *sessionstore.Store
@@ -167,17 +178,18 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Runtime, error
 	}
 	desired := opts.SessionID
 	if desired == "" && opts.Continue {
-		infos, err := store.List(ctx)
+		desired, err = store.LatestID(ctx)
 		if err != nil {
 			return fail(err)
-		}
-		if len(infos) > 0 {
-			desired = infos[len(infos)-1].ID
 		}
 	}
 	source := "startup"
 	if desired != "" {
-		if _, err := store.Get(ctx, desired); err == nil {
+		exists, err := store.Exists(ctx, desired)
+		if err != nil {
+			return fail(err)
+		}
+		if exists {
 			source = "resume"
 		}
 	}
@@ -198,7 +210,7 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Runtime, error
 		plan:         board,
 		jobs:         jobs,
 		log:          logger,
-		hub:          newEmitterHub(),
+		hub:          hub,
 		subagentList: subagentList,
 		commandList:  commandList,
 		skillList:    skillList,
@@ -249,44 +261,23 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Runtime, error
 	if err != nil {
 		return fail(err)
 	}
-	mcpManager, err = mcpmanager.New(ctx, cfg.MCPServers, opts.Policy, opts.Approver, cfg.StrictMCP, logger)
-	if err != nil {
-		return fail(err)
-	}
-	rt.mcp = mcpManager
-	adkTools := make([]tool.Tool, 0, len(localTools)+len(mcpManager.Tools())+1)
-	adkTools = append(adkTools, localTools...)
-	adkTools = append(adkTools, mcpManager.Tools()...)
 	taskTool, err := newTaskTool(rt)
 	if err != nil {
 		return fail(err)
 	}
-	adkTools = append(adkTools, taskTool)
-
-	a, err := llmagent.New(llmagent.Config{
-		Name:        rootAgentName,
-		Description: "A terminal coding agent with filesystem, shell, MCP, web and subagent tools.",
-		Model:       rootLLM,
-		InstructionProvider: func(adkagent.ReadonlyContext) (string, error) {
-			return prompt, nil
-		},
-		Tools:                 adkTools,
-		GenerateContentConfig: genCfg,
-	})
+	rt.localTools = append(localTools, taskTool)
+	mcpManager, err = rt.connectMCP(ctx, cfg.MCPServers, cfg.StrictMCP)
 	if err != nil {
-		return fail(fmt.Errorf("create agent: %w", err))
+		return fail(err)
 	}
-	r, err := runner.New(runner.Config{
-		AppName:        config.AppName,
-		Agent:          a,
-		SessionService: store.Service,
-		Compaction:     comp,
-		PluginConfig:   runner.PluginConfig{Plugins: pluginList(mainPlugin)},
-	})
+	rt.mcp = mcpManager
+	rt.rootTools = append(slices.Clone(rt.localTools), mcpManager.Tools()...)
+	rt.systemPrompt = prompt
+	rt.compaction = comp
+	rt.runner, err = rt.buildRunner(rootLLM)
 	if err != nil {
-		return fail(fmt.Errorf("create runner: %w", err))
+		return fail(err)
 	}
-	rt.runner = r
 	return rt, nil
 }
 
@@ -325,8 +316,17 @@ func (r *Runtime) SessionID() string {
 	return r.sessionID
 }
 
-func (r *Runtime) ModelName() string   { return r.modelName }
+func (r *Runtime) ModelName() string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.modelName
+}
+
 func (r *Runtime) ProfileName() string { return r.profile }
+
+func (r *Runtime) StartupNotices() []Event {
+	return r.hub.drainNotices()
+}
 
 func (r *Runtime) ApprovalMode() string {
 	if r.toolDeps.Policy == nil {
@@ -341,7 +341,15 @@ func (r *Runtime) SetApprovalMode(mode string) {
 	}
 }
 
+func (r *Runtime) RevokeApprovals(tool string) {
+	if r.toolDeps.Policy != nil {
+		r.toolDeps.Policy.RevokeSession(tool)
+	}
+}
+
 func (r *Runtime) MCPTools() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	if r.mcp == nil {
 		return nil
 	}
@@ -375,11 +383,16 @@ func (r *Runtime) Commands() []commands.Command {
 
 // SetSession switches the active session. Call only while idle.
 func (r *Runtime) SetSession(ctx context.Context, id string) (string, error) {
+	r.runMu.Lock()
+	defer r.runMu.Unlock()
 	ensured, err := r.store.Ensure(ctx, id)
 	if err != nil {
 		return "", err
 	}
 	r.mu.Lock()
+	if r.sessionID != ensured {
+		r.RevokeApprovals("")
+	}
 	r.sessionID = ensured
 	r.mu.Unlock()
 	return ensured, nil
@@ -390,20 +403,21 @@ func (r *Runtime) ListSessions(ctx context.Context) ([]sessionstore.Info, error)
 }
 
 func (r *Runtime) ContinueLatest(ctx context.Context) (string, error) {
-	infos, err := r.store.List(ctx)
-	if err != nil {
-		return "", err
-	}
-	if len(infos) == 0 {
-		return "", nil
-	}
-	return infos[len(infos)-1].ID, nil
+	return r.store.LatestID(ctx)
 }
 
 // Run sends one user turn to the agent and streams normalized events.
 func (r *Runtime) Run(ctx context.Context, prompt string, emit Emitter) error {
-	if strings.TrimSpace(prompt) == "" {
+	return r.RunWithImages(ctx, prompt, nil, emit)
+}
+
+// RunWithImages sends a prompt and explicitly attached user images.
+func (r *Runtime) RunWithImages(ctx context.Context, prompt string, images []*genai.Part, emit Emitter) error {
+	if strings.TrimSpace(prompt) == "" && len(images) == 0 {
 		return fmt.Errorf("empty prompt")
+	}
+	if len(images) > MaxImagesPerTurn {
+		return fmt.Errorf("attach no more than %d images per turn", MaxImagesPerTurn)
 	}
 	if emit == nil {
 		emit = func(Event) {}
@@ -417,6 +431,10 @@ func (r *Runtime) Run(ctx context.Context, prompt string, emit Emitter) error {
 	defer r.hub.SetSink(nil)
 
 	sessionID := r.SessionID()
+	if err := ctx.Err(); err != nil {
+		r.hub.Emit(Event{Type: EventDone})
+		return err
+	}
 	maxCalls := r.cfg.Agent.MaxLLMCalls
 	if maxCalls == 0 {
 		maxCalls = 50
@@ -426,9 +444,14 @@ func (r *Runtime) Run(ctx context.Context, prompt string, emit Emitter) error {
 	})
 	defer r.plan.SetEmitter(nil)
 
-	msg := genai.NewContentFromText(prompt, genai.RoleUser)
+	parts := make([]*genai.Part, 0, 1+len(images))
+	if prompt != "" {
+		parts = append(parts, genai.NewPartFromText(prompt))
+	}
+	parts = append(parts, images...)
+	msg := genai.NewContentFromParts(parts, genai.RoleUser)
 	mapper := &Mapper{}
-	for ev, err := range r.runner.Run(ctx, r.userID, sessionID, msg, adkagent.RunConfig{
+	for ev, err := range r.runner.Run(withHookToolState(ctx), r.userID, sessionID, msg, adkagent.RunConfig{
 		StreamingMode: adkagent.StreamingModeSSE,
 		MaxLLMCalls:   maxCalls,
 	}) {
@@ -460,8 +483,21 @@ func (r *Runtime) HistoryFor(ctx context.Context, sessionID string) ([]Event, er
 		return nil, err
 	}
 	var out []Event
+	var steps []plan.Step
 	for ev := range sess.Events().All() {
-		out = append(out, MapHistory(ev)...)
+		for _, mapped := range MapHistory(ev) {
+			out = append(out, mapped)
+			if result := mapped.Result; result != nil && result.Name == "update_plan" && !result.IsError {
+				raw, err := json.Marshal(result.Result["plan"])
+				var restored []plan.Step
+				if err == nil && json.Unmarshal(raw, &restored) == nil && len(restored) > 0 {
+					steps = restored
+				}
+			}
+		}
+	}
+	if len(steps) > 0 {
+		out = append(out, Event{Type: EventPlan, Plan: steps})
 	}
 	return out, nil
 }
@@ -531,6 +567,8 @@ func (r *Runtime) Close() error {
 		return nil
 	}
 	r.closeOnce.Do(func() {
+		r.runMu.Lock()
+		defer r.runMu.Unlock()
 		if r.hookRunner != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			res := r.hookRunner.Run(ctx, config.HookSessionEnd, hooks.Input{})

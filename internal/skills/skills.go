@@ -10,6 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/zhimoe/aglet/internal/config"
+	"github.com/zhimoe/aglet/internal/textutil"
 )
 
 type Skill struct {
@@ -109,9 +110,7 @@ func parse(defaultName, path string, data []byte, maxBytes int) (Skill, error) {
 		}
 	}
 	body = strings.TrimSpace(body)
-	if len(body) > maxBytes {
-		body = body[:maxBytes] + "\n...[truncated]"
-	}
+	body = textutil.ClipBytes(body, maxBytes, textutil.Truncation)
 	if name == "" {
 		return Skill{}, fmt.Errorf("empty skill name")
 	}

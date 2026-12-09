@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"fmt"
-	"os"
 	"path"
 	"slices"
 	"strings"
@@ -12,16 +11,15 @@ import (
 	adkagent "google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/agent/llmagent"
 	"google.golang.org/adk/v2/model"
-	"google.golang.org/adk/v2/model/openaimodel"
 	"google.golang.org/adk/v2/plugin"
 	"google.golang.org/adk/v2/runner"
 	adksession "google.golang.org/adk/v2/session"
 	"google.golang.org/adk/v2/tool"
 	"google.golang.org/genai"
 
-	"github.com/zhimoe/aglet/internal/config"
 	"github.com/zhimoe/aglet/internal/plan"
 	"github.com/zhimoe/aglet/internal/subagents"
+	"github.com/zhimoe/aglet/internal/textutil"
 	"github.com/zhimoe/aglet/internal/tools"
 )
 
@@ -102,7 +100,7 @@ func (r *Runtime) runSubagent(ctx context.Context, def subagents.Definition, des
 	var lastText string
 	var usage Usage
 	toolCalls := 0
-	for ev, err := range childRunner.Run(ctx, r.userID, "", input, adkagent.RunConfig{
+	for ev, err := range childRunner.Run(withHookToolState(ctx), r.userID, "", input, adkagent.RunConfig{
 		StreamingMode: adkagent.StreamingModeNone,
 		MaxLLMCalls:   maxCalls,
 	}) {
@@ -153,10 +151,7 @@ func (r *Runtime) runSubagent(ctx context.Context, def subagents.Definition, des
 		u := usage
 		r.hub.Emit(Event{Type: EventUsage, Author: def.Name, Usage: &u})
 	}
-	truncated := len(lastText) > maxSubagentResult
-	if truncated {
-		lastText = lastText[:maxSubagentResult] + "\n...[truncated]"
-	}
+	lastText, truncated := textutil.Bytes(lastText, maxSubagentResult, textutil.Truncation)
 	return subagentRun{Text: lastText, ToolCalls: toolCalls, Truncated: truncated}, nil
 }
 
@@ -254,20 +249,4 @@ func (r *Runtime) modelFor(name string) (model.LLM, error) {
 	}
 	r.models[key] = llm
 	return llm, nil
-}
-
-func buildModel(profile config.Profile) (model.LLM, error) {
-	apiKey := os.Getenv(profile.APIKeyEnv)
-	if apiKey == "" {
-		return nil, fmt.Errorf("environment variable %s is empty (required for model %s)", profile.APIKeyEnv, profile.Model)
-	}
-	api := openaimodel.APIChatCompletions
-	if profile.API == "responses" {
-		api = openaimodel.APIResponses
-	}
-	return openaimodel.NewModel(context.Background(), profile.Model, &openaimodel.ClientConfig{
-		APIKey:  apiKey,
-		BaseURL: profile.BaseURL,
-		API:     api,
-	})
 }

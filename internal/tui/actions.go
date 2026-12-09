@@ -2,15 +2,13 @@ package tui
 
 import (
 	"context"
-	"fmt"
-	"os/exec"
-	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/zhimoe/aglet/internal/agent"
 	sessionstore "github.com/zhimoe/aglet/internal/session"
+	"github.com/zhimoe/aglet/internal/tools"
 )
 
 type sessionsMsg struct {
@@ -75,23 +73,8 @@ func newSessionCmd(rt *agent.Runtime) tea.Cmd {
 
 func gitDiffCmd(workspace string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, "git", "diff", "--no-color")
-		cmd.Dir = workspace
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			msg := strings.TrimSpace(string(out))
-			if msg == "" {
-				msg = err.Error()
-			}
-			return diffMsg{err: fmt.Errorf("git diff: %s", msg)}
-		}
-		text := string(out)
-		if len(text) > 64*1024 {
-			text = text[:64*1024] + "\n...[diff truncated]"
-		}
-		return diffMsg{text: text}
+		diff, err := tools.GitDiff(context.Background(), workspace, "", "", false)
+		return diffMsg{text: diff.Output, err: err}
 	}
 }
 
@@ -119,5 +102,17 @@ func waitShell(ch <-chan shellEvent, run int) tea.Cmd {
 			return shellEventMsg{event: shellEvent{run: run, canceled: true}}
 		}
 		return shellEventMsg{event: ev}
+	}
+}
+
+type mcpReloadedMsg struct{ err error }
+
+func reloadMCPCmd(cfg Config) tea.Cmd {
+	return func() tea.Msg {
+		servers, err := cfg.MCPConfig()
+		if err == nil {
+			err = cfg.Runtime.ReloadMCP(cfg.Context, servers)
+		}
+		return mcpReloadedMsg{err: err}
 	}
 }

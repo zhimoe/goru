@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/bmatcuk/doublestar/v4"
 )
 
 const AppName = "aglet"
@@ -27,10 +29,13 @@ type Config struct {
 	UI             UIConfig                   `json:"ui"`
 	StrictMCP      bool                       `json:"strict_mcp"`
 	Hooks          HooksConfig                `json:"hooks"`
+	LSPServers     map[string]LSPServerConfig `json:"lsp_servers,omitempty"`
 	Web            WebConfig                  `json:"web"`
 }
 
 type Profile struct {
+	Provider      string `json:"provider,omitempty"`
+	ContextWindow int    `json:"context_window,omitzero"`
 	// API is either "chat_completions" (default) or "responses".
 	API       string `json:"api"`
 	BaseURL   string `json:"base_url"`
@@ -177,9 +182,31 @@ func NormalizeApprovalMode(s string) string {
 }
 
 type PermissionsConfig struct {
-	AutoApprove     []string `json:"auto_approve"`
-	RequireApproval []string `json:"require_approval"`
-	Deny            []string `json:"deny"`
+	AutoApprove     []string      `json:"auto_approve"`
+	RequireApproval []string      `json:"require_approval"`
+	Deny            []string      `json:"deny"`
+	CommandRules    []CommandRule `json:"command_rules,omitempty"`
+	PathRules       []PathRule    `json:"path_rules,omitempty"`
+}
+
+type CommandRule struct {
+	Prefix []string `json:"prefix"`
+	Action string   `json:"action"`
+}
+
+type PathRule struct {
+	Tool   string `json:"tool"`
+	Path   string `json:"path"`
+	Action string `json:"action"`
+}
+
+func validRuleAction(action string) bool {
+	switch action {
+	case "allow", "require", "deny":
+		return true
+	default:
+		return false
+	}
 }
 
 type MCPServerConfig struct {
@@ -201,6 +228,14 @@ func (m MCPServerConfig) IsEnabled() bool {
 
 func (m MCPServerConfig) NeedsConfirmation() bool {
 	return m.RequireConfirmation == nil || *m.RequireConfirmation
+}
+
+// LSPServerConfig describes a stdio language server for one file extension.
+type LSPServerConfig struct {
+	Command    string   `json:"command"`
+	Args       []string `json:"args,omitempty"`
+	LanguageID string   `json:"language_id"`
+	TimeoutSec int      `json:"timeout_sec,omitzero"`
 }
 
 type UIConfig struct {
@@ -250,10 +285,10 @@ func Defaults() *Config {
 		Permissions: PermissionsConfig{
 			AutoApprove: []string{
 				"read_file", "list_dir", "glob", "grep", "git_status", "git_diff", "git_log",
-				"load_skill", "update_plan", "task", "web_fetch", "web_search",
+				"load_skill", "update_plan", "task",
 				"bash_output", "kill_shell",
 			},
-			RequireApproval: []string{"write_file", "edit_file", "run_command", "git_commit", "mcp_*"},
+			RequireApproval: []string{},
 		},
 		SessionDB:  "~/.local/share/aglet/sessions.db",
 		UI:         UIConfig{ShowThoughts: &showThoughts},
@@ -309,8 +344,20 @@ func ApplyDefaults(cfg *Config) {
 		cfg.Profiles = d.Profiles
 	}
 	for name, p := range cfg.Profiles {
-		if p.API == "" {
-			p.API = "chat_completions"
+		p.Provider = strings.ToLower(strings.TrimSpace(p.Provider))
+		switch p.Provider {
+		case "anthropic":
+			if p.APIKeyEnv == "" {
+				p.APIKeyEnv = "ANTHROPIC_API_KEY"
+			}
+		case "gemini":
+			if p.APIKeyEnv == "" {
+				p.APIKeyEnv = "GEMINI_API_KEY"
+			}
+		case "", "openai":
+			if p.API == "" {
+				p.API = "chat_completions"
+			}
 		}
 		cfg.Profiles[name] = p
 	}
@@ -463,6 +510,21 @@ func applyWebDefaults(w *WebConfig, d WebConfig) {
 }
 
 func (c *Config) Validate() error {
+	for i, rule := range c.Permissions.CommandRules {
+		if len(rule.Prefix) == 0 || !validRuleAction(rule.Action) {
+			return fmt.Errorf("config: permissions.command_rules[%d] requires a prefix and an allow, require, or deny action", i)
+		}
+		for _, word := range rule.Prefix {
+			if word == "" || strings.ContainsAny(word, " \t\r\n") {
+				return fmt.Errorf("config: permissions.command_rules[%d] requires one command word per prefix item", i)
+			}
+		}
+	}
+	for i, rule := range c.Permissions.PathRules {
+		if rule.Tool == "" || rule.Path == "" || !doublestar.ValidatePattern(rule.Path) || !validRuleAction(rule.Action) {
+			return fmt.Errorf("config: permissions.path_rules[%d] requires a tool, a valid path glob, and an allow, require, or deny action", i)
+		}
+	}
 	switch c.ApprovalMode {
 	case ApprovalAsk, ApprovalReadOnly, ApprovalAutoEdit, ApprovalFullAuto:
 	default:
@@ -497,17 +559,35 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("config: default_profile %q not found in profiles", c.DefaultProfile)
 	}
 	for name, p := range c.Profiles {
-		if p.API != "chat_completions" && p.API != "responses" {
-			return fmt.Errorf("config: profile %q has invalid api %q (want chat_completions or responses)", name, p.API)
+		switch p.Provider {
+		case "", "openai":
+			if p.API != "chat_completions" && p.API != "responses" {
+				return fmt.Errorf("config: profile %q has invalid api %q (want chat_completions or responses)", name, p.API)
+			}
+			if p.BaseURL == "" {
+				return fmt.Errorf("config: profile %q base_url is required", name)
+			}
+		case "anthropic", "gemini":
+			if p.API != "" {
+				return fmt.Errorf("config: profile %q uses the %s API; omit api", name, p.Provider)
+			}
+		default:
+			return fmt.Errorf("config: profile %q has invalid provider %q (want openai, anthropic, or gemini)", name, p.Provider)
 		}
-		if p.BaseURL == "" {
-			return fmt.Errorf("config: profile %q base_url is required", name)
+		if p.ContextWindow < 0 {
+			return fmt.Errorf("config: profile %q context_window must be non-negative", name)
 		}
 		if p.APIKeyEnv == "" {
 			return fmt.Errorf("config: profile %q api_key_env is required", name)
 		}
 		if p.Model == "" {
 			return fmt.Errorf("config: profile %q model is required", name)
+		}
+	}
+	for ext, server := range c.LSPServers {
+		if !strings.HasPrefix(ext, ".") || filepath.Ext("file"+ext) != ext || ext != strings.ToLower(ext) ||
+			strings.TrimSpace(server.Command) == "" || strings.TrimSpace(server.LanguageID) == "" || server.TimeoutSec < 0 {
+			return fmt.Errorf("config: lsp_servers.%s requires a lowercase extension, command, language_id, and nonnegative timeout", ext)
 		}
 	}
 	for name, s := range c.MCPServers {
@@ -737,8 +817,8 @@ const ExampleJSON = `{
   },
   "workspace": ".",
   "permissions": {
-    "auto_approve": ["read_file", "list_dir", "glob", "grep", "git_status", "git_diff", "git_log", "load_skill", "update_plan", "task", "web_fetch", "web_search", "bash_output", "kill_shell"],
-    "require_approval": ["write_file", "edit_file", "run_command", "git_commit", "mcp_*"],
+    "auto_approve": ["read_file", "list_dir", "glob", "grep", "git_status", "git_diff", "git_log", "load_skill", "update_plan", "task", "bash_output", "kill_shell"],
+    "require_approval": [],
     "deny": []
   },
   "hooks": {},

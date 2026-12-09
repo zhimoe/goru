@@ -6,26 +6,25 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
 	"text/tabwriter"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"golang.org/x/term"
+	"google.golang.org/genai"
 
 	"github.com/zhimoe/aglet/internal/agent"
 	"github.com/zhimoe/aglet/internal/commands"
 	"github.com/zhimoe/aglet/internal/config"
 	"github.com/zhimoe/aglet/internal/headless"
-	mcpmanager "github.com/zhimoe/aglet/internal/mcp"
 	"github.com/zhimoe/aglet/internal/permissions"
-	sessionstore "github.com/zhimoe/aglet/internal/session"
 	"github.com/zhimoe/aglet/internal/subagents"
+	"github.com/zhimoe/aglet/internal/tools"
 	"github.com/zhimoe/aglet/internal/tui"
 	"github.com/zhimoe/aglet/internal/version"
 )
@@ -74,13 +73,15 @@ Usage:
   aglet run|exec [flags] [prompt]  one-shot / headless turn ("-" or pipe for stdin)
   aglet tui [flags]                interactive TUI
   aglet resume [ID] --last         open the TUI for a previous session
-  aglet sessions list              list stored sessions (no model key needed)
+  aglet sessions list|export|fork|rename|delete
+                                   manage stored sessions without a model key
   aglet review [--base REF]        review a git diff
   aglet config init [--path P]     write an example config
   aglet config show                print resolved config (secrets redacted)
   aglet commands list              list custom slash commands
   aglet agents list                list subagent definitions
-  aglet mcp list                   connect MCP servers and list tools
+  aglet mcp list|resources|read|prompts|prompt
+                                   inspect configured MCP servers
   aglet version
 
 Common flags:
@@ -92,6 +93,8 @@ Common flags:
   --continue         continue the most recent session
   --mode NAME        ask | read-only | auto-edit | full-auto
   --show-thoughts    display thought events when the provider emits them
+  --log-file PATH    append diagnostic logs to a file
+  --debug            enable debug logging
 
 Aliases: --read-only, --auto-edit, --full-auto, --plan
 
@@ -99,6 +102,8 @@ Run flags:
   --json             emit JSONL events instead of text
   --yes              auto-approve tools that require approval
   --deny             deny all tools that require approval
+  --image PATH       attach an image to the prompt (repeatable)
+  --stats            report total tokens and elapsed time
 `)
 }
 
@@ -110,6 +115,8 @@ type commonFlags struct {
 	session    string
 	cont       bool
 	maxCalls   int
+	logFile    string
+	debug      bool
 }
 
 func (c *commonFlags) register(fs *flag.FlagSet) {
@@ -119,6 +126,8 @@ func (c *commonFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&c.workspace, "workspace", "", "workspace directory")
 	fs.StringVar(&c.session, "session", "", "session id")
 	fs.BoolVar(&c.cont, "continue", false, "continue the most recent session")
+	fs.StringVar(&c.logFile, "log-file", "", "append diagnostic logs to this file")
+	fs.BoolVar(&c.debug, "debug", false, "enable debug logging")
 	fs.IntVar(&c.maxCalls, "max-llm-calls", 0, "max LLM calls (0 = config default)")
 }
 
@@ -189,8 +198,26 @@ func loadConfig(c *commonFlags) (*config.Config, error) {
 	return cfg, nil
 }
 
-func newLogger() *slog.Logger {
-	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+func (c commonFlags) logger(fallback io.Writer) (*slog.Logger, func(), error) {
+	writer := fallback
+	closeLog := func() {}
+	if c.logFile != "" {
+		file, err := os.OpenFile(config.ExpandPath(c.logFile), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+		if err != nil {
+			return nil, nil, err
+		}
+		writer = file
+		closeLog = func() { _ = file.Close() }
+	}
+	level := slog.LevelInfo
+	if c.debug {
+		level = slog.LevelDebug
+	}
+	handler := slog.NewTextHandler(writer, &slog.HandlerOptions{Level: level})
+	if c.logFile != "" {
+		return slog.New(slog.NewJSONHandler(writer, &slog.HandlerOptions{Level: level})), closeLog, nil
+	}
+	return slog.New(handler), closeLog, nil
 }
 
 func runCmd(args []string) int {
@@ -200,7 +227,13 @@ func runCmd(args []string) int {
 	cf.register(fs)
 	var mf modeFlags
 	mf.register(fs)
-	var jsonOut, yes, deny, showThoughts bool
+	var jsonOut, yes, deny, showThoughts, stats bool
+	var imagePaths []string
+	fs.Func("image", "attach a local image (repeatable)", func(path string) error {
+		imagePaths = append(imagePaths, path)
+		return nil
+	})
+	fs.BoolVar(&stats, "stats", false, "report elapsed time and aggregate token usage")
 	fs.BoolVar(&jsonOut, "json", false, "emit JSONL events")
 	fs.BoolVar(&yes, "yes", false, "auto-approve tools")
 	fs.BoolVar(&deny, "deny", false, "deny tools requiring approval")
@@ -234,7 +267,7 @@ func runCmd(args []string) int {
 	}
 	tty := term.IsTerminal(int(os.Stdin.Fd()))
 	prompt := strings.TrimSpace(strings.Join(fs.Args(), " "))
-	if prompt == "" || prompt == "-" {
+	if prompt == "-" || prompt == "" && (!tty || len(imagePaths) == 0) {
 		if prompt == "-" && tty {
 			fmt.Fprintln(os.Stderr, "prompt '-' requires piped stdin")
 			return 2
@@ -250,24 +283,44 @@ func runCmd(args []string) int {
 		}
 		prompt = strings.TrimSpace(string(b))
 	}
-	if prompt == "" {
+	if prompt == "" && len(imagePaths) == 0 {
 		fmt.Fprintln(os.Stderr, "empty prompt")
 		return 2
 	}
 
+	if len(imagePaths) > agent.MaxImagesPerTurn {
+		fmt.Fprintf(os.Stderr, "attach no more than %d images per turn\n", agent.MaxImagesPerTurn)
+		return 2
+	}
+	images := make([]*genai.Part, 0, len(imagePaths))
+	for _, path := range imagePaths {
+		image, err := agent.LoadImage(config.ExpandPath(path))
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "image: %v\n", err)
+			return 2
+		}
+		images = append(images, image)
+	}
+
 	opts := headless.Options{
 		Out: os.Stdout, Err: os.Stderr, In: os.Stdin,
-		JSON: jsonOut, ShowThoughts: showThoughts, TTY: tty, Yes: yes, Deny: deny,
+		JSON: jsonOut, ShowThoughts: showThoughts, TTY: tty, Yes: yes, Deny: deny, Stats: stats, Images: images,
 	}
 	approver := headless.NewApprover(opts)
 	policy := permissions.NewPolicy(cfg.Permissions, mode)
+	logger, closeLog, err := cf.logger(os.Stderr)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "log: %v\n", err)
+		return 1
+	}
+	defer closeLog()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
 
 	rt, err := agent.New(ctx, cfg, agent.Options{
 		Profile: cf.profile, Model: cf.model, Workspace: cfg.Workspace,
 		SessionID: cf.session, Continue: cf.cont,
-		Policy: policy, Approver: approver, Logger: newLogger(),
+		Policy: policy, Approver: approver, Logger: logger,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "start: %v\n", err)
@@ -330,6 +383,20 @@ func tuiCmd(args []string) int {
 }
 
 func startTUI(cfg *config.Config, cf commonFlags, mode string, showThoughts bool) int {
+	logger, closeLog, err := cf.logger(io.Discard)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "log: %v\n", err)
+		return 1
+	}
+	defer closeLog()
+	// ADK and provider libraries also use the process-wide loggers.
+	previousLogger, previousWriter, previousFlags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(logger)
+	defer func() {
+		slog.SetDefault(previousLogger)
+		log.SetOutput(previousWriter)
+		log.SetFlags(previousFlags)
+	}()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
 
@@ -339,28 +406,35 @@ func startTUI(cfg *config.Config, cf commonFlags, mode string, showThoughts bool
 	rt, err := agent.New(ctx, cfg, agent.Options{
 		Profile: cf.profile, Model: cf.model, Workspace: cfg.Workspace,
 		SessionID: cf.session, Continue: cf.cont,
-		Policy: policy, Approver: approver, Logger: newLogger(),
+		Policy: policy, Approver: approver, Logger: logger, ShowLogWarnings: true,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "start: %v\n", err)
 		return 1
 	}
-	defer rt.Close()
+	defer func() { cancel(); _ = rt.Close() }()
 
 	history, err := rt.History(ctx)
 	if err != nil {
-		newLogger().Warn("load history", "error", err)
+		logger.Warn("load history", "error", err)
 	}
+	history = append(history, rt.StartupNotices()...)
 	workspace := config.ExpandPath(cfg.Workspace)
 	if abs, err := filepath.Abs(workspace); err == nil {
 		workspace = abs
 	}
 	m := tui.NewModel(tui.Config{
-		Runtime: rt, Profile: rt.ProfileName(), ModelName: rt.ModelName(),
+		Runtime: rt, Context: ctx, MCPConfig: func() (map[string]config.MCPServerConfig, error) {
+			reloaded, err := loadConfig(&cf)
+			if err != nil {
+				return nil, err
+			}
+			return reloaded.MCPServers, nil
+		}, Profile: rt.ProfileName(), ModelName: rt.ModelName(),
 		SessionID: rt.SessionID(), Workspace: workspace, ShowThoughts: showThoughts,
 		ApprovalMode: mode, History: history,
 	})
-	p := tea.NewProgram(m)
+	p := tea.NewProgram(m, tea.WithContext(ctx))
 	holder.Program = p
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "tui: %v\n", err)
@@ -415,53 +489,6 @@ func resumeCmd(args []string) int {
 	return startTUI(cfg, cf, mode, showThoughts)
 }
 
-func sessionsCmd(args []string) int {
-	if len(args) == 0 || args[0] != "list" {
-		fmt.Fprintln(os.Stderr, "usage: aglet sessions list")
-		return 2
-	}
-	fs := flag.NewFlagSet("sessions list", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	var cf commonFlags
-	cf.register(fs)
-	if err := fs.Parse(args[1:]); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return 2
-	}
-	cfg, err := loadConfig(&cf)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "config: %v\n", err)
-		return 2
-	}
-	store, err := sessionstore.Open(cfg.SessionDB, config.AppName, "local")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "sessions: %v\n", err)
-		return 1
-	}
-	defer store.Close()
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer cancel()
-	infos, err := store.List(ctx)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "sessions: %v\n", err)
-		return 1
-	}
-	if len(infos) == 0 {
-		fmt.Println("no sessions")
-		return 0
-	}
-	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tUPDATED\tEVENTS\tPREVIEW")
-	for i := len(infos) - 1; i >= 0; i-- {
-		in := infos[i]
-		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\n", in.ID, in.UpdatedAt.Format("2006-01-02 15:04"), in.Events, in.Preview)
-	}
-	_ = tw.Flush()
-	return 0
-}
-
 func reviewCmd(args []string) int {
 	fs := flag.NewFlagSet("review", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -486,26 +513,31 @@ func reviewCmd(args []string) int {
 	if abs, err := filepath.Abs(workspace); err == nil {
 		workspace = abs
 	}
+	logger, closeLog, err := cf.logger(os.Stderr)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "log: %v\n", err)
+		return 1
+	}
+	defer closeLog()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
-	diffText, err := gitDiffText(ctx, workspace, base)
+	result, err := tools.GitDiff(ctx, workspace, base, "", false)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "review: %v\n", err)
 		return 1
 	}
-	if strings.TrimSpace(diffText) == "" {
+	if strings.TrimSpace(result.Output) == "" {
 		fmt.Println("no changes to review")
 		return 0
 	}
-	diffText, _ = truncateText(diffText, 64*1024)
-	prompt := "Review the following git diff for correctness, risks, regressions, and missing tests. Be concise and cite file paths.\n\n```diff\n" + diffText + "\n```\n"
+	prompt := "Review the following git diff for correctness, risks, regressions, and missing tests. Be concise and cite file paths.\n\n```diff\n" + result.Output + "\n```\n"
 	opts := headless.Options{Out: os.Stdout, Err: os.Stderr, In: os.Stdin, JSON: jsonOut, TTY: term.IsTerminal(int(os.Stdin.Fd()))}
 	approver := headless.NewApprover(opts)
 	policy := permissions.NewPolicy(cfg.Permissions, config.ApprovalReadOnly)
 	rt, err := agent.New(ctx, cfg, agent.Options{
 		Profile: cf.profile, Model: cf.model, Workspace: workspace,
 		SessionID: cf.session, Continue: cf.cont,
-		Policy: policy, Approver: approver, Logger: newLogger(),
+		Policy: policy, Approver: approver, Logger: logger,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "start: %v\n", err)
@@ -520,29 +552,6 @@ func reviewCmd(args []string) int {
 		return 1
 	}
 	return 0
-}
-
-func gitDiffText(ctx context.Context, workspace, base string) (string, error) {
-	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	args := []string{"diff", "--no-color"}
-	if base != "" {
-		args = append(args, base)
-	}
-	cmd := exec.CommandContext(cctx, "git", args...)
-	cmd.Dir = workspace
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("git diff: %s", strings.TrimSpace(string(out)))
-	}
-	return string(out), nil
-}
-
-func truncateText(s string, max int) (string, bool) {
-	if len(s) <= max {
-		return s, false
-	}
-	return s[:max] + "\n...[truncated]", true
 }
 
 func configCmd(args []string) int {
@@ -705,46 +714,6 @@ func workspacePath(p string) string {
 		return abs
 	}
 	return p
-}
-
-func mcpCmd(args []string) int {
-	if len(args) == 0 || args[0] != "list" {
-		fmt.Fprintln(os.Stderr, "usage: aglet mcp list")
-		return 2
-	}
-	fs := flag.NewFlagSet("mcp list", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	var cf commonFlags
-	cf.register(fs)
-	if err := fs.Parse(args[1:]); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return 2
-	}
-	cfg, err := loadConfig(&cf)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "config: %v\n", err)
-		return 2
-	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer cancel()
-	policy := permissions.NewPolicy(cfg.Permissions)
-	mgr, err := mcpmanager.New(ctx, cfg.MCPServers, policy, nil, cfg.StrictMCP, newLogger())
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "mcp: %v\n", err)
-		return 1
-	}
-	defer mgr.Close()
-	tools := mgr.Tools()
-	if len(tools) == 0 {
-		fmt.Println("no MCP tools discovered (check mcp_servers in config)")
-		return 0
-	}
-	for _, t := range tools {
-		fmt.Printf("%s\t%s\n", t.Name(), t.Description())
-	}
-	return 0
 }
 
 func flagWasSet(fs *flag.FlagSet, name string) bool {

@@ -4,11 +4,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"charm.land/glamour/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
+	"github.com/zhimoe/aglet/internal/config"
 	"github.com/zhimoe/aglet/internal/plan"
+	"github.com/zhimoe/aglet/internal/textutil"
 )
 
 var (
@@ -53,8 +57,8 @@ func (m *Model) renderTranscript() string {
 				status = "pending"
 			}
 			b.WriteString(toolStyle.Render(fmt.Sprintf("⚙ %s [%s] %s", it.toolName, status, it.toolArgs)))
-			if it.toolOutput != "" {
-				b.WriteString("\n" + dimStyle.Render(truncatePlain(it.toolOutput, 4000)))
+			if it.toolOutput != "" && !m.collapsedTools {
+				b.WriteString("\n" + dimStyle.Render(textutil.ClipRunes(it.toolOutput, 4000, "...")))
 			}
 		case itemError:
 			b.WriteString(errorStyle.Render("error: " + it.text))
@@ -69,13 +73,14 @@ func (m *Model) renderTranscript() string {
 }
 
 func (m *Model) renderHeader() string {
-	sid := m.sessionID
-	if len(sid) > 8 {
-		sid = sid[:8]
+	sid := textutil.ClipRunes(m.sessionID, 8, "")
+	mode := m.approvalMode
+	if m.reviewMode {
+		mode = config.ApprovalReadOnly
 	}
-	s := fmt.Sprintf("aglet  %s/%s  session %s  mode %s  %s", m.cfg.Profile, m.cfg.ModelName, sid, m.approvalMode, m.cfg.Workspace)
+	s := fmt.Sprintf("aglet  %s/%s  session %s  mode %s  %s", m.cfg.Profile, m.cfg.ModelName, sid, mode, m.cfg.Workspace)
 	if m.width > 0 {
-		s = truncatePlain(s, m.width-1)
+		s = ansi.Truncate(s, m.width, "…")
 	}
 	return headerStyle.Render(s)
 }
@@ -90,6 +95,22 @@ func (m *Model) renderStatus() string {
 	default:
 		s = "enter send · ctrl+j newline · esc clear · ctrl+c quit"
 	}
+	if m.busy && !m.started.IsZero() {
+		s += " · " + time.Since(m.started).Round(time.Second).String()
+	} else if m.elapsed > 0 {
+		s += " · " + m.elapsed.Round(time.Millisecond).String()
+	}
+	if n := len(m.images); n > 0 {
+		s += fmt.Sprintf(" · %d image(s) attached", n)
+	}
+	if count := len(m.followups); count > 0 {
+		s += fmt.Sprintf(" · %d queued", count)
+	}
+	if m.latestPrompt > 0 && m.cfg.Runtime != nil {
+		if window := m.cfg.Runtime.ContextWindow(); window > 0 {
+			s += fmt.Sprintf(" · context ~%.0f%%", float64(m.latestPrompt)*100/float64(window))
+		}
+	}
 	if n := len(m.planSteps); n > 0 {
 		done := 0
 		for _, st := range m.planSteps {
@@ -103,7 +124,7 @@ func (m *Model) renderStatus() string {
 		s += fmt.Sprintf(" · tokens %d/%d/%d", m.usage.Prompt, m.usage.Completion, m.usage.Total)
 	}
 	if m.width > 0 {
-		s = truncatePlain(s, m.width-1)
+		s = ansi.Truncate(s, m.width, "…")
 	}
 	return statusStyle.Render(s)
 }
@@ -161,65 +182,77 @@ func (m *Model) renderPlan() string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-func (m *Model) renderApproval() string {
-	if m.pending == nil {
-		return ""
+func (m *Model) approvalRows() int {
+	if m.height <= 0 {
+		return 12
 	}
-	req := m.pending.req
-	var head strings.Builder
-	fmt.Fprintf(&head, "Approval required: %s", req.ToolName)
-	if req.Server != "" {
-		fmt.Fprintf(&head, "  (server: %s)", req.Server)
-	}
-	if req.Agent != "" && req.Agent != "aglet" {
-		fmt.Fprintf(&head, "  (from %s)", req.Agent)
-	}
-	if req.Summary != "" {
-		head.WriteString("\n" + req.Summary)
-	}
-	if len(req.Args) > 0 {
-		head.WriteString("\n" + prettyArgs(req.Args))
-	}
-	width := 60
-	if m.width > 4 {
-		width = m.width - 2
-	}
-	innerWidth := max(20, width-4)
-	lines := strings.Split(head.String(), "\n")
-	for i := range lines {
-		lines[i] = truncatePlain(lines[i], innerWidth)
-	}
-	if req.Diff != "" {
-		lines = append(lines, colorDiff(req.Diff, innerWidth))
-	}
-	lines = append(lines, "[y] allow once   [a] always this session   [n]/esc deny")
-	return approvalStyle.Width(width).Render(strings.Join(lines, "\n"))
+	return max(0, m.height-7)
 }
 
-func colorDiff(diff string, width int) string {
-	lines := strings.Split(strings.TrimRight(diff, "\n"), "\n")
-	if len(lines) > 80 {
-		lines = append(lines[:80], "... (diff truncated)")
+func (m *Model) approvalBody() []string {
+	req := m.pending.req
+	var lines []string
+	if req.Summary != "" {
+		lines = append(lines, strings.Split(req.Summary, "\n")...)
 	}
-	var b strings.Builder
-	b.WriteString("diff:\n")
-	for _, line := range lines {
-		line = truncatePlain(line, width)
+	if len(req.Args) > 0 {
+		lines = append(lines, strings.Split(prettyArgs(req.Args), "\n")...)
+	}
+	if req.Diff != "" {
+		lines = append(lines, "diff:")
+		for line := range strings.SplitSeq(strings.TrimRight(req.Diff, "\n"), "\n") {
+			lines = append(lines, strings.ReplaceAll(line, "\t", "    "))
+		}
+	}
+	return lines
+}
+
+func (m *Model) scrollApproval(delta int) {
+	last := max(0, len(m.approvalBody())-m.approvalRows())
+	m.pending.offset = max(0, min(last, m.pending.offset+delta))
+}
+
+func (m *Model) renderApproval() string {
+	req := m.pending.req
+	head := "Approve " + req.ToolName
+	if req.Server != "" {
+		head += " (" + req.Server + ")"
+	}
+	if req.Agent != "" && req.Agent != "aglet" {
+		head += " from " + req.Agent
+	}
+	width := m.width
+	if width <= 0 {
+		width = 60
+	}
+	footer := "y once · a session · n/esc deny"
+	if m.height > 0 && m.height < 7 || width < 5 {
+		return ansi.Truncate(head+" · "+footer, width, "…")
+	}
+	body := m.approvalBody()
+	rows := min(m.approvalRows(), len(body))
+	offset := max(0, min(m.pending.offset, len(body)-rows))
+	if rows < len(body) && rows > 0 {
+		head += fmt.Sprintf("  %d–%d/%d · ↑↓", offset+1, offset+rows, len(body))
+	}
+	innerWidth := max(1, width-4)
+	lines := []string{ansi.Truncate(head, innerWidth, "…")}
+	for _, line := range body[offset : offset+rows] {
+		part := ansi.Truncate(line, innerWidth, "…")
 		switch {
 		case strings.HasPrefix(line, "+++"), strings.HasPrefix(line, "---"):
-			b.WriteString(headerStyle.Render(line))
+			part = headerStyle.Render(part)
 		case strings.HasPrefix(line, "@@"):
-			b.WriteString(infoStyle.Render(line))
+			part = infoStyle.Render(part)
 		case strings.HasPrefix(line, "+"):
-			b.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color("2")).Render(line))
+			part = lipgloss.NewStyle().Foreground(lipgloss.Color("2")).Render(part)
 		case strings.HasPrefix(line, "-"):
-			b.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color("1")).Render(line))
-		default:
-			b.WriteString(dimStyle.Render(line))
+			part = errorStyle.Render(part)
 		}
-		b.WriteString("\n")
+		lines = append(lines, part)
 	}
-	return strings.TrimRight(b.String(), "\n")
+	lines = append(lines, ansi.Truncate(footer, innerWidth, "…"))
+	return approvalStyle.Render(strings.Join(lines, "\n"))
 }
 
 func prettyArgs(v map[string]any) string {
@@ -227,28 +260,5 @@ func prettyArgs(v map[string]any) string {
 	if err != nil {
 		return fmt.Sprint(v)
 	}
-	s := string(b)
-	if len(s) > 1200 {
-		s = s[:1200] + "..."
-	}
-	return s
-}
-
-func truncatePlain(s string, n int) string {
-	if n <= 0 {
-		return s
-	}
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n]) + "..."
-}
-
-func truncateLines(s string, n int) string {
-	lines := strings.Split(s, "\n")
-	for i := range lines {
-		lines[i] = truncatePlain(lines[i], n)
-	}
-	return strings.Join(lines, "\n")
+	return textutil.ClipBytes(string(b), 1200, "...")
 }

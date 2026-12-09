@@ -158,3 +158,14 @@ func TestExitOtherIsWarning(t *testing.T) {
 		t.Fatalf("res = %#v", res)
 	}
 }
+
+func TestBlockRetainsSystemMessage(t *testing.T) {
+	executor := &fakeExecutor{stdout: `{"decision":"block","reason":"policy","systemMessage":"details"}`}
+	r := newRunner(t, config.HooksConfig{
+		"PreToolUse": {{Hooks: []config.HookCommandConfig{{Command: "hook"}}}},
+	}, executor)
+	got := r.Run(t.Context(), config.HookPreToolUse, Input{ToolName: "write_file"})
+	if !got.Blocked || got.Reason != "policy" || len(got.SystemMessages) != 1 || got.SystemMessages[0] != "details" {
+		t.Fatalf("result = %#v", got)
+	}
+}
