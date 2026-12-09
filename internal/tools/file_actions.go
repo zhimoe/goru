@@ -64,7 +64,7 @@ func newDeleteFileTool(deps Deps) (tool.Tool, error) {
 
 func newMoveFileTool(deps Deps) (tool.Tool, error) {
 	handler := func(ctx adkagent.Context, args moveFileArgs) (fileActionResult, error) {
-		source, err := openFileTarget(deps.Workspace, args.Source)
+		source, err := openTarget(deps.Workspace, args.Source, true)
 		if err != nil {
 			return fileActionResult{}, err
 		}
@@ -72,7 +72,7 @@ func newMoveFileTool(deps Deps) (tool.Tool, error) {
 		if err := source.requireRegularSource(); err != nil {
 			return fileActionResult{}, err
 		}
-		dest, err := openFileTarget(deps.Workspace, args.Destination)
+		dest, err := openTarget(deps.Workspace, args.Destination, true)
 		if err != nil {
 			return fileActionResult{}, err
 		}

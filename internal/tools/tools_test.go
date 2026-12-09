@@ -163,3 +163,22 @@ type workspaceToolContext struct{ adkagent.StrictContextMock }
 func (*workspaceToolContext) AgentName() string { return "test" }
 
 func (*workspaceToolContext) ToolConfirmation() *toolconfirmation.ToolConfirmation { return nil }
+
+func TestLargeMoveSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "large"), make([]byte, maxEditBytes+1), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if target, err := openFileTarget(dir, "large"); err == nil {
+		target.root.Close()
+		t.Fatal("accepted oversized edit")
+	}
+	target, err := openTarget(dir, "large", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer target.root.Close()
+	if len(target.data) != 32 || target.verify() != nil {
+		t.Fatal("invalid digest snapshot")
+	}
+}

@@ -151,6 +151,9 @@ func newWriteFileTool(deps Deps) (tool.Tool, error) {
 			return writeFileResult{}, err
 		}
 		defer target.root.Close()
+		if len(args.Content) > maxEditBytes {
+			return writeFileResult{}, fmt.Errorf("content exceeds %d bytes", maxEditBytes)
+		}
 		oldText := string(target.data)
 		diffText := diffutil.Unified(args.Path, oldText, args.Content, 3)
 		summary := fmt.Sprintf("Write %d bytes to %s", len(args.Content), args.Path)
@@ -207,6 +210,9 @@ func newEditFileTool(deps Deps) (tool.Tool, error) {
 		}
 		if count > 1 && !args.ReplaceAll {
 			return editFileResult{}, fmt.Errorf("old_string occurs %d times in %s; pass replace_all=true or provide a more specific string", count, args.Path)
+		}
+		if growth := len(replacement) - len(old); growth > 0 && count > (maxEditBytes-len(text))/growth {
+			return editFileResult{}, fmt.Errorf("edited content exceeds %d bytes", maxEditBytes)
 		}
 		updated := strings.ReplaceAll(text, old, replacement)
 		diffText := diffutil.Unified(args.Path, text, updated, 3)

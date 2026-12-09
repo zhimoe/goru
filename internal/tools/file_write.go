@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -12,15 +13,21 @@ import (
 	"sync"
 )
 
+const maxEditBytes = 1024 * 1024
+
 type fileTarget struct {
-	root      *os.Root
-	requested string
-	name      string
-	info      os.FileInfo
-	data      []byte
+	digestOnly bool
+	root       *os.Root
+	requested  string
+	name       string
+	info       os.FileInfo
+	data       []byte
 }
 
 func openFileTarget(workspace, name string) (*fileTarget, error) {
+	return openTarget(workspace, name, false)
+}
+func openTarget(workspace, name string, digestOnly bool) (*fileTarget, error) {
 	abs, err := resolvePath(workspace, name)
 	if err != nil {
 		return nil, err
@@ -33,10 +40,10 @@ func openFileTarget(workspace, name string) (*fileTarget, error) {
 	if err != nil {
 		return nil, err
 	}
-	target := &fileTarget{root: root, requested: abs}
+	target := &fileTarget{root: root, requested: abs, digestOnly: digestOnly}
 	target.name, err = target.resolvedName()
 	if err == nil {
-		target.info, target.data, err = readFileSnapshot(root, target.name)
+		target.info, target.data, err = readFileSnapshot(root, target.name, digestOnly)
 	}
 	if err != nil {
 		_ = root.Close()
@@ -53,7 +60,7 @@ func (t *fileTarget) resolvedName() (string, error) {
 	return name, nil
 }
 
-func readFileSnapshot(root *os.Root, name string) (os.FileInfo, []byte, error) {
+func readFileSnapshot(root *os.Root, name string, digestOnly bool) (os.FileInfo, []byte, error) {
 	info, err := root.Lstat(name)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil
@@ -76,7 +83,15 @@ func readFileSnapshot(root *os.Root, name string) (os.FileInfo, []byte, error) {
 	if !os.SameFile(info, stat) {
 		return nil, nil, fmt.Errorf("%q changed while being opened", name)
 	}
-	data, err := io.ReadAll(f)
+	if digestOnly {
+		h := sha256.New()
+		_, err := io.Copy(h, f)
+		return stat, h.Sum(nil), err
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxEditBytes+1))
+	if len(data) > maxEditBytes {
+		return nil, nil, fmt.Errorf("file exceeds %d byte edit/delete limit", maxEditBytes)
+	}
 	return stat, data, err
 }
 
@@ -157,7 +172,7 @@ func (t *fileTarget) verify() error {
 	if name != t.name {
 		return t.changed()
 	}
-	info, data, err := readFileSnapshot(t.root, name)
+	info, data, err := readFileSnapshot(t.root, name, t.digestOnly)
 	if err != nil {
 		return err
 	}

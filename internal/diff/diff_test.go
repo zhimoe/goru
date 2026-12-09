@@ -24,3 +24,11 @@ func TestUnified(t *testing.T) {
 		t.Fatalf("new file diff should not remove a phantom empty line: %q", newFile)
 	}
 }
+
+func TestByteOnlyAndLargeChanges(t *testing.T) {
+	for _, c := range [][3]string{{"a\r\n", "a\n", "Line endings"}, {"a", "a\n", "added"}, {"a\n", "a", "removed"}, {"", strings.Repeat("x", maxBytes+1), "omitted"}} {
+		if got := Unified("p", c[0], c[1], 3); !strings.Contains(got, c[2]) {
+			t.Fatal(got)
+		}
+	}
+}
