@@ -2,5 +2,15 @@ version: "2"
 linters:
   default: none
   enable:
+    - errcheck
     - govet
     - ineffassign
+    - staticcheck
+    - unused
+  settings:
+    staticcheck:
+      checks: ["SA*"]
+  exclusions:
+    rules:
+      - linters: [errcheck]
+        path-except: 'internal/(config/config|session/(store|manage)|tools/file_write)\.go$'

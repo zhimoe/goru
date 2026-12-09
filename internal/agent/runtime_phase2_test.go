@@ -5,10 +5,12 @@ import (
 	"iter"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
 	"google.golang.org/adk/v2/model"
+	adksession "google.golang.org/adk/v2/session"
 	"google.golang.org/genai"
 
 	"github.com/zhimoe/aglet/internal/config"
@@ -118,5 +120,46 @@ func TestRuntimePlanAndSessionSwitch(t *testing.T) {
 	}
 	if !foundPreview {
 		t.Fatalf("preview missing: %#v", infos)
+	}
+}
+
+func TestHistoryReportsMalformedSavedPlan(t *testing.T) {
+	cfg := phase3Config(t)
+	rt, err := New(t.Context(), cfg, Options{ModelLLM: &planLLM{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rt.Close() })
+	if err := rt.Run(t.Context(), "make a plan", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	sess, err := rt.store.Get(t.Context(), rt.SessionID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := adksession.NewEvent(t.Context(), "malformed-plan")
+	bad.Author = "aglet"
+	bad.Content = genai.NewContentFromParts([]*genai.Part{{
+		FunctionResponse: &genai.FunctionResponse{
+			Name:     "update_plan",
+			Response: map[string]any{"plan": []any{map[string]any{"step": "broken", "status": 123}}},
+		},
+	}}, genai.RoleUser)
+	if err := rt.store.Service.AppendEvent(t.Context(), sess, bad); err != nil {
+		t.Fatal(err)
+	}
+
+	history, err := rt.History(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(history, func(ev Event) bool {
+		return ev.Type == EventNotice && strings.Contains(ev.Text, bad.ID)
+	}) {
+		t.Fatalf("missing warning for malformed event %s", bad.ID)
+	}
+	if last := history[len(history)-1]; last.Type != EventPlan || len(last.Plan) != 2 || last.Plan[0].Step != "inspect" {
+		t.Fatalf("history did not retain the previous valid plan: %+v", last)
 	}
 }

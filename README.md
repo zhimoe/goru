@@ -121,7 +121,7 @@ printf 'summarize the architecture\n' | ./aglet run --profile deepseek
 
 Assistant text goes to stdout. Tool calls, tool results, plan updates, usage,
 and errors go to stderr, so stdout stays clean for piping. `--json` writes one
-JSON object per line to stdout.
+JSON object per line to stdout. Piped prompts are limited to 4 MiB.
 
 ### TUI
 
@@ -166,7 +166,7 @@ Slash commands:
 ```text
 aglet run|exec [flags] [prompt]  one-shot / headless turn ("-" or pipe for stdin)
 aglet tui [flags]                interactive TUI
-aglet resume [ID] --last         open the TUI for a previous session
+aglet resume [ID | --last]         open the TUI for a previous session
 aglet sessions list|export|fork|rename|delete
                                    manage sessions without a model key
 aglet review [--base REF]        review a git diff with a read-only policy
@@ -293,6 +293,7 @@ A config with the Phase 2 fields:
 }
 ```
 
+- An omitted or zero `agent.max_llm_calls` defaults to 50. Negative limits are rejected.
 - An omitted temperature defaults to 0.2. An explicit zero is passed to the model. The config file must contain exactly one JSON object.
 - API keys are read only from environment variables. The config stores the env var name, never the key.
 - `api` is `chat_completions` by default. DeepSeek and most third-party OpenAI-compatible services require this; `responses` is available for providers that support the OpenAI Responses API.
@@ -346,7 +347,7 @@ and quoted arguments require the ordinary tool policy. `permissions.path_rules`
 accepts entries such as
 `{"tool":"write_file","path":"generated/**","action":"require"}` and matches
 canonical workspace-relative paths for direct file tools and LSP diagnostics.
-Both rule types support `allow`, `require`, and `deny`.
+Both rule types support `allow`, `require`, and `deny`. Invalid tool patterns are rejected when the config loads.
 
 A shell session grant covers the exact command and working directory.
 Direct file grants cover the target path, and web lookup grants cover the
@@ -593,9 +594,10 @@ produce a plan without making changes.
 | `git_log` | Recent one-line history | auto |
 | `git_commit` | Commit (optionally `git add -A`) | ask |
 
-`aglet review` collects the working-tree diff (or `--base REF`) and sends it to
-a read-only agent for review. In the TUI, `/diff` appends the current diff and
-`/review` starts a review turn using the `git_diff` tool.
+`aglet review` collects staged and unstaged changes, or compares against an
+explicit `--base REF`, and sends the diff to a read-only agent. With `--json`,
+an empty diff produces a `notice` event. In the TUI, `/diff` shows staged and
+unstaged changes, and `/review` starts a read-only turn that requests both diffs.
 
 ## Sessions
 
@@ -740,6 +742,11 @@ go build -mod=vendor -o aglet ./cmd/aglet
 
 Do not run `gofmt -w .` at the repository root: it would rewrite vendored
 upstream files. Use `go fmt ./...`, which only formats this module.
+
+CI checks formatting, Staticcheck correctness rules, unused code, and unchecked errors
+in config, session storage, and file publishing. The architecture test checks
+transitive first-party dependencies. Domain packages may not depend on the CLI,
+TUI, or headless frontend. Foundation packages also may not depend on the agent.
 
 Tests cover event mapping, a fake-model runtime + tool loop, plan events and
 session switching, config validation/redaction/compaction, permission modes,

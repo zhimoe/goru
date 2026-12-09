@@ -27,7 +27,7 @@ const (
 
 type Event struct {
 	Type   EventType
-	Author string // "user" or the agent name for history replay; empty for live streaming
+	Author string // The event source, when available.
 	Text   string
 	Call   *ToolCall
 	Result *ToolResult

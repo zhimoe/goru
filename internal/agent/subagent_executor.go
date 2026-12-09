@@ -92,17 +92,13 @@ func (r *Runtime) runSubagent(ctx context.Context, def subagents.Definition, des
 	if err != nil {
 		return subagentRun{}, fmt.Errorf("create subagent runner: %w", err)
 	}
-	maxCalls := r.cfg.Agent.MaxLLMCalls
-	if maxCalls == 0 {
-		maxCalls = 50
-	}
 	input := genai.NewContentFromText(userMessage, genai.RoleUser)
 	var lastText string
 	var usage Usage
 	toolCalls := 0
 	for ev, err := range childRunner.Run(withHookToolState(ctx), r.userID, "", input, adkagent.RunConfig{
 		StreamingMode: adkagent.StreamingModeNone,
-		MaxLLMCalls:   maxCalls,
+		MaxLLMCalls:   r.cfg.Agent.LLMCallLimit(),
 	}) {
 		if err != nil {
 			if ctx.Err() != nil {

@@ -1,11 +1,17 @@
 package tui
 
 import (
+	"context"
 	"fmt"
+	"iter"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"google.golang.org/adk/v2/model"
+	"google.golang.org/genai"
 
 	"github.com/zhimoe/aglet/internal/agent"
 	"github.com/zhimoe/aglet/internal/config"
@@ -37,7 +43,7 @@ func TestApprovalFitsWindowAndScrolls(t *testing.T) {
 	}
 }
 
-func TestRefreshPreservesScrollAndReviewRestoresMode(t *testing.T) {
+func TestRefreshPreservesScroll(t *testing.T) {
 	m := NewModel(Config{ApprovalMode: config.ApprovalAutoEdit})
 	m.Update(tea.WindowSizeMsg{Width: 60, Height: 12})
 	m.items = append(m.items, &item{kind: itemInfo, text: strings.Repeat("history\n", 50)})
@@ -50,16 +56,6 @@ func TestRefreshPreservesScrollAndReviewRestoresMode(t *testing.T) {
 	m.refresh()
 	if got := m.vp.YOffset(); got != 3 {
 		t.Fatalf("stream moved viewport to %d", got)
-	}
-	m.reviewMode = true
-	m.Update(eventMsg{ev: agent.Event{Type: agent.EventDone}})
-	if m.reviewMode || m.approvalMode != config.ApprovalAutoEdit {
-		t.Fatal("review left the viewport in read-only mode")
-	}
-	m.reviewMode = true
-	m.cancelRun()
-	if m.reviewMode || m.approvalMode != config.ApprovalAutoEdit {
-		t.Fatal("canceled review left the viewport in read-only mode")
 	}
 }
 
@@ -83,5 +79,70 @@ func TestFailedResumeKeepsDisplayedSession(t *testing.T) {
 	m.Update(resumedMsg{id: "missing", err: fmt.Errorf("history unavailable")})
 	if m.switching || m.sessionID != "original" || m.cfg.SessionID != "original" || m.items[0].text != "original history" {
 		t.Fatal("failed resume changed displayed session")
+	}
+}
+
+type reviewModeLLM struct {
+	modes chan string
+}
+
+func (reviewModeLLM) Name() string { return "review-fixture" }
+
+func (llm reviewModeLLM) GenerateContent(ctx context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
+	return func(yield func(*model.LLMResponse, error) bool) {
+		llm.modes <- permissions.EffectiveMode(ctx, config.ApprovalAutoEdit)
+		yield(&model.LLMResponse{
+			Content: genai.NewContentFromText("complete", genai.RoleModel), TurnComplete: true,
+		}, nil)
+	}
+}
+
+func TestReviewTurnUsesReadOnlyContext(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Defaults()
+	cfg.Workspace = dir
+	cfg.SessionDB = filepath.Join(dir, "sessions.db")
+	cfg.ApprovalMode = config.ApprovalAutoEdit
+	llm := reviewModeLLM{modes: make(chan string, 2)}
+	rt, err := agent.New(t.Context(), cfg, agent.Options{ModelLLM: llm})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rt.Close() })
+	m := NewModel(Config{Runtime: rt, Context: t.Context(), ApprovalMode: cfg.ApprovalMode})
+	_, cmd := m.handleSlash("/review")
+	drain := func(cmd tea.Cmd) {
+		t.Helper()
+		if cmd == nil {
+			t.Fatal("missing command")
+		}
+		for cmd != nil {
+			_, cmd = m.Update(cmd())
+		}
+	}
+	drain(cmd)
+	if m.busy || m.reviewMode || rt.ApprovalMode() != config.ApprovalAutoEdit {
+		t.Fatal("review mode did not end")
+	}
+	drain(m.submitPrompt(queuedPrompt{text: "next turn"}))
+	for _, want := range []string{config.ApprovalReadOnly, config.ApprovalAutoEdit} {
+		select {
+		case got := <-llm.modes:
+			if got != want {
+				t.Fatalf("turn mode = %q, want %q", got, want)
+			}
+		default:
+			t.Fatal("model was not called")
+		}
+	}
+}
+
+func TestNewSessionClearsPreviousContextUsage(t *testing.T) {
+	m := NewModel(Config{SessionID: "previous"})
+	m.applyEvent(agent.Event{Type: agent.EventUsage, Usage: &agent.Usage{Prompt: 123, Total: 123}})
+	m.elapsed = time.Second
+	m.Update(resumedMsg{id: "new", fresh: true})
+	if m.sessionID != "new" || m.usage != (agent.Usage{}) || m.latestPrompt != 0 || m.elapsed != 0 {
+		t.Fatalf("new session retained prior state: usage=%+v prompt=%d elapsed=%v", m.usage, m.latestPrompt, m.elapsed)
 	}
 }

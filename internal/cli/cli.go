@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"flag"
 	"fmt"
@@ -72,7 +73,7 @@ func usage() {
 Usage:
   aglet run|exec [flags] [prompt]  one-shot / headless turn ("-" or pipe for stdin)
   aglet tui [flags]                interactive TUI
-  aglet resume [ID] --last         open the TUI for a previous session
+  aglet resume [ID | --last]       open the TUI for a previous session
   aglet sessions list|export|fork|rename|delete
                                    manage stored sessions without a model key
   aglet review [--base REF]        review a git diff
@@ -184,7 +185,7 @@ func (c *commonFlags) apply(cfg *config.Config) {
 	if c.workspace != "" {
 		cfg.Workspace = c.workspace
 	}
-	if c.maxCalls > 0 {
+	if c.maxCalls != 0 {
 		cfg.Agent.MaxLLMCalls = c.maxCalls
 	}
 }
@@ -195,6 +196,9 @@ func loadConfig(c *commonFlags) (*config.Config, error) {
 		return nil, err
 	}
 	c.apply(cfg)
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
 	return cfg, nil
 }
 
@@ -220,7 +224,29 @@ func (c commonFlags) logger(fallback io.Writer) (*slog.Logger, func(), error) {
 	return slog.New(handler), closeLog, nil
 }
 
-func runCmd(args []string) int {
+const maxPromptBytes = 4 * 1024 * 1024
+
+func readPrompt(in io.Reader) (string, error) {
+	data, err := io.ReadAll(io.LimitReader(in, maxPromptBytes+1))
+	if err != nil {
+		return "", err
+	}
+	if len(data) > maxPromptBytes {
+		return "", fmt.Errorf("prompt exceeds %d bytes", maxPromptBytes)
+	}
+	return strings.TrimSpace(string(data)), nil
+}
+
+func closeRuntime(rt *agent.Runtime, exitCode *int) {
+	if err := rt.Close(); err != nil {
+		fmt.Fprintf(os.Stderr, "close runtime: %v\n", err)
+		if *exitCode == 0 {
+			*exitCode = 1
+		}
+	}
+}
+
+func runCmd(args []string) (exitCode int) {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	var cf commonFlags
@@ -276,12 +302,12 @@ func runCmd(args []string) int {
 			fmt.Fprintln(os.Stderr, "prompt required (or pipe text into stdin)")
 			return 2
 		}
-		b, err := io.ReadAll(os.Stdin)
+		var err error
+		prompt, err = readPrompt(os.Stdin)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "read stdin: %v\n", err)
 			return 2
 		}
-		prompt = strings.TrimSpace(string(b))
 	}
 	if prompt == "" && len(imagePaths) == 0 {
 		fmt.Fprintln(os.Stderr, "empty prompt")
@@ -326,7 +352,7 @@ func runCmd(args []string) int {
 		fmt.Fprintf(os.Stderr, "start: %v\n", err)
 		return 1
 	}
-	defer rt.Close()
+	defer closeRuntime(rt, &exitCode)
 
 	if name, args, ok := commands.ParseInvocation(prompt); ok {
 		if cmd, found := commands.Find(rt.Commands(), name); found {
@@ -382,7 +408,7 @@ func tuiCmd(args []string) int {
 	return startTUI(cfg, cf, mode, showThoughts)
 }
 
-func startTUI(cfg *config.Config, cf commonFlags, mode string, showThoughts bool) int {
+func startTUI(cfg *config.Config, cf commonFlags, mode string, showThoughts bool) (exitCode int) {
 	logger, closeLog, err := cf.logger(io.Discard)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "log: %v\n", err)
@@ -412,7 +438,10 @@ func startTUI(cfg *config.Config, cf commonFlags, mode string, showThoughts bool
 		fmt.Fprintf(os.Stderr, "start: %v\n", err)
 		return 1
 	}
-	defer func() { cancel(); _ = rt.Close() }()
+	defer func() {
+		cancel()
+		closeRuntime(rt, &exitCode)
+	}()
 
 	history, err := rt.History(ctx)
 	if err != nil {
@@ -489,7 +518,7 @@ func resumeCmd(args []string) int {
 	return startTUI(cfg, cf, mode, showThoughts)
 }
 
-func reviewCmd(args []string) int {
+func reviewCmd(args []string) (exitCode int) {
 	fs := flag.NewFlagSet("review", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	var cf commonFlags
@@ -521,13 +550,33 @@ func reviewCmd(args []string) int {
 	defer closeLog()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
-	result, err := tools.GitDiff(ctx, workspace, base, "", false)
+	var result tools.GitResult
+	if base == "" {
+		result, err = tools.GitWorkingTreeDiff(ctx, workspace)
+	} else {
+		result, err = tools.GitDiff(ctx, workspace, base, "", false)
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "review: %v\n", err)
 		return 1
 	}
 	if strings.TrimSpace(result.Output) == "" {
-		fmt.Println("no changes to review")
+		const message = "no changes to review"
+		if jsonOut {
+			err = jsonv2.MarshalWrite(os.Stdout, struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			}{Type: "notice", Text: message})
+			if err == nil {
+				_, err = fmt.Fprintln(os.Stdout)
+			}
+		} else {
+			_, err = fmt.Fprintln(os.Stdout, message)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "review: %v\n", err)
+			return 1
+		}
 		return 0
 	}
 	prompt := "Review the following git diff for correctness, risks, regressions, and missing tests. Be concise and cite file paths.\n\n```diff\n" + result.Output + "\n```\n"
@@ -543,7 +592,7 @@ func reviewCmd(args []string) int {
 		fmt.Fprintf(os.Stderr, "start: %v\n", err)
 		return 1
 	}
-	defer rt.Close()
+	defer closeRuntime(rt, &exitCode)
 	if err := headless.Run(ctx, rt, prompt, opts); err != nil {
 		if ctx.Err() != nil {
 			return 130
@@ -552,6 +601,33 @@ func reviewCmd(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+func writeInitialConfig(path string, content io.Reader, force bool) (err error) {
+	var file *os.File
+	if force {
+		file, err = os.CreateTemp(filepath.Dir(path), ".aglet-config-*")
+	} else {
+		file, err = os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
+	}
+	if err != nil {
+		return err
+	}
+	if force {
+		defer func() {
+			if cleanupErr := os.Remove(file.Name()); cleanupErr != nil && !errors.Is(cleanupErr, os.ErrNotExist) {
+				err = errors.Join(err, fmt.Errorf("remove temporary config: %w", cleanupErr))
+			}
+		}()
+	}
+	_, writeErr := io.Copy(file, content)
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		return err
+	}
+	if force {
+		return os.Rename(file.Name(), path)
+	}
+	return nil
 }
 
 func configCmd(args []string) int {
@@ -581,20 +657,10 @@ func configCmd(args []string) int {
 			fmt.Fprintf(os.Stderr, "create config dir: %v\n", err)
 			return 1
 		}
-		flags := os.O_CREATE | os.O_WRONLY
-		if force {
-			flags |= os.O_TRUNC
-		} else {
-			flags |= os.O_EXCL
-		}
-		file, err := os.OpenFile(path, flags, 0600)
+		err := writeInitialConfig(path, strings.NewReader(config.ExampleJSON), force)
 		if !force && errors.Is(err, os.ErrExist) {
 			fmt.Fprintf(os.Stderr, "refusing to overwrite %s (use --force)\n", path)
 			return 2
-		}
-		if err == nil {
-			_, writeErr := file.WriteString(config.ExampleJSON)
-			err = errors.Join(writeErr, file.Close())
 		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "write config: %v\n", err)

@@ -36,6 +36,7 @@ type grepResult struct {
 	Matches   string `json:"matches"`
 	Count     int    `json:"count"`
 	Truncated bool   `json:"truncated"`
+	Skipped   int    `json:"skipped,omitzero"`
 }
 
 func newGrepTool(deps Deps) (tool.Tool, error) {
@@ -195,6 +196,7 @@ func walkGrep(ctx context.Context, workspace, abs string, args grepArgs) (grepRe
 	}
 	defer root.Close()
 	out := newGrepOutput()
+	skipped := 0
 	err = filepath.WalkDir(physical, func(path string, d fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -202,6 +204,10 @@ func walkGrep(ctx context.Context, workspace, abs string, args grepArgs) (grepRe
 		if walkErr != nil {
 			if path == physical {
 				return walkErr
+			}
+			skipped++
+			if d != nil && d.IsDir() {
+				return filepath.SkipDir
 			}
 			return nil
 		}
@@ -214,7 +220,7 @@ func walkGrep(ctx context.Context, workspace, abs string, args grepArgs) (grepRe
 			}
 			return nil
 		}
-		if !d.Type().IsRegular() {
+		if !d.Type().IsRegular() && path != physical {
 			return nil
 		}
 		rel, err := filepath.Rel(physical, path)
@@ -244,7 +250,14 @@ func walkGrep(ctx context.Context, workspace, abs string, args grepArgs) (grepRe
 			return err
 		}
 		data, err := readRegularFile(root, file, maxGrepFile)
-		if err != nil || bytes.IndexByte(data, 0) >= 0 {
+		if err != nil {
+			if path == physical {
+				return err
+			}
+			skipped++
+			return nil
+		}
+		if bytes.IndexByte(data, 0) >= 0 {
 			return nil
 		}
 		lineNumber := 0
@@ -268,5 +281,7 @@ func walkGrep(ctx context.Context, workspace, abs string, args grepArgs) (grepRe
 	if err != nil {
 		return grepResult{}, err
 	}
-	return out.result(), nil
+	result := out.result()
+	result.Skipped = skipped
+	return result, nil
 }

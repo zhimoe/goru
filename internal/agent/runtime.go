@@ -2,10 +2,10 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -121,6 +121,10 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Runtime, error
 	if workspace == "" {
 		workspace = cfg.Workspace
 	}
+	workspace, err = filepath.Abs(config.ExpandPath(workspace))
+	if err != nil {
+		return nil, fmt.Errorf("resolve workspace: %w", err)
+	}
 
 	instr, warnings, err := instructions.Load(workspace, cfg.Context.InstructionFiles, cfg.Context.MaxInstructionBytes)
 	if err != nil {
@@ -149,9 +153,13 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Runtime, error
 
 	board := plan.New()
 	jobs := tools.NewJobManager()
+	policy := opts.Policy
+	if policy == nil {
+		policy = permissions.NewPolicy(cfg.Permissions, cfg.ApprovalMode)
+	}
 	toolDeps := tools.Deps{
 		Workspace:  workspace,
-		Policy:     opts.Policy,
+		Policy:     policy,
 		Approver:   opts.Approver,
 		Plan:       board,
 		Skills:     skillList,
@@ -442,10 +450,6 @@ func (r *Runtime) RunWithImages(ctx context.Context, prompt string, images []*ge
 		r.hub.Emit(Event{Type: EventDone})
 		return err
 	}
-	maxCalls := r.cfg.Agent.MaxLLMCalls
-	if maxCalls == 0 {
-		maxCalls = 50
-	}
 	r.plan.SetEmitter(func(steps []plan.Step) {
 		r.hub.Emit(Event{Type: EventPlan, Plan: append([]plan.Step(nil), steps...)})
 	})
@@ -460,7 +464,7 @@ func (r *Runtime) RunWithImages(ctx context.Context, prompt string, images []*ge
 	mapper := &Mapper{}
 	for ev, err := range r.runner.Run(withHookToolState(ctx), r.userID, sessionID, msg, adkagent.RunConfig{
 		StreamingMode: adkagent.StreamingModeSSE,
-		MaxLLMCalls:   maxCalls,
+		MaxLLMCalls:   r.cfg.Agent.LLMCallLimit(),
 	}) {
 		if err != nil {
 			if ctx.Err() != nil {
@@ -473,10 +477,14 @@ func (r *Runtime) RunWithImages(ctx context.Context, prompt string, images []*ge
 		}
 		for _, e := range mapper.Map(ev) {
 			r.hub.Emit(e)
+			if e.Type == EventError && ev.IsFinalResponse() {
+				r.hub.Emit(Event{Type: EventDone})
+				return e.Err
+			}
 		}
 	}
 	r.hub.Emit(Event{Type: EventDone})
-	return nil
+	return ctx.Err()
 }
 
 // History replays the stored session events for UI display.
@@ -495,9 +503,10 @@ func (r *Runtime) HistoryFor(ctx context.Context, sessionID string) ([]Event, er
 		for _, mapped := range MapHistory(ev) {
 			out = append(out, mapped)
 			if result := mapped.Result; result != nil && result.Name == "update_plan" && !result.IsError {
-				raw, err := json.Marshal(result.Result["plan"])
-				var restored []plan.Step
-				if err == nil && json.Unmarshal(raw, &restored) == nil && len(restored) > 0 {
+				restored, err := decodeSavedPlan(result.Result["plan"])
+				if err != nil {
+					out = append(out, Event{Type: EventNotice, Text: fmt.Sprintf("could not restore plan from event %s: %v", ev.ID, err)})
+				} else {
 					steps = restored
 				}
 			}
@@ -509,10 +518,31 @@ func (r *Runtime) HistoryFor(ctx context.Context, sessionID string) ([]Event, er
 	return out, nil
 }
 
-// RunShell executes a user-initiated shell escape through the normal approval
-// policy. It does not run hooks; use RunShellWithHooks for the TUI.
-func (r *Runtime) RunShell(ctx context.Context, command string) (tools.ShellResult, error) {
-	return tools.RunShell(ctx, r.toolDeps, tools.ShellRequest{Command: command})
+func decodeSavedPlan(value any) ([]plan.Step, error) {
+	items, ok := value.([]any)
+	if !ok {
+		return nil, fmt.Errorf("expected an array of plan steps")
+	}
+	steps := make([]plan.Step, 0, len(items))
+	for i, item := range items {
+		fields, ok := item.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("plan step %d must be an object", i+1)
+		}
+		text, ok := fields["step"].(string)
+		if !ok {
+			return nil, fmt.Errorf("plan step %d must have a text field named step", i+1)
+		}
+		var status string
+		if raw := fields["status"]; raw != nil {
+			status, ok = raw.(string)
+			if !ok {
+				return nil, fmt.Errorf("plan step %d status must be a string", i+1)
+			}
+		}
+		steps = append(steps, plan.Step{Step: text, Status: status})
+	}
+	return plan.Normalize(steps)
 }
 
 // RunShellWithHooks runs a shell escape and fires PreToolUse/PostToolUse hooks

@@ -85,3 +85,42 @@ func TestGitDiffRejectsInvalidBaseAndOutsidePath(t *testing.T) {
 		}
 	}
 }
+
+func TestGitWorkingTreeDiff(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	dir := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		if _, err := runGit(t.Context(), dir, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "file.txt"), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(staged, unstaged bool) {
+		t.Helper()
+		diff, err := GitWorkingTreeDiff(t.Context(), dir)
+		if err != nil || strings.Contains(diff.Output, "+index") != staged ||
+			strings.Contains(diff.Output, "+worktree") != unstaged {
+			t.Fatalf("staged=%v unstaged=%v, got %+v, %v", staged, unstaged, diff, err)
+		}
+		if !staged && !unstaged && diff.Output != "" {
+			t.Fatalf("clean diff = %q", diff.Output)
+		}
+	}
+	git("init")
+	check(false, false)
+	write("index\n")
+	git("add", "file.txt")
+	check(true, false)
+	write("index\nworktree\n")
+	check(true, true)
+	git("-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-m", "initial")
+	check(false, true)
+}

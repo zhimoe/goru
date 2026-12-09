@@ -39,10 +39,11 @@ func newUpdatePlanTool(deps Deps) (tool.Tool, error) {
 			status := normalizeStatus(s.Status)
 			steps = append(steps, plan.Step{Step: s.Step, Status: status})
 		}
-		if err := deps.Plan.Update(steps); err != nil {
+		updated, err := deps.Plan.Update(steps)
+		if err != nil {
 			return updatePlanResult{}, err
 		}
-		return updatePlanResult{Explanation: args.Explanation, Plan: deps.Plan.Steps()}, nil
+		return updatePlanResult{Explanation: args.Explanation, Plan: updated}, nil
 	}
 	return functiontool.New(functiontool.Config{
 		Name:        "update_plan",

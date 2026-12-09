@@ -290,6 +290,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.inputHistory = nil
 		m.planSteps = nil
 		m.usage = agent.Usage{}
+		m.latestPrompt = 0
+		m.elapsed = 0
 		m.mdRenderer = nil
 		m.mdWidth = 0
 		m.busy = false

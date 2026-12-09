@@ -23,9 +23,9 @@ const (
 	defaultJobRead = 64 * 1024
 	maxJobRead     = 256 * 1024
 	maxJobs        = 32
+	jobStopTimeout = 2 * time.Second
 )
 
-// Job status values.
 const (
 	JobRunning  = "running"
 	JobExited   = "exited"
@@ -69,13 +69,15 @@ type Job struct {
 
 // JobManager owns background jobs. It is safe for concurrent use.
 type JobManager struct {
-	mu     sync.Mutex
-	jobs   map[string]*Job
-	order  []string
-	nextID int
-	ctx    context.Context
-	cancel context.CancelFunc
-	closed bool
+	mu        sync.Mutex
+	jobs      map[string]*Job
+	order     []string
+	nextID    int
+	ctx       context.Context
+	cancel    context.CancelFunc
+	closed    bool
+	closeOnce sync.Once
+	closeErr  error
 }
 
 // NewJobManager returns a manager whose jobs are killed on Close.
@@ -104,6 +106,9 @@ func (m *JobManager) Start(cwd, command string, timeout time.Duration) (JobSnaps
 		runCtx, cancel = context.WithTimeout(runCtx, timeout)
 	}
 	cmd := proc.Command(runCtx, command)
+	// Keep the shell alive until the manager can terminate the whole process
+	// tree. The default context cancellation kills only the shell.
+	cmd.Cancel = nil
 	cmd.Dir = cwd
 	cmd.Env = os.Environ()
 	job := &Job{
@@ -189,39 +194,51 @@ func (m *JobManager) Kill(id string) (JobSnapshot, error) {
 		return JobSnapshot{}, fmt.Errorf("unknown job %q", id)
 	}
 	job.kill()
-	select {
-	case <-job.done:
-	case <-time.After(2 * time.Second):
-	}
-	return job.snapshot("", false, false), nil
+	ctx, cancel := context.WithTimeout(context.Background(), jobStopTimeout)
+	defer cancel()
+	err := waitForJobExit(ctx, job)
+	return job.snapshot("", false, false), err
 }
 
 // Close kills every running job. It is safe to call more than once.
 func (m *JobManager) Close() error {
-	m.mu.Lock()
-	if m.closed {
+	m.closeOnce.Do(func() {
+		m.mu.Lock()
+		m.closed = true
+		jobs := make([]*Job, 0, len(m.jobs))
+		for _, id := range m.order {
+			jobs = append(jobs, m.jobs[id])
+		}
 		m.mu.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), jobStopTimeout)
+		defer cancel()
+		m.cancel()
+		for _, job := range jobs {
+			job.kill()
+		}
+		var errs []error
+		for _, job := range jobs {
+			if err := waitForJobExit(ctx, job); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		m.closeErr = errors.Join(errs...)
+	})
+	return m.closeErr
+}
+
+func waitForJobExit(ctx context.Context, job *Job) error {
+	select {
+	case <-job.done:
 		return nil
+	default:
 	}
-	m.closed = true
-	jobs := make([]*Job, 0, len(m.jobs))
-	for _, id := range m.order {
-		if job, ok := m.jobs[id]; ok {
-			jobs = append(jobs, job)
-		}
+	select {
+	case <-job.done:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("waiting for job %s to exit: %w", job.ID, ctx.Err())
 	}
-	m.mu.Unlock()
-	m.cancel()
-	for _, job := range jobs {
-		job.kill()
-	}
-	for _, job := range jobs {
-		select {
-		case <-job.done:
-		case <-time.After(2 * time.Second):
-		}
-	}
-	return nil
 }
 
 func (m *JobManager) pruneLocked() {

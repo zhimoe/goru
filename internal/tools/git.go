@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
-
 	"strings"
 	"time"
 
@@ -145,6 +144,22 @@ func GitDiff(ctx context.Context, workspace, base, path string, staged bool) (Gi
 		pathArgs = []string{"--"}
 	}
 	return runGit(ctx, workspace, append(args, pathArgs...)...)
+}
+
+// GitWorkingTreeDiff includes index and working tree changes, even before the first commit.
+func GitWorkingTreeDiff(ctx context.Context, workspace string) (GitResult, error) {
+	staged, err := GitDiff(ctx, workspace, "", "", true)
+	if err != nil {
+		return GitResult{}, err
+	}
+	unstaged, err := GitDiff(ctx, workspace, "", "", false)
+	if err != nil {
+		return GitResult{}, err
+	}
+	if staged.Output != "" && unstaged.Output != "" && !strings.HasSuffix(staged.Output, "\n") {
+		staged.Output += "\n"
+	}
+	return GitResult{Output: staged.Output + unstaged.Output, Truncated: staged.Truncated || unstaged.Truncated}, nil
 }
 
 func gitPath(workspace, path string) ([]string, error) {

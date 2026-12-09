@@ -26,11 +26,11 @@ func TestResolvePath(t *testing.T) {
 	if _, err := resolvePath(dir, "../escape"); err == nil {
 		t.Fatal("expected escape error")
 	}
-	if _, err := resolvePath(dir, "/etc/passwd"); err == nil {
-		t.Fatal("expected absolute-outside error")
-	}
 	outside := t.TempDir()
 	secret := filepath.Join(outside, "secret.txt")
+	if _, err := resolvePath(dir, secret); err == nil {
+		t.Fatal("expected absolute-outside error")
+	}
 	if err := os.WriteFile(secret, []byte("secret"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -180,5 +180,21 @@ func TestLargeMoveSnapshot(t *testing.T) {
 	defer target.root.Close()
 	if len(target.data) != 32 || target.verify() != nil {
 		t.Fatal("invalid digest snapshot")
+	}
+}
+
+func TestWalkGrepReportsUnreadableInput(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "too-large.txt")
+	if err := os.WriteFile(path, []byte(strings.Repeat("x", maxGrepFile+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := grepArgs{Pattern: "x"}
+	if _, err := walkGrep(t.Context(), dir, path, args); err == nil {
+		t.Fatal("explicit file search silently omitted the file")
+	}
+	res, err := walkGrep(t.Context(), dir, dir, args)
+	if err != nil || res.Skipped != 1 || res.Count != 0 {
+		t.Fatalf("directory search = %+v, error = %v", res, err)
 	}
 }

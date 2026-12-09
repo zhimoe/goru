@@ -136,3 +136,16 @@ func TestJobReadCancelsAndPreservesUTF8(t *testing.T) {
 }
 
 func TestFixtureProcess(t *testing.T) { testproc.Run() }
+
+func TestJobWaitReportsUnfinishedJob(t *testing.T) {
+	job := &Job{ID: "stuck", done: make(chan struct{})}
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	if err := waitForJobExit(ctx, job); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), job.ID) {
+		t.Fatalf("wait error = %v", err)
+	}
+	close(job.done)
+	if err := waitForJobExit(ctx, job); err != nil {
+		t.Fatalf("completed job returned %v", err)
+	}
+}

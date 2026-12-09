@@ -225,7 +225,7 @@ Tab completes commands and paths. ↑/↓ recalls input. Enter while busy queues
 			return m, nil
 		}
 		m.reviewMode = true
-		prompt := "Review the current uncommitted changes with git_diff. Report correctness issues, risks, and missing tests. Do not edit files."
+		prompt := "Review staged and unstaged changes. Call git_diff once with staged=true and once with staged=false. Report correctness issues, risks, and missing tests. Do not edit files."
 		m.items = append(m.items, &item{kind: itemUser, text: "/review"})
 		m.busy = true
 		m.markNotStreaming()

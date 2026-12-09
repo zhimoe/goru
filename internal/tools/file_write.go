@@ -75,7 +75,7 @@ func readFileSnapshot(root *os.Root, name string, digestOnly bool) (os.FileInfo,
 	if err != nil {
 		return nil, nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	stat, err := f.Stat()
 	if err != nil {
 		return nil, nil, err
@@ -98,7 +98,7 @@ func readFileSnapshot(root *os.Root, name string, digestOnly bool) (os.FileInfo,
 // Serialize the verification and publication of writes from concurrent tools.
 var fileWriteMu sync.Mutex
 
-func (t *fileTarget) write(ctx context.Context, content string) error {
+func (t *fileTarget) write(ctx context.Context, content string) (err error) {
 	dir := filepath.Dir(t.name)
 	if err := ctx.Err(); err != nil {
 		return err
@@ -115,8 +115,12 @@ func (t *fileTarget) write(ctx context.Context, content string) error {
 	if err != nil {
 		return err
 	}
-	defer t.root.Remove(temp)
-	defer file.Close()
+	defer func() {
+		if cleanupErr := t.root.Remove(temp); cleanupErr != nil && !errors.Is(cleanupErr, os.ErrNotExist) {
+			err = errors.Join(err, fmt.Errorf("remove temporary file: %w", cleanupErr))
+		}
+	}()
+	defer func() { _ = file.Close() }()
 	if _, err := file.WriteString(content); err != nil {
 		return err
 	}

@@ -23,7 +23,7 @@ type fakeLLM struct {
 
 func (f *fakeLLM) Name() string { return "fake" }
 
-func (f *fakeLLM) GenerateContent(_ context.Context, _ *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
+func (f *fakeLLM) GenerateContent(_ context.Context, req *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
 		f.mu.Lock()
 		f.calls++
@@ -44,13 +44,18 @@ func (f *fakeLLM) GenerateContent(_ context.Context, _ *model.LLMRequest, _ bool
 			}, nil)
 			return
 		}
-		yield(&model.LLMResponse{
-			Content: &genai.Content{
-				Role:  "model",
-				Parts: []*genai.Part{{Text: "file says hello"}},
-			},
-			TurnComplete: true,
-		}, nil)
+		for _, content := range req.Contents {
+			for _, part := range content.Parts {
+				res := part.FunctionResponse
+				if res != nil && res.ID == "call_1" && res.Name == "read_file" {
+					if text, ok := res.Response["content"].(string); ok && strings.Contains(text, "hello from file") {
+						yield(textResponse("file says hello"), nil)
+						return
+					}
+				}
+			}
+		}
+		yield(&model.LLMResponse{ErrorCode: "missing_tool_response", TurnComplete: true}, nil)
 	}
 }
 

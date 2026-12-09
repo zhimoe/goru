@@ -2,11 +2,13 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -15,6 +17,7 @@ import (
 )
 
 const AppName = "aglet"
+const defaultMaxLLMCalls = 50
 
 // Config is the on-disk configuration format.
 type Config struct {
@@ -49,6 +52,10 @@ type AgentConfig struct {
 	Temperature      *float32         `json:"temperature"`
 	SystemPromptFile string           `json:"system_prompt_file"`
 	Compaction       CompactionConfig `json:"compaction"`
+}
+
+func (c AgentConfig) LLMCallLimit() int {
+	return cmp.Or(c.MaxLLMCalls, defaultMaxLLMCalls)
 }
 
 type CompactionConfig struct {
@@ -271,7 +278,7 @@ func Defaults() *Config {
 		},
 		ApprovalMode: ApprovalAsk,
 		Agent: AgentConfig{
-			MaxLLMCalls: 50,
+			MaxLLMCalls: defaultMaxLLMCalls,
 			Temperature: new(float32(0.2)),
 		},
 		Context: ContextConfig{
@@ -517,6 +524,23 @@ func applyWebDefaults(w *WebConfig, d WebConfig) {
 }
 
 func (c *Config) Validate() error {
+	if c.Agent.MaxLLMCalls < 0 {
+		return fmt.Errorf("config: agent.max_llm_calls must be nonnegative")
+	}
+	for _, field := range []struct {
+		name     string
+		patterns []string
+	}{
+		{"auto_approve", c.Permissions.AutoApprove},
+		{"require_approval", c.Permissions.RequireApproval},
+		{"deny", c.Permissions.Deny},
+	} {
+		for i, pattern := range field.patterns {
+			if _, err := path.Match(pattern, ""); pattern == "" || err != nil {
+				return fmt.Errorf("config: permissions.%s[%d] has invalid tool pattern %q", field.name, i, pattern)
+			}
+		}
+	}
 	for i, rule := range c.Permissions.CommandRules {
 		if len(rule.Prefix) == 0 || !validRuleAction(rule.Action) {
 			return fmt.Errorf("config: permissions.command_rules[%d] requires a prefix and an allow, require, or deny action", i)
@@ -528,8 +552,11 @@ func (c *Config) Validate() error {
 		}
 	}
 	for i, rule := range c.Permissions.PathRules {
-		if rule.Tool == "" || rule.Path == "" || !doublestar.ValidatePattern(rule.Path) || !validRuleAction(rule.Action) {
-			return fmt.Errorf("config: permissions.path_rules[%d] requires a tool, a valid path glob, and an allow, require, or deny action", i)
+		if _, err := path.Match(rule.Tool, ""); rule.Tool == "" || err != nil {
+			return fmt.Errorf("config: permissions.path_rules[%d].tool has invalid tool pattern %q", i, rule.Tool)
+		}
+		if rule.Path == "" || !doublestar.ValidatePattern(rule.Path) || !validRuleAction(rule.Action) {
+			return fmt.Errorf("config: permissions.path_rules[%d] requires a valid path glob and an allow, require, or deny action", i)
 		}
 	}
 	switch c.ApprovalMode {

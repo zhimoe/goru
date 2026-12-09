@@ -2,10 +2,10 @@ package agent
 
 import (
 	"context"
-	"github.com/zhimoe/aglet/internal/testproc"
 	"iter"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +15,7 @@ import (
 
 	"github.com/zhimoe/aglet/internal/config"
 	"github.com/zhimoe/aglet/internal/permissions"
+	"github.com/zhimoe/aglet/internal/testproc"
 	"github.com/zhimoe/aglet/internal/tools"
 )
 
@@ -359,3 +360,48 @@ func TestResumeFailurePreservesSession(t *testing.T) {
 }
 
 func TestFixtureProcess(t *testing.T) { testproc.Run() }
+
+func TestRelativeWorkspaceAndDefaultPolicy(t *testing.T) {
+	t.Chdir(t.TempDir())
+	cfg := phase3Config(t)
+	cfg.Workspace = "."
+	cfg.ApprovalMode = config.ApprovalReadOnly
+	rt, err := New(t.Context(), cfg, Options{ModelLLM: &scriptedLLM{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rt.Close() })
+	command := testproc.Command(t, "echo", "relative-workspace")
+	if _, err := rt.RunShellWithHooks(t.Context(), command); err == nil || !strings.Contains(err.Error(), "denied by policy") {
+		t.Fatalf("read-only shell error = %v", err)
+	}
+	rt.SetApprovalMode(config.ApprovalFullAuto)
+	res, err := rt.RunShellWithHooks(t.Context(), command)
+	if err != nil || !strings.Contains(res.Stdout, "relative-workspace") {
+		t.Fatalf("shell result = %+v, error = %v", res, err)
+	}
+}
+
+func TestRuntimeReturnsFinalModelError(t *testing.T) {
+	cfg := phase3Config(t)
+	llm := &scriptedLLM{responses: []*model.LLMResponse{
+		{ErrorCode: "blocked", ErrorMessage: "fixture response", TurnComplete: true},
+	}}
+	rt, err := New(t.Context(), cfg, Options{ModelLLM: llm})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rt.Close() })
+	var terminal []EventType
+	err = rt.Run(t.Context(), "hello", func(ev Event) {
+		if ev.Type == EventError || ev.Type == EventDone {
+			terminal = append(terminal, ev.Type)
+		}
+	})
+	if err == nil || !strings.Contains(err.Error(), "blocked: fixture response") {
+		t.Fatalf("Run error = %v", err)
+	}
+	if !slices.Equal(terminal, []EventType{EventError, EventDone}) {
+		t.Fatalf("terminal events = %v", terminal)
+	}
+}

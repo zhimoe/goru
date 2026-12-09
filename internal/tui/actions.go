@@ -69,7 +69,7 @@ func newSessionCmd(rt *agent.Runtime) tea.Cmd {
 
 func gitDiffCmd(workspace string) tea.Cmd {
 	return func() tea.Msg {
-		diff, err := tools.GitDiff(context.Background(), workspace, "", "", false)
+		diff, err := tools.GitWorkingTreeDiff(context.Background(), workspace)
 		return diffMsg{text: diff.Output, err: err}
 	}
 }

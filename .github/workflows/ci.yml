@@ -18,13 +18,11 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Check formatting and foundation package dependencies
+      - name: Check Go formatting
         if: runner.os == 'Linux'
         run: |
           files=$(gofmt -l cmd internal)
           if [ -n "$files" ]; then echo "$files"; exit 1; fi
-          deps=$(go list -deps ./internal/{config,plan,proc,textutil})
-          if echo "$deps" | grep -Ex 'github.com/zhimoe/aglet/internal/(agent|cli|tui)'; then exit 1; fi
       - name: Run configured linters
         if: runner.os == 'Linux'
         run: |
@@ -41,7 +39,9 @@ jobs:
             'TestJobManagerCloseKills', 'TestJobOutputTruncation',
             'TestDefaultExecutor', 'TestHookBlocksTool', 'TestHookNoticeAndPromptContext',
             'TestSessionStartContext', 'TestSessionEndHook', 'TestRunShellWithHooks',
-            'TestDiagnoseProcessFailures'
+            'TestDiagnoseProcessFailures', 'TestInternalDependencies',
+            'TestRelativeWorkspaceAndDefaultPolicy', 'TestForceConfigWritePreservesOldFileOnFailure',
+            'TestReviewEntryWithStagedAndEmptyDiff'
           )
           $passed = @{}
           go test -json ./... | ForEach-Object {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -283,6 +284,16 @@ func TestExampleJSONParses(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("config.example.json", root)
+	var generated, repository Config
+	if err := json.Unmarshal([]byte(ExampleJSON), &generated); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(root, &repository); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(generated, repository) {
+		t.Fatal("config.example.json and config init have different settings")
+	}
 }
 
 func TestExpandPath(t *testing.T) {
@@ -311,5 +322,25 @@ func TestLoadTemperatureAndTrailingInput(t *testing.T) {
 		if (err == nil) != tc.valid || err == nil && *cfg.Agent.Temperature != tc.want {
 			t.Fatalf("%s: %v %v", tc.input, cfg, err)
 		}
+	}
+}
+
+func TestLoadRejectsInvalidToolPatterns(t *testing.T) {
+	for field, permissions := range map[string]string{
+		"auto_approve[0]":     `{"auto_approve":["read_["]}`,
+		"require_approval[0]": `{"require_approval":["web_["]}`,
+		"deny[0]":             `{"deny":["git_["]}`,
+		"path_rules[0].tool":  `{"path_rules":[{"tool":"edit_[","path":"**","action":"deny"}]}`,
+	} {
+		t.Run(field, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "config.json")
+			raw := `{"permissions":` + permissions + `}`
+			if err := os.WriteFile(p, []byte(raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := Load(p); err == nil || !strings.Contains(err.Error(), field) {
+				t.Fatalf("Load error = %v, want error for %s", err, field)
+			}
+		})
 	}
 }
