@@ -115,3 +115,27 @@ func (r approvalReader) Read(p []byte) (int, error) {
 	r.start()
 	return r.Reader.Read(p)
 }
+
+type failingOutput struct{ remaining int }
+
+func (w *failingOutput) Write(p []byte) (int, error) {
+	if w.remaining == 0 {
+		return 0, io.ErrClosedPipe
+	}
+	w.remaining--
+	return len(p), nil
+}
+func TestOutputFailureCancels(t *testing.T) {
+	for _, n := range []int{0, 2} {
+		ctx, cancel := context.WithCancelCause(t.Context())
+		state := runOutput{cancel: cancel}
+		w := state.writer(&failingOutput{remaining: n})
+		for range n + 1 {
+			_, _ = w.Write([]byte("event"))
+		}
+		if !errors.Is(context.Cause(ctx), io.ErrClosedPipe) {
+			t.Fatal(context.Cause(ctx))
+		}
+		cancel(nil)
+	}
+}

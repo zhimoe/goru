@@ -151,10 +151,23 @@ func (a *Approver) Approve(ctx context.Context, req permissions.ApprovalRequest)
 // Run streams normalized events to the configured writers.
 func Run(ctx context.Context, rt *agent.Runtime, prompt string, opts Options) error {
 	opts.normalize()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	output := &runOutput{cancel: cancel}
+	opts.Out = output.writer(opts.Out)
+	opts.Err = output.writer(opts.Err)
+	emitJSON := func(w io.Writer, v any) {
+		if err := json.NewEncoder(w).Encode(v); err != nil {
+			output.fail(err)
+		}
+	}
 	if opts.JSON {
 		emitJSON(opts.Out, map[string]any{"type": "session", "session_id": rt.SessionID()})
 	} else {
 		fmt.Fprintf(opts.Err, "session: %s\n", rt.SessionID())
+	}
+	if output.err != nil {
+		return output.err
 	}
 	started := time.Now()
 	var totals agent.Usage
@@ -220,6 +233,9 @@ func Run(ctx context.Context, rt *agent.Runtime, prompt string, opts Options) er
 				elapsed.Round(time.Millisecond), totals.Prompt, totals.Completion, totals.Total)
 		}
 	}
+	if output.err != nil {
+		return output.err
+	}
 	return err
 }
 
@@ -254,9 +270,36 @@ func eventJSON(ev agent.Event) map[string]any {
 	return m
 }
 
-func emitJSON(w io.Writer, v any) {
-	enc := json.NewEncoder(w)
-	_ = enc.Encode(v)
+type runOutput struct {
+	err    error
+	cancel context.CancelCauseFunc
+}
+
+func (o *runOutput) fail(err error) {
+	if o.err == nil {
+		o.err = fmt.Errorf("write run output: %w", err)
+		o.cancel(o.err)
+	}
+}
+
+type outputWriter struct {
+	out   io.Writer
+	state *runOutput
+}
+
+func (o *runOutput) writer(w io.Writer) io.Writer { return outputWriter{w, o} }
+func (w outputWriter) Write(p []byte) (int, error) {
+	if w.state.err != nil {
+		return 0, w.state.err
+	}
+	n, err := w.out.Write(p)
+	if err == nil && n < len(p) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		w.state.fail(err)
+	}
+	return n, err
 }
 
 func compactJSON(v any, max int) string {
