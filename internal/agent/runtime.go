@@ -389,21 +389,32 @@ func (r *Runtime) SetSession(ctx context.Context, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	r.activateSession(ensured)
+	return ensured, nil
+}
+
+func (r *Runtime) ResumeSession(ctx context.Context, id string) ([]Event, error) {
+	r.runMu.Lock()
+	defer r.runMu.Unlock()
+	history, err := r.HistoryFor(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	r.activateSession(id)
+	return history, nil
+}
+
+func (r *Runtime) activateSession(ensured string) {
 	r.mu.Lock()
 	if r.sessionID != ensured {
 		r.RevokeApprovals("")
 	}
 	r.sessionID = ensured
 	r.mu.Unlock()
-	return ensured, nil
 }
 
 func (r *Runtime) ListSessions(ctx context.Context) ([]sessionstore.Info, error) {
 	return r.store.List(ctx)
-}
-
-func (r *Runtime) ContinueLatest(ctx context.Context) (string, error) {
-	return r.store.LatestID(ctx)
 }
 
 // Run sends one user turn to the agent and streams normalized events.

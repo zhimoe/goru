@@ -344,3 +344,26 @@ func requestContains(req *model.LLMRequest, needle string) bool {
 func writeTestFile(dir, name, content string) error {
 	return os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644)
 }
+
+func TestResumeFailurePreservesSession(t *testing.T) {
+	cfg := phase3Config(t)
+	rt, err := New(t.Context(), cfg, Options{ModelLLM: &scriptedLLM{responses: []*model.LLMResponse{textResponse("ok")}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	original := rt.SessionID()
+	if _, err := rt.ResumeSession(t.Context(), "absent"); err == nil {
+		t.Fatal("missing session resumed")
+	}
+	if rt.SessionID() != original {
+		t.Fatal("active session changed")
+	}
+	if err := rt.Run(t.Context(), "still here", nil); err != nil {
+		t.Fatal(err)
+	}
+	history, err := rt.HistoryFor(t.Context(), original)
+	if err != nil || len(history) == 0 {
+		t.Fatalf("original history: %v, %v", history, err)
+	}
+}

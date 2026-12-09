@@ -53,12 +53,8 @@ func resumeSessionCmd(rt *agent.Runtime, id string) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		ensured, err := rt.SetSession(ctx, id)
-		if err != nil {
-			return resumedMsg{id: id, err: err}
-		}
-		history, err := rt.HistoryFor(ctx, ensured)
-		return resumedMsg{id: ensured, history: history, err: err}
+		history, err := rt.ResumeSession(ctx, id)
+		return resumedMsg{id: id, history: history, err: err}
 	}
 }
 
