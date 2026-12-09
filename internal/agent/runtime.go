@@ -244,12 +244,7 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Runtime, error
 	if err != nil {
 		return fail(err)
 	}
-	genCfg := &genai.GenerateContentConfig{}
-	if cfg.Agent.Temperature > 0 {
-		t := cfg.Agent.Temperature
-		genCfg.Temperature = &t
-	}
-	rt.genConfig = genCfg
+	rt.genConfig = &genai.GenerateContentConfig{Temperature: cfg.Agent.Temperature}
 
 	mainPlugin, toolPlugin, err := rt.hookBridge.plugins()
 	if err != nil {

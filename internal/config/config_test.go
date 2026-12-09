@@ -294,3 +294,22 @@ func TestExpandPath(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestLoadTemperatureAndTrailingInput(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	for _, tc := range []struct {
+		input string
+		want  float32
+		valid bool
+	}{
+		{"{}  ", 0.2, true}, {`{"agent":{"temperature":0}}`, 0, true}, {`{"agent":{"temperature":0.7}}`, 0.7, true}, {"{} {}", 0, false}, {"{} x", 0, false},
+	} {
+		if err := os.WriteFile(path, []byte(tc.input), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, _, err := Load(path)
+		if (err == nil) != tc.valid || err == nil && *cfg.Agent.Temperature != tc.want {
+			t.Fatalf("%s: %v %v", tc.input, cfg, err)
+		}
+	}
+}

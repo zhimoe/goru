@@ -577,15 +577,26 @@ func configCmd(args []string) int {
 			path = config.DefaultPath()
 		}
 		path = config.ExpandPath(path)
-		if _, err := os.Stat(path); err == nil && !force {
-			fmt.Fprintf(os.Stderr, "refusing to overwrite %s (use --force)\n", path)
-			return 2
-		}
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			fmt.Fprintf(os.Stderr, "create config dir: %v\n", err)
 			return 1
 		}
-		if err := os.WriteFile(path, []byte(config.ExampleJSON), 0o644); err != nil {
+		flags := os.O_CREATE | os.O_WRONLY
+		if force {
+			flags |= os.O_TRUNC
+		} else {
+			flags |= os.O_EXCL
+		}
+		file, err := os.OpenFile(path, flags, 0600)
+		if !force && errors.Is(err, os.ErrExist) {
+			fmt.Fprintf(os.Stderr, "refusing to overwrite %s (use --force)\n", path)
+			return 2
+		}
+		if err == nil {
+			_, writeErr := file.WriteString(config.ExampleJSON)
+			err = errors.Join(writeErr, file.Close())
+		}
+		if err != nil {
 			fmt.Fprintf(os.Stderr, "write config: %v\n", err)
 			return 1
 		}

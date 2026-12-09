@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -45,7 +46,7 @@ type Profile struct {
 
 type AgentConfig struct {
 	MaxLLMCalls      int              `json:"max_llm_calls"`
-	Temperature      float32          `json:"temperature"`
+	Temperature      *float32         `json:"temperature"`
 	SystemPromptFile string           `json:"system_prompt_file"`
 	Compaction       CompactionConfig `json:"compaction"`
 }
@@ -271,7 +272,7 @@ func Defaults() *Config {
 		ApprovalMode: ApprovalAsk,
 		Agent: AgentConfig{
 			MaxLLMCalls: 50,
-			Temperature: 0.2,
+			Temperature: new(float32(0.2)),
 		},
 		Context: ContextConfig{
 			InstructionFiles:    []string{"AGLET.md", "AGENTS.md", "AGENTS.override.md", "CLAUDE.md"},
@@ -327,6 +328,9 @@ func Load(explicit string) (*Config, string, error) {
 	if err := dec.Decode(&cfg); err != nil {
 		return nil, path, fmt.Errorf("parse config %s: %w", path, err)
 	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		return nil, path, fmt.Errorf("parse config %s: unexpected trailing content", path)
+	}
 	ApplyDefaults(&cfg)
 	if err := cfg.Validate(); err != nil {
 		return nil, path, err
@@ -369,7 +373,7 @@ func ApplyDefaults(cfg *Config) {
 	if cfg.Agent.MaxLLMCalls == 0 {
 		cfg.Agent.MaxLLMCalls = d.Agent.MaxLLMCalls
 	}
-	if cfg.Agent.Temperature == 0 {
+	if cfg.Agent.Temperature == nil {
 		cfg.Agent.Temperature = d.Agent.Temperature
 	}
 	if cfg.Context.InstructionFiles == nil {
