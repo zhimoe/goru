@@ -3,7 +3,7 @@ package tools
 import (
 	"context"
 	"errors"
-	"runtime"
+	"github.com/zhimoe/aglet/internal/testproc"
 	"strings"
 	"testing"
 	"time"
@@ -11,9 +11,7 @@ import (
 
 func newTestJobs(t *testing.T) *JobManager {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("uses sh")
-	}
+
 	m := NewJobManager()
 	t.Cleanup(func() { _ = m.Close() })
 	return m
@@ -21,7 +19,7 @@ func newTestJobs(t *testing.T) *JobManager {
 
 func TestJobEchoAndCursor(t *testing.T) {
 	m := newTestJobs(t)
-	snap, err := m.Start(t.TempDir(), `printf a; sleep 0.2; printf b`, 0)
+	snap, err := m.Start(t.TempDir(), testproc.Command(t, "chunks", ""), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +47,7 @@ func TestJobEchoAndCursor(t *testing.T) {
 
 func TestJobKill(t *testing.T) {
 	m := newTestJobs(t)
-	snap, err := m.Start(t.TempDir(), "sleep 10", 0)
+	snap, err := m.Start(t.TempDir(), testproc.Command(t, "wait", ""), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +62,7 @@ func TestJobKill(t *testing.T) {
 
 func TestJobTimeout(t *testing.T) {
 	m := newTestJobs(t)
-	snap, err := m.Start(t.TempDir(), "sleep 10", 100*time.Millisecond)
+	snap, err := m.Start(t.TempDir(), testproc.Command(t, "wait", ""), 100*time.Millisecond)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +77,7 @@ func TestJobTimeout(t *testing.T) {
 
 func TestJobManagerCloseKills(t *testing.T) {
 	m := newTestJobs(t)
-	snap, err := m.Start(t.TempDir(), "sleep 10", 0)
+	snap, err := m.Start(t.TempDir(), testproc.Command(t, "wait", ""), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +101,7 @@ func TestJobManagerCloseKills(t *testing.T) {
 func TestJobOutputTruncation(t *testing.T) {
 	m := newTestJobs(t)
 	// More output than the read limit: More should be true.
-	snap, err := m.Start(t.TempDir(), `yes x | head -c 200000`, 0)
+	snap, err := m.Start(t.TempDir(), testproc.Command(t, "large", ""), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,3 +134,5 @@ func TestJobReadCancelsAndPreservesUTF8(t *testing.T) {
 		t.Fatalf("second read = %#v, %v", got, err)
 	}
 }
+
+func TestFixtureProcess(t *testing.T) { testproc.Run() }

@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"runtime"
+	"github.com/zhimoe/aglet/internal/testproc"
 	"strings"
 	"sync"
 	"testing"
@@ -134,12 +134,10 @@ func TestPayloadAndEnv(t *testing.T) {
 }
 
 func TestDefaultExecutor(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("uses sh")
-	}
+
 	r := New(config.HooksConfig{
 		"PreToolUse": {{Hooks: []config.HookCommandConfig{{
-			Command: `printf '{"systemMessage":"from shell"}'`,
+			Command: testproc.Command(t, "echo", `{"systemMessage":"from shell"}`),
 		}}}},
 	}, Options{Workspace: t.TempDir()})
 	res := r.Run(t.Context(), config.HookPreToolUse, Input{ToolName: "read_file"})
@@ -169,3 +167,5 @@ func TestBlockRetainsSystemMessage(t *testing.T) {
 		t.Fatalf("result = %#v", got)
 	}
 }
+
+func TestFixtureProcess(t *testing.T) { testproc.Run() }

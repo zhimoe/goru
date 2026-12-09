@@ -2,10 +2,10 @@ package agent
 
 import (
 	"context"
+	"github.com/zhimoe/aglet/internal/testproc"
 	"iter"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -158,16 +158,14 @@ func TestFilterSubagentTools(t *testing.T) {
 }
 
 func TestHookBlocksTool(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("uses sh")
-	}
+
 	cfg := phase3Config(t)
 	if err := writeTestFile(cfg.Workspace, "hello.txt", "hello from file"); err != nil {
 		t.Fatal(err)
 	}
 	cfg.Hooks = config.HooksConfig{
 		"PreToolUse": {{Matcher: "read_file", Hooks: []config.HookCommandConfig{{
-			Command: "echo nope >&2; cat >/dev/null; exit 2",
+			Command: testproc.Command(t, "block", "nope"),
 		}}}},
 	}
 	llm := &scriptedLLM{responses: []*model.LLMResponse{
@@ -198,16 +196,14 @@ func TestHookBlocksTool(t *testing.T) {
 }
 
 func TestHookNoticeAndPromptContext(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("uses sh")
-	}
+
 	cfg := phase3Config(t)
 	cfg.Hooks = config.HooksConfig{
 		"PreToolUse": {{Matcher: "read_file", Hooks: []config.HookCommandConfig{{
-			Command: `cat >/dev/null; printf '{"systemMessage":"hello hook"}'`,
+			Command: testproc.Command(t, "echo", `{"systemMessage":"hello hook"}`),
 		}}}},
 		"UserPromptSubmit": {{Hooks: []config.HookCommandConfig{{
-			Command: `cat >/dev/null; printf '{"hookSpecificOutput":{"additionalContext":"extra-context"}}'`,
+			Command: testproc.Command(t, "echo", `{"hookSpecificOutput":{"additionalContext":"extra-context"}}`),
 		}}}},
 	}
 	if err := writeTestFile(cfg.Workspace, "hello.txt", "file body"); err != nil {
@@ -244,13 +240,11 @@ func TestHookNoticeAndPromptContext(t *testing.T) {
 }
 
 func TestSessionStartContext(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("uses sh")
-	}
+
 	cfg := phase3Config(t)
 	cfg.Hooks = config.HooksConfig{
 		"SessionStart": {{Matcher: "startup", Hooks: []config.HookCommandConfig{{
-			Command: `cat >/dev/null; printf '{"hookSpecificOutput":{"additionalContext":"startup-context"}}'`,
+			Command: testproc.Command(t, "echo", `{"hookSpecificOutput":{"additionalContext":"startup-context"}}`),
 		}}}},
 	}
 	llm := &scriptedLLM{responses: []*model.LLMResponse{textResponse("ok")}}
@@ -282,14 +276,12 @@ func TestSessionStartContext(t *testing.T) {
 }
 
 func TestSessionEndHook(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("uses sh")
-	}
+
 	cfg := phase3Config(t)
 	marker := filepath.Join(t.TempDir(), "ended")
 	cfg.Hooks = config.HooksConfig{
 		"SessionEnd": {{Hooks: []config.HookCommandConfig{{
-			Command: "cat >/dev/null; touch " + marker,
+			Command: testproc.Command(t, "mark", marker),
 		}}}},
 	}
 	llm := &scriptedLLM{}
@@ -306,13 +298,11 @@ func TestSessionEndHook(t *testing.T) {
 }
 
 func TestRunShellWithHooks(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("uses sh")
-	}
+
 	cfg := phase3Config(t)
 	cfg.Hooks = config.HooksConfig{
 		"PreToolUse": {{Matcher: "run_command", Hooks: []config.HookCommandConfig{{
-			Command: `cat >/dev/null; printf '{"systemMessage":"shell-hook"}'`,
+			Command: testproc.Command(t, "echo", `{"systemMessage":"shell-hook"}`),
 		}}}},
 	}
 	llm := &scriptedLLM{}
@@ -321,7 +311,7 @@ func TestRunShellWithHooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer rt.Close()
-	res, err := rt.RunShellWithHooks(t.Context(), "printf command-output")
+	res, err := rt.RunShellWithHooks(t.Context(), testproc.Command(t, "echo", "command-output"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,3 +357,5 @@ func TestResumeFailurePreservesSession(t *testing.T) {
 		t.Fatalf("original history: %v, %v", history, err)
 	}
 }
+
+func TestFixtureProcess(t *testing.T) { testproc.Run() }
