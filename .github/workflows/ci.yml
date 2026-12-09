@@ -32,8 +32,27 @@ jobs:
           "$(go env GOPATH)/bin/golangci-lint" run ./...
       - if: runner.os != 'Windows'
         run: go test -race ./...
-      - if: runner.os == 'Windows'
-        run: go test -v ./...
+      - name: Run Windows suite and verify subprocess coverage
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $required = @(
+            'TestJobEchoAndCursor', 'TestJobKill', 'TestJobTimeout',
+            'TestJobManagerCloseKills', 'TestJobOutputTruncation',
+            'TestDefaultExecutor', 'TestHookBlocksTool', 'TestHookNoticeAndPromptContext',
+            'TestSessionStartContext', 'TestSessionEndHook', 'TestRunShellWithHooks',
+            'TestDiagnoseProcessFailures'
+          )
+          $passed = @{}
+          go test -json ./... | ForEach-Object {
+            $event = $_ | ConvertFrom-Json
+            if ($event.Action -eq 'output') { Write-Host -NoNewline $event.Output }
+            if ($event.Action -eq 'pass' -and $event.Test) { $passed[$event.Test] = $true }
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($name in $required) {
+            if (!$passed.ContainsKey($name)) { throw "Missing passing Windows test: $name" }
+          }
       - run: go vet ./...
 
   cross-build:
