@@ -92,17 +92,18 @@ func Discover(workspace string, dirs []string, maxBytes int) ([]Command, []strin
 		if !filepath.IsAbs(root) {
 			root = filepath.Join(abs, root)
 		}
-		if st, err := os.Stat(root); err != nil || !st.IsDir() {
-			continue
-		}
+
 		err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 			if err != nil {
+				if !os.IsNotExist(err) {
+					warnings = append(warnings, err.Error())
+				}
 				return nil
 			}
 			if d.IsDir() || !strings.EqualFold(filepath.Ext(path), ".md") {
 				return nil
 			}
-			data, err := os.ReadFile(path)
+			data, err := textutil.ReadDefinition(path, maxBytes)
 			if err != nil {
 				warnings = append(warnings, fmt.Sprintf("%s: %v", path, err))
 				return nil

@@ -18,21 +18,21 @@ func TestLoadAncestorAndExplicit(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "sub", "RULES.md"), []byte("sub rules"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	sections, err := Load(dir, []string{"ONLYHERE.md"}, 1024)
+	sections, _, err := Load(dir, []string{"ONLYHERE.md"}, 1024)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(sections) != 1 || !strings.Contains(sections[0].Content, "root rules") {
 		t.Fatalf("sections = %#v", sections)
 	}
-	sections, err = Load(dir, []string{"sub/RULES.md"}, 1024)
+	sections, _, err = Load(dir, []string{"sub/RULES.md"}, 1024)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(sections) != 1 || !strings.Contains(sections[0].Content, "sub rules") {
 		t.Fatalf("explicit sections = %#v", sections)
 	}
-	if sections, _ := Load(dir, []string{}, 1024); len(sections) != 0 {
+	if sections, _, _ := Load(dir, []string{}, 1024); len(sections) != 0 {
 		t.Fatalf("empty files should disable, got %#v", sections)
 	}
 }
@@ -43,7 +43,7 @@ func TestLoadTruncates(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(strings.Repeat("x", 100)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	sections, err := Load(dir, []string{name}, 20)
+	sections, _, err := Load(dir, []string{name}, 20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,5 +56,18 @@ func TestRender(t *testing.T) {
 	out := Render([]Section{{Path: "/x/AGENTS.md", Content: "hello"}})
 	if !strings.Contains(out, `<project_instructions path="/x/AGENTS.md">`) || !strings.Contains(out, "hello") {
 		t.Fatalf("render = %q", out)
+	}
+}
+
+func TestSharedBudget(t *testing.T) {
+	dir := t.TempDir()
+	for _, n := range []string{"a", "b"} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte("abcd"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, w, err := Load(dir, []string{"./a", "./b"}, 5)
+	if err != nil || len(w) != 0 || len(got) != 2 || got[1].Content != "a" || !got[1].Truncated {
+		t.Fatalf("%v %v %v", got, w, err)
 	}
 }

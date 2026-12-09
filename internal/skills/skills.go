@@ -50,6 +50,9 @@ func Discover(workspace string, dirs []string, maxBytes int) ([]Skill, []string,
 		}
 		entries, err := os.ReadDir(p)
 		if err != nil {
+			if !os.IsNotExist(err) {
+				warnings = append(warnings, err.Error())
+			}
 			continue
 		}
 		sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
@@ -58,8 +61,11 @@ func Discover(workspace string, dirs []string, maxBytes int) ([]Skill, []string,
 				continue
 			}
 			skillPath := filepath.Join(p, e.Name(), "SKILL.md")
-			data, err := os.ReadFile(skillPath)
+			data, err := textutil.ReadDefinition(skillPath, maxBytes)
 			if err != nil {
+				if !os.IsNotExist(err) {
+					warnings = append(warnings, err.Error())
+				}
 				continue
 			}
 			s, err := parse(e.Name(), skillPath, data, maxBytes)

@@ -122,10 +122,11 @@ func New(ctx context.Context, cfg *config.Config, opts Options) (*Runtime, error
 		workspace = cfg.Workspace
 	}
 
-	instr, err := instructions.Load(workspace, cfg.Context.InstructionFiles, cfg.Context.MaxInstructionBytes)
+	instr, warnings, err := instructions.Load(workspace, cfg.Context.InstructionFiles, cfg.Context.MaxInstructionBytes)
 	if err != nil {
 		return nil, fmt.Errorf("load instructions: %w", err)
 	}
+	logWarnings(logger, "instructions", warnings)
 	var skillList []skills.Skill
 	if cfg.Context.SkillsEnabledValue() {
 		var warnings []string

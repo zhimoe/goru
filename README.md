@@ -296,7 +296,7 @@ A config with the Phase 2 fields:
 - API keys are read only from environment variables. The config stores the env var name, never the key.
 - `api` is `chat_completions` by default. DeepSeek and most third-party OpenAI-compatible services require this; `responses` is available for providers that support the OpenAI Responses API.
 - `workspace` confines all file tools. Paths are checked lexically and through symlinks.
-- `context.max_skill_bytes` caps the size of skills, custom commands, and subagent definition files.
+- `context.max_skill_bytes` limits each complete skill, command, or subagent definition file, including YAML frontmatter. Oversized definitions are skipped with a warning. Instruction files share a separate total byte budget.
 - `config show` prints the resolved config with MCP env/header values redacted.
 
 ### Model providers and images

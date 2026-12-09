@@ -19,16 +19,16 @@ type Section struct {
 // Load discovers project instruction files. Relative plain names are searched
 // from the filesystem root down to the workspace, first match per directory.
 // Paths containing a separator, absolute paths, and ~ paths are read directly.
-func Load(workspace string, files []string, maxBytes int) ([]Section, error) {
+func Load(workspace string, files []string, maxBytes int) ([]Section, []string, error) {
 	if len(files) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if maxBytes <= 0 {
 		maxBytes = 32 * 1024
 	}
 	abs, err := filepath.Abs(config.ExpandPath(workspace))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	var explicit []string
@@ -45,6 +45,7 @@ func Load(workspace string, files []string, maxBytes int) ([]Section, error) {
 		}
 	}
 
+	var warnings []string
 	var candidates []string
 	for _, f := range explicit {
 		p := config.ExpandPath(f)
@@ -58,7 +59,11 @@ func Load(workspace string, files []string, maxBytes int) ([]Section, error) {
 	for _, dir := range dirs {
 		for _, name := range names {
 			p := filepath.Join(dir, name)
-			if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			st, err := os.Stat(p)
+			if err != nil && !os.IsNotExist(err) {
+				warnings = append(warnings, err.Error())
+			}
+			if err == nil && !st.IsDir() {
 				candidates = append(candidates, p)
 				break
 			}
@@ -73,26 +78,27 @@ func Load(workspace string, files []string, maxBytes int) ([]Section, error) {
 			continue
 		}
 		seen[p] = true
-		st, err := os.Stat(p)
-		if err != nil || st.IsDir() {
-			continue
-		}
-		data, err := os.ReadFile(p)
-		if err != nil {
-			continue
-		}
 		remaining := maxBytes - total
-		if remaining <= 0 {
+		if remaining == 0 {
 			break
+		}
+		data, extra, err := textutil.ReadPrefix(p, remaining)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				warnings = append(warnings, err.Error())
+			}
+			continue
 		}
 		content := string(data)
 		content, truncated := textutil.Bytes(content, remaining, "")
+		total += len(content)
+		truncated = truncated || extra
 		out = append(out, Section{Path: p, Content: content, Truncated: truncated})
 		if truncated {
 			break
 		}
 	}
-	return out, nil
+	return out, warnings, nil
 }
 
 func ancestorDirs(abs string) []string {
