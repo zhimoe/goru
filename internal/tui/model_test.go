@@ -75,3 +75,13 @@ func TestHelpIncludesCompletionAndReload(t *testing.T) {
 		seen[name] = true
 	}
 }
+
+func TestFailedResumeKeepsDisplayedSession(t *testing.T) {
+	m := NewModel(Config{SessionID: "original"})
+	m.items = []*item{{kind: itemUser, text: "original history"}}
+	m.switching = true
+	m.Update(resumedMsg{id: "missing", err: fmt.Errorf("history unavailable")})
+	if m.switching || m.sessionID != "original" || m.cfg.SessionID != "original" || m.items[0].text != "original history" {
+		t.Fatal("failed resume changed displayed session")
+	}
+}
