@@ -293,6 +293,7 @@ A config with the Phase 2 fields:
 }
 ```
 
+- An omitted temperature defaults to 0.2. An explicit zero is passed to the model. The config file must contain exactly one JSON object.
 - API keys are read only from environment variables. The config stores the env var name, never the key.
 - `api` is `chat_completions` by default. DeepSeek and most third-party OpenAI-compatible services require this; `responses` is available for providers that support the OpenAI Responses API.
 - File write, edit, and delete accept regular files up to 1 MiB for approval and verification. Move verifies content with a streaming digest. Large diff previews show a size summary.
@@ -718,17 +719,19 @@ ADK function tools so they use the same approval flow as local tools.
 Events flow in one direction:
 
 ```
-ADK session.Event
-    -> agent.Mapper (partial/final text dedupe, tool calls/results, usage)
-    -> plan board update_plan event
-    -> headless writer or TUI event channel
+ADK session.Event -> agent.Mapper ----+
+                                     +-> emitterHub -> headless writer or TUI event channel
+update_plan -> plan board callback ---+
 ```
+
+The TUI resumes an existing session only after reading its history. A missing ID leaves the current session active.
 
 ## Development
 
 ```bash
 go fmt ./...
 go vet ./...
+golangci-lint run ./...   # CI uses v2.15.0
 go test ./...
 go test -race ./...
 go mod tidy && go mod vendor
@@ -754,4 +757,4 @@ background job lifecycle/cursors.
 - Subagent/command/hook definitions are loaded at startup; restart aglet after editing them.
 - Subagent sessions are ephemeral (no resume), and background jobs live only for the process lifetime (not persisted across restarts).
 - No OS sandbox; approval and workspace checks are the current boundary.
-- The Windows target is cross-compiled and compile-checked here; it has not been run on a real Windows machine in this repo's test setup. Please run `go test ./...` and a quick `aglet run` on Windows before relying on it.
+- CI is configured to run the Go suite on a native Windows runner, including job and hook subprocess tests. Symlink tests can skip when the runner lacks permission, and Git tests require Git on PATH. Windows arm64 is cross-built. See the workflow result for the revision being deployed.

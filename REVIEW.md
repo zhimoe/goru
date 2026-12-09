@@ -28,7 +28,10 @@
 - **扩展点设计统一**：MCP 工具、本地工具、`task` 子代理均封装为 ADK `functiontool`，共享同一套 `permissions.Policy` 和 `hooksBridge` 插件体系。
 - **可测试性良好**：核心逻辑支持 `Options.ModelLLM`、`hooks.Executor` 注入，可在无真实 API Key 下完成端到端工具调用循环测试。
 
-### 架构短板
+### 架构短板（历史基线 f30e0c7）
+
+截至审计快照 `a29817f`，平台进程封装已合并到 `internal/proc`，TUI 已支持 `/mcp reload`。下列行数和短板描述保留为原始评审记录。
+
 - **大文件集中度偏高**：`internal/tui/model.go`（803 行）、`internal/config/config.go`（778 行）、`internal/cli/cli.go`（758 行）、`internal/agent/runtime.go`（558 行）职责偏重。
 - **跨平台进程封装重复**：`internal/tools/shell_{unix,windows,other}.go`、`internal/tools/sysproc_{unix,windows,other}.go` 与 `internal/proc/cmd_{unix,windows,other}.go` 逻辑高度重复。
 - **启动期强绑定、无热加载**：配置、MCP 连接、Hooks、Skills、Subagents、Commands 全部在 `agent.New` 时一次性加载，且 MCP Server 串行连接。
