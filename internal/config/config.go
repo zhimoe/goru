@@ -322,20 +322,23 @@ func Load(explicit string) (*Config, string, error) {
 	if err != nil {
 		return nil, path, fmt.Errorf("read config %s: %w", path, err)
 	}
-	var cfg Config
+	var cfg *Config
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&cfg); err != nil {
 		return nil, path, fmt.Errorf("parse config %s: %w", path, err)
 	}
-	if err := dec.Decode(new(any)); err != io.EOF {
+	if cfg == nil {
+		return nil, path, fmt.Errorf("parse config %s: expected JSON object", path)
+	}
+	if _, err := dec.Token(); err != io.EOF {
 		return nil, path, fmt.Errorf("parse config %s: unexpected trailing content", path)
 	}
-	ApplyDefaults(&cfg)
+	ApplyDefaults(cfg)
 	if err := cfg.Validate(); err != nil {
 		return nil, path, err
 	}
-	return &cfg, path, nil
+	return cfg, path, nil
 }
 
 // ApplyDefaults fills zero/empty fields and expands MCP environment references.

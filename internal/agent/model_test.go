@@ -21,13 +21,17 @@ func TestModelSwitchKeepsSessionAndRetries(t *testing.T) {
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			Model    string            `json:"model"`
-			Messages []json.RawMessage `json:"messages"`
+			Temperature *float32          `json:"temperature"`
+			Model       string            `json:"model"`
+			Messages    []json.RawMessage `json:"messages"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 			w.WriteHeader(http.StatusBadRequest)
 			return
+		}
+		if body.Temperature == nil || *body.Temperature != 0 {
+			t.Errorf("request temperature = %v", body.Temperature)
 		}
 		switch requests.Add(1) {
 		case 1:
@@ -47,6 +51,7 @@ func TestModelSwitchKeepsSessionAndRetries(t *testing.T) {
 	t.Cleanup(server.Close)
 	t.Setenv("AGLET_TEST_MODEL_KEY", "test-key")
 	cfg := config.Defaults()
+	cfg.Agent.Temperature = new(float32(0))
 	cfg.Workspace = t.TempDir()
 	cfg.SessionDB = filepath.Join(cfg.Workspace, "sessions.db")
 	cfg.Profiles[cfg.DefaultProfile] = config.Profile{

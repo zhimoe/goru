@@ -302,7 +302,7 @@ func TestLoadTemperatureAndTrailingInput(t *testing.T) {
 		want  float32
 		valid bool
 	}{
-		{"{}  ", 0.2, true}, {`{"agent":{"temperature":0}}`, 0, true}, {`{"agent":{"temperature":0.7}}`, 0.7, true}, {"{} {}", 0, false}, {"{} x", 0, false},
+		{"{}  ", 0.2, true}, {`{"agent":{"temperature":0}}`, 0, true}, {`{"agent":{"temperature":0.7}}`, 0.7, true}, {"{} {}", 0, false}, {"{} x", 0, false}, {"null", 0, false},
 	} {
 		if err := os.WriteFile(path, []byte(tc.input), 0600); err != nil {
 			t.Fatal(err)
