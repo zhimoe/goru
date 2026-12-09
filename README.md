@@ -631,6 +631,8 @@ Add MCP servers under `mcp_servers`. Example stdio server:
 }
 ```
 
+Debug logs record the byte count of MCP stderr. Set `AGLET_LOG_MCP_STDERR=1` with debug logging to include raw snippets, which can contain service credentials.
+
 Remote servers:
 
 ```json

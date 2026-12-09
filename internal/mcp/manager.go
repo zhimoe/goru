@@ -153,7 +153,7 @@ func connect(ctx context.Context, s config.MCPServerConfig, name string, logger 
 	case "stdio":
 		cmd := exec.Command(s.Command, s.Args...)
 		cmd.Env = os.Environ()
-		cmd.Stderr = logWriter{logger.With("server", name)}
+		cmd.Stderr = logWriter{logger: logger.With("server", name), raw: os.Getenv("AGLET_LOG_MCP_STDERR") == "1"}
 		for k, v := range s.Env {
 			cmd.Env = append(cmd.Env, k+"="+v)
 		}
@@ -192,10 +192,17 @@ func (h *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 	return h.base.RoundTrip(r)
 }
 
-type logWriter struct{ logger *slog.Logger }
+type logWriter struct {
+	logger *slog.Logger
+	raw    bool
+}
 
 func (w logWriter) Write(p []byte) (int, error) {
-	w.logger.Debug("mcp stderr", "output", textutil.ClipBytes(strings.TrimSpace(string(p)), 4096, "..."))
+	if w.raw {
+		w.logger.Debug("mcp stderr", "output", textutil.ClipBytes(strings.TrimSpace(string(p)), 4096, "..."))
+	} else {
+		w.logger.Debug("mcp stderr", "bytes", len(p))
+	}
 	return len(p), nil
 }
 

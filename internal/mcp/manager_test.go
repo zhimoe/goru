@@ -182,3 +182,14 @@ type testToolContext struct{ adkagent.StrictContextMock }
 func (*testToolContext) AgentName() string { return "test" }
 
 func (*testToolContext) ToolConfirmation() *toolconfirmation.ToolConfirmation { return nil }
+
+func TestServerStderrLogging(t *testing.T) {
+	for _, raw := range []bool{false, true} {
+		var out strings.Builder
+		w := logWriter{logger: slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug})), raw: raw}
+		w.Write([]byte("fake-secret"))
+		if strings.Contains(out.String(), "fake-secret") != raw || out.Len() == 0 {
+			t.Fatalf("raw %v: %s", raw, out.String())
+		}
+	}
+}
