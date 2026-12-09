@@ -31,10 +31,7 @@ func (m *Model) handleSlash(text string) (tea.Model, tea.Cmd) {
 		m.refresh()
 		return m, nil
 	case "/help":
-		m.items = append(m.items, &item{kind: itemInfo, text: `/help  /clear  /quit
-/sessions  /resume <id>  /new
-/skills  /agents  /commands  /status  /permissions  /mode <name>
-/plan [task]  /mcp  /diff  /review  /model [name]  /tools  /image <path>
+		m.items = append(m.items, &item{kind: itemInfo, text: strings.Join(slashUsage, "\n") + `
 Tab completes commands and paths. ↑/↓ recalls input. Enter while busy queues a prompt.
 /name args runs a custom command from .aglet/commands.
 !command runs a shell command; Enter sends; Ctrl+J newline; Esc cancels.`})

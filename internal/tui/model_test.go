@@ -62,3 +62,16 @@ func TestRefreshPreservesScrollAndReviewRestoresMode(t *testing.T) {
 		t.Fatal("canceled review left the viewport in read-only mode")
 	}
 }
+
+func TestHelpIncludesCompletionAndReload(t *testing.T) {
+	if !strings.Contains(strings.Join(slashUsage, "\n"), "/mcp [reload]") {
+		t.Fatal("reload missing from help")
+	}
+	seen := map[string]bool{}
+	for _, name := range commandNames() {
+		if seen[name] || strings.Contains(name, " ") {
+			t.Fatal(name)
+		}
+		seen[name] = true
+	}
+}

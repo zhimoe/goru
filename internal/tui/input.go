@@ -50,9 +50,19 @@ func (m *Model) recallInput(key string) bool {
 	return true
 }
 
-var slashCommands = []string{
-	"/agents", "/clear", "/commands", "/diff", "/exit", "/help", "/image", "/mcp", "/mode", "/model", "/new",
-	"/permissions", "/plan", "/quit", "/resume", "/review", "/sessions", "/skills", "/status", "/tools",
+var slashUsage = []string{
+	"/agents", "/clear", "/commands", "/diff", "/exit", "/help", "/image <path>|--clear",
+	"/mcp [reload]", "/mode <name>", "/model [name]", "/new", "/permissions [reset [tool]]",
+	"/plan [task]", "/quit", "/resume <id>", "/review", "/sessions", "/skills", "/status", "/tools",
+}
+
+func commandNames() []string {
+	names := make([]string, 0, len(slashUsage))
+	for _, usage := range slashUsage {
+		name, _, _ := strings.Cut(usage, " ")
+		names = append(names, name)
+	}
+	return names
 }
 
 func (m *Model) completeInput() {
@@ -63,7 +73,7 @@ func (m *Model) completeInput() {
 	}
 	var candidates []string
 	if prefix == "" && strings.HasPrefix(fragment, "/") {
-		candidates = slices.Clone(slashCommands)
+		candidates = commandNames()
 		if m.cfg.Runtime != nil {
 			for _, custom := range m.cfg.Runtime.Commands() {
 				candidates = append(candidates, "/"+custom.Name)
