@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zhimoe/aglet/internal/config"
+	"github.com/zhimoe/goru/internal/config"
 )
 
 func TestInitCompetingAndEntryErrors(t *testing.T) {

@@ -10,12 +10,12 @@ import (
 	"os/signal"
 	"strings"
 
-	"github.com/zhimoe/aglet/internal/config"
-	mcpmanager "github.com/zhimoe/aglet/internal/mcp"
-	"github.com/zhimoe/aglet/internal/permissions"
+	"github.com/zhimoe/goru/internal/config"
+	mcpmanager "github.com/zhimoe/goru/internal/mcp"
+	"github.com/zhimoe/goru/internal/permissions"
 )
 
-const mcpUsage = "usage: aglet mcp list|resources SERVER|read SERVER URI|prompts SERVER|prompt SERVER NAME [KEY=VALUE ...]"
+const mcpUsage = "usage: goru mcp list|resources SERVER|read SERVER URI|prompts SERVER|prompt SERVER NAME [KEY=VALUE ...]"
 
 func mcpCmd(args []string) int {
 	if len(args) == 0 {

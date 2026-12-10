@@ -10,7 +10,7 @@ import (
 	"github.com/bmatcuk/doublestar/v4"
 	"sync"
 
-	"github.com/zhimoe/aglet/internal/config"
+	"github.com/zhimoe/goru/internal/config"
 )
 
 // Decision is the user's answer to an approval request.

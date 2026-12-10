@@ -18,8 +18,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 
-	"github.com/zhimoe/aglet/internal/proc"
-	"github.com/zhimoe/aglet/internal/textutil"
+	"github.com/zhimoe/goru/internal/proc"
+	"github.com/zhimoe/goru/internal/textutil"
 )
 
 const (

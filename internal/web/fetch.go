@@ -1,4 +1,4 @@
-// Package web fetches and searches the web for the aglet agent.
+// Package web fetches and searches the web for the goru agent.
 package web
 
 import (
@@ -14,8 +14,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/zhimoe/aglet/internal/textutil"
-	"github.com/zhimoe/aglet/internal/version"
+	"github.com/zhimoe/goru/internal/textutil"
+	"github.com/zhimoe/goru/internal/version"
 )
 
 // FetchOptions configures an HTTP fetch.
@@ -78,7 +78,7 @@ func Fetch(ctx context.Context, rawURL string, opts FetchOptions, maxChars int) 
 		opts.Timeout = 2 * time.Minute
 	}
 	if opts.UserAgent == "" {
-		opts.UserAgent = "aglet/" + version.Version
+		opts.UserAgent = "goru/" + version.Version
 	}
 	if maxChars <= 0 {
 		maxChars = defaultFetchChars

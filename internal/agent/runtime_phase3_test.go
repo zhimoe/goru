@@ -13,10 +13,10 @@ import (
 	"google.golang.org/adk/v2/model"
 	"google.golang.org/genai"
 
-	"github.com/zhimoe/aglet/internal/config"
-	"github.com/zhimoe/aglet/internal/permissions"
-	"github.com/zhimoe/aglet/internal/testproc"
-	"github.com/zhimoe/aglet/internal/tools"
+	"github.com/zhimoe/goru/internal/config"
+	"github.com/zhimoe/goru/internal/permissions"
+	"github.com/zhimoe/goru/internal/testproc"
+	"github.com/zhimoe/goru/internal/tools"
 )
 
 type scriptedLLM struct {

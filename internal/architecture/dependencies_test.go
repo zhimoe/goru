@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-const internalPrefix = "github.com/zhimoe/aglet/internal/"
+const internalPrefix = "github.com/zhimoe/goru/internal/"
 
 func forbiddenDependency(from, to string) bool {
 	from, _, _ = strings.Cut(from, "/")

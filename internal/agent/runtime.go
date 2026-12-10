@@ -19,17 +19,17 @@ import (
 	"google.golang.org/adk/v2/tool"
 	"google.golang.org/genai"
 
-	"github.com/zhimoe/aglet/internal/commands"
-	"github.com/zhimoe/aglet/internal/config"
-	"github.com/zhimoe/aglet/internal/hooks"
-	"github.com/zhimoe/aglet/internal/instructions"
-	mcpmanager "github.com/zhimoe/aglet/internal/mcp"
-	"github.com/zhimoe/aglet/internal/permissions"
-	"github.com/zhimoe/aglet/internal/plan"
-	sessionstore "github.com/zhimoe/aglet/internal/session"
-	"github.com/zhimoe/aglet/internal/skills"
-	"github.com/zhimoe/aglet/internal/subagents"
-	"github.com/zhimoe/aglet/internal/tools"
+	"github.com/zhimoe/goru/internal/commands"
+	"github.com/zhimoe/goru/internal/config"
+	"github.com/zhimoe/goru/internal/hooks"
+	"github.com/zhimoe/goru/internal/instructions"
+	mcpmanager "github.com/zhimoe/goru/internal/mcp"
+	"github.com/zhimoe/goru/internal/permissions"
+	"github.com/zhimoe/goru/internal/plan"
+	sessionstore "github.com/zhimoe/goru/internal/session"
+	"github.com/zhimoe/goru/internal/skills"
+	"github.com/zhimoe/goru/internal/subagents"
+	"github.com/zhimoe/goru/internal/tools"
 )
 
 type Options struct {

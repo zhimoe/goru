@@ -15,11 +15,11 @@ import (
 	"charm.land/glamour/v2"
 	"google.golang.org/genai"
 
-	"github.com/zhimoe/aglet/internal/agent"
-	"github.com/zhimoe/aglet/internal/config"
-	"github.com/zhimoe/aglet/internal/permissions"
-	"github.com/zhimoe/aglet/internal/plan"
-	"github.com/zhimoe/aglet/internal/textutil"
+	"github.com/zhimoe/goru/internal/agent"
+	"github.com/zhimoe/goru/internal/config"
+	"github.com/zhimoe/goru/internal/permissions"
+	"github.com/zhimoe/goru/internal/plan"
+	"github.com/zhimoe/goru/internal/textutil"
 )
 
 // Config is the immutable setup passed to the TUI model.
@@ -121,7 +121,7 @@ type streamClosedMsg struct{ run int }
 
 func NewModel(cfg Config) *Model {
 	ta := textarea.New()
-	ta.Placeholder = "Ask aglet to do something… (Enter to send, Ctrl+J for newline)"
+	ta.Placeholder = "Ask goru to do something… (Enter to send, Ctrl+J for newline)"
 	ta.Prompt = "┃ "
 	ta.ShowLineNumbers = false
 	ta.SetVirtualCursor(false)
@@ -159,7 +159,7 @@ func NewModel(cfg Config) *Model {
 	if len(m.items) == 0 {
 		m.items = append(m.items, &item{
 			kind: itemInfo,
-			text: "aglet ready. Type a request, or /help for commands.",
+			text: "goru ready. Type a request, or /help for commands.",
 		})
 	}
 	m.layout()

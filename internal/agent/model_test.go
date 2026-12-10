@@ -13,8 +13,8 @@ import (
 	"google.golang.org/adk/v2/model"
 	"google.golang.org/genai"
 
-	"github.com/zhimoe/aglet/internal/config"
-	"github.com/zhimoe/aglet/internal/permissions"
+	"github.com/zhimoe/goru/internal/config"
+	"github.com/zhimoe/goru/internal/permissions"
 )
 
 func TestModelSwitchKeepsSessionAndRetries(t *testing.T) {
@@ -49,14 +49,14 @@ func TestModelSwitchKeepsSessionAndRetries(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	t.Setenv("AGLET_TEST_MODEL_KEY", "test-key")
+	t.Setenv("GORU_TEST_MODEL_KEY", "test-key")
 	cfg := config.Defaults()
 	cfg.Agent.Temperature = new(float32(0))
 	cfg.Workspace = t.TempDir()
 	cfg.SessionDB = filepath.Join(cfg.Workspace, "sessions.db")
 	cfg.Profiles[cfg.DefaultProfile] = config.Profile{
 		Model: "first", API: "chat_completions", BaseURL: server.URL,
-		APIKeyEnv: "AGLET_TEST_MODEL_KEY", ContextWindow: 16000,
+		APIKeyEnv: "GORU_TEST_MODEL_KEY", ContextWindow: 16000,
 	}
 	rt, err := New(t.Context(), cfg, Options{Policy: permissions.NewPolicy(cfg.Permissions)})
 	if err != nil {
@@ -119,9 +119,9 @@ func TestNativeProviders(t *testing.T) {
 				fmt.Fprint(w, tc.payload)
 			}))
 			t.Cleanup(server.Close)
-			t.Setenv("AGLET_TEST_NATIVE_KEY", "test-key")
+			t.Setenv("GORU_TEST_NATIVE_KEY", "test-key")
 			llm, err := buildModel(config.Profile{
-				Provider: tc.provider, Model: "native-test", APIKeyEnv: "AGLET_TEST_NATIVE_KEY", BaseURL: server.URL,
+				Provider: tc.provider, Model: "native-test", APIKeyEnv: "GORU_TEST_NATIVE_KEY", BaseURL: server.URL,
 			})
 			if err != nil {
 				t.Fatal(err)

@@ -6,7 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/zhimoe/aglet/internal/permissions"
+	"github.com/zhimoe/goru/internal/permissions"
 )
 
 // ProgramHolder lets the approver reach the running Bubble Tea program after

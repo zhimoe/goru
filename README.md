@@ -1,8 +1,8 @@
-# aglet
+# goru
 
 A small terminal coding agent built with **Google ADK for Go v2** and **Bubble Tea v2**.
 
-`aglet` is the little tip at the end of a shoelace: a lightweight, focused agent you can run from your terminal, configure with plain JSON, and extend with MCP tools.
+`goru` is a lightweight, focused coding agent you can run from your terminal, configure with plain JSON, and extend with MCP tools.
 
 ## Features
 
@@ -11,15 +11,15 @@ A small terminal coding agent built with **Google ADK for Go v2** and **Bubble T
 - **Workspace tools** cover reading, writing, editing, moving, deleting, searching, shell, Git, and LSP diagnostics.
 - **Approval modes** include `ask`, `read-only`, `auto-edit`, and `full-auto`, with tool, command-prefix, and path rules.
 - **Diff-aware approvals**: writes and edits show a unified diff before you approve them.
-- **Project context**: discovers `AGLET.md`, `AGENTS.md`, `AGENTS.override.md`, and `CLAUDE.md` from the workspace and its ancestors.
+- **Project context**: discovers `GORU.md`, `AGENTS.md`, `AGENTS.override.md`, and `CLAUDE.md` from the workspace and its ancestors.
 - **Skills**: `SKILL.md` files with YAML frontmatter, loaded on demand with `load_skill`.
-- **Subagents**: a `task` tool delegates self-contained work to built-in `general`/`explore` agents or `.aglet/agents/*.md` definitions, with isolated context and optional model overrides.
+- **Subagents**: a `task` tool delegates self-contained work to built-in `general`/`explore` agents or `.goru/agents/*.md` definitions, with isolated context and optional model overrides.
 - **Hooks**: Claude-compatible `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `SessionStart`, `SessionEnd`, and `Stop` shell hooks.
-- **Custom commands**: Markdown prompt templates in `.aglet/commands`, invoked as `/name args` with `$ARGUMENTS`/`$1..$9`.
+- **Custom commands**: Markdown prompt templates in `.goru/commands`, invoked as `/name args` with `$ARGUMENTS`/`$1..$9`.
 - **Web tools**: `web_fetch` with an SSRF guard and HTML-to-text conversion, plus `web_search` for Tavily, Brave, and SearXNG.
 - **Background jobs**: `run_command` with `run_in_background`, then poll with `bash_output` and stop with `kill_shell`.
 - **Plan / todo panel**: the model updates a checklist with `update_plan`; the TUI renders it and tracks progress.
-- **Git workflow**: `git_status`, `git_diff`, `git_log`, `git_commit`, plus `/diff`, `/review`, and `aglet review`.
+- **Git workflow**: `git_status`, `git_diff`, `git_log`, `git_commit`, plus `/diff`, `/review`, and `goru review`.
 - **Persistent sessions** use SQLite with listing, resuming, exporting, forking, renaming, deleting, and plan replay.
 - **MCP clients** discover tools, resources, and prompts over stdio, SSE, or streamable HTTP.
 - **Event bridge**: ADK events normalized into text, thought, tool call, tool result, plan, usage, error, and done events.
@@ -37,21 +37,21 @@ A small terminal coding agent built with **Google ADK for Go v2** and **Bubble T
 ## Build
 
 ```bash
-git clone https://github.com/zhimoe/aglet.git
-cd aglet
-go build -mod=vendor -o aglet ./cmd/aglet
+git clone https://github.com/zhimoe/goru.git
+cd goru
+go build -mod=vendor -o goru ./cmd/goru
 ```
 
 The repository vendors all dependencies, so the build works offline. If you
 change `go.mod`, refresh the vendor tree with `go mod tidy && go mod vendor`.
 
-`aglet` is pure Go and does not require cgo: SQLite uses the pure-Go
+`goru` is pure Go and does not require cgo: SQLite uses the pure-Go
 `glebarez/sqlite` + `modernc.org/sqlite` stack. You can force a no-cgo build
 (or cross-compile a static Linux binary):
 
 ```bash
-CGO_ENABLED=0 go build -mod=vendor -o aglet ./cmd/aglet
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=vendor -o aglet-linux ./cmd/aglet
+CGO_ENABLED=0 go build -mod=vendor -o goru ./cmd/goru
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=vendor -o goru-linux ./cmd/goru
 ```
 
 ### Windows
@@ -59,8 +59,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=vendor -o aglet-linux ./cmd/
 From PowerShell:
 
 ```powershell
-.\scripts\build-windows.ps1              # dist\aglet-windows-amd64.exe
-.\scripts\build-windows.ps1 -Arch arm64  # dist\aglet-windows-arm64.exe
+.\scripts\build-windows.ps1              # dist\goru-windows-amd64.exe
+.\scripts\build-windows.ps1 -Arch arm64  # dist\goru-windows-arm64.exe
 .\scripts\build-windows.ps1 -Strip       # smaller binary (-s -w)
 ```
 
@@ -73,7 +73,7 @@ scripts\build-windows.cmd
 Or cross-compile from macOS/Linux:
 
 ```bash
-CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=vendor -trimpath -o dist/aglet-windows-amd64.exe ./cmd/aglet
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=vendor -trimpath -o dist/goru-windows-amd64.exe ./cmd/goru
 ```
 
 The Windows build is pure Go (`CGO_ENABLED=0`). `run_command` uses `cmd.exe`
@@ -82,10 +82,10 @@ syntax on Windows, not POSIX shell syntax.
 ## Quick start
 
 ```bash
-./aglet config init --path ./aglet.json
+./goru config init --path ./goru.json
 ```
 
-Edit `aglet.json` and set the provider/model you want, then export the key:
+Edit `goru.json` and set the provider/model you want, then export the key:
 
 ```bash
 export DEEPSEEK_API_KEY=sk-...
@@ -101,22 +101,22 @@ export OPENAI_API_KEY=sk-...
 > actually exposes.
 
 ```bash
-./aglet run --profile deepseek "list the files in this repo and explain go.mod"
+./goru run --profile deepseek "list the files in this repo and explain go.mod"
 
 # Agent CLI habits: exec is an alias for run
-./aglet exec --profile deepseek "summarize the architecture"
+./goru exec --profile deepseek "summarize the architecture"
 
 # stdin works too
-printf 'summarize the architecture\n' | ./aglet run --profile deepseek
+printf 'summarize the architecture\n' | ./goru run --profile deepseek
 
 # JSONL events
-./aglet run --json --profile deepseek "run go test ./..."
+./goru run --json --profile deepseek "run go test ./..."
 
 # Continue the most recent session
-./aglet run --continue "and what about the tests?"
+./goru run --continue "and what about the tests?"
 
 # Auto-approve edits but still ask for shell commands
-./aglet run --auto-edit "fix the failing test"
+./goru run --auto-edit "fix the failing test"
 ```
 
 Assistant text goes to stdout. Tool calls, tool results, plan updates, usage,
@@ -126,9 +126,9 @@ JSON object per line to stdout. Piped prompts are limited to 4 MiB.
 ### TUI
 
 ```bash
-./aglet tui --profile deepseek
-./aglet resume                 # open the most recent session
-./aglet resume <session-id>
+./goru tui --profile deepseek
+./goru resume                 # open the most recent session
+./goru resume <session-id>
 ```
 
 - `Enter` sends a prompt or queues it behind the current turn. `Ctrl+J` inserts a newline.
@@ -159,30 +159,30 @@ Slash commands:
 /tools  /image <path>  /permissions reset [tool]
 ```
 
-`/name args` runs a custom command from `.aglet/commands`.
+`/name args` runs a custom command from `.goru/commands`.
 
 ## CLI
 
 ```text
-aglet run|exec [flags] [prompt]  one-shot / headless turn ("-" or pipe for stdin)
-aglet tui [flags]                interactive TUI
-aglet resume [ID | --last]         open the TUI for a previous session
-aglet sessions list|export|fork|rename|delete
+goru run|exec [flags] [prompt]  one-shot / headless turn ("-" or pipe for stdin)
+goru tui [flags]                interactive TUI
+goru resume [ID | --last]         open the TUI for a previous session
+goru sessions list|export|fork|rename|delete
                                    manage sessions without a model key
-aglet review [--base REF]        review a git diff with a read-only policy
-aglet config init [--path P]     write an example config
-aglet config show                print resolved config (secrets redacted)
-aglet commands list              list custom slash commands
-aglet agents list                list subagent definitions
-aglet mcp list|resources|read|prompts|prompt
+goru review [--base REF]        review a git diff with a read-only policy
+goru config init [--path P]     write an example config
+goru config show                print resolved config (secrets redacted)
+goru commands list              list custom slash commands
+goru agents list                list subagent definitions
+goru mcp list|resources|read|prompts|prompt
                                    inspect MCP servers
-aglet version
+goru version
 ```
 
 Common flags:
 
 ```text
---config PATH      config file (default: ./aglet.json or ~/.config/aglet/config.json)
+--config PATH      config file (default: ./goru.json or ~/.config/goru/config.json)
 --profile NAME     profile from config (default: config.default_profile)
 --model NAME       override the profile model
 --workspace PATH   override workspace
@@ -207,7 +207,7 @@ Run flags:
 --stats            report total tokens and elapsed time
 ```
 
-`aglet sessions list` prints newest first:
+`goru sessions list` prints newest first:
 
 ```text
 ID            NAME         UPDATED           EVENTS  PREVIEW
@@ -216,12 +216,12 @@ ID            NAME         UPDATED           EVENTS  PREVIEW
 
 ## Configuration
 
-`aglet` looks for the config in this order:
+`goru` looks for the config in this order:
 
 1. `--config PATH`
-2. `$AGLET_CONFIG`
-3. `./aglet.json`
-4. `~/.config/aglet/config.json`
+2. `$GORU_CONFIG`
+3. `./goru.json`
+4. `~/.config/goru/config.json`
 
 A config with the Phase 2 fields:
 
@@ -254,10 +254,10 @@ A config with the Phase 2 fields:
     }
   },
   "context": {
-    "instruction_files": ["AGLET.md", "AGENTS.md", "AGENTS.override.md", "CLAUDE.md"],
-    "skills_dirs": [".agents/skills", ".aglet/skills", "~/.agents/skills", "~/.config/aglet/skills"],
-    "agents_dirs": [".aglet/agents", ".agents/agents", "~/.config/aglet/agents"],
-    "commands_dirs": [".aglet/commands", ".agents/commands", "~/.config/aglet/commands"],
+    "instruction_files": ["GORU.md", "AGENTS.md", "AGENTS.override.md", "CLAUDE.md"],
+    "skills_dirs": [".agents/skills", ".goru/skills", "~/.agents/skills", "~/.config/goru/skills"],
+    "agents_dirs": [".goru/agents", ".agents/agents", "~/.config/goru/agents"],
+    "commands_dirs": [".goru/commands", ".agents/commands", "~/.config/goru/commands"],
     "skills_enabled": true,
     "max_instruction_bytes": 32768,
     "max_skill_bytes": 65536
@@ -286,7 +286,7 @@ A config with the Phase 2 fields:
       "timeout_sec": 20
     }
   },
-  "session_db": "~/.local/share/aglet/sessions.db",
+  "session_db": "~/.local/share/goru/sessions.db",
   "ui": {
     "show_thoughts": true
   }
@@ -313,7 +313,7 @@ optional `context_window` lets the TUI estimate occupancy from the most
 recent prompt-token count for the configured model. The provider clients
 retry transient requests with bounded backoff.
 
-Pass `--image screenshot.png` to `aglet run`, or attach an image in the
+Pass `--image screenshot.png` to `goru run`, or attach an image in the
 TUI with `/image screenshot.png`. The next prompt includes up to four
 PNG, JPEG, WebP, or GIF files, each up to 5 MiB. Image input requires a
 model that supports the attached format.
@@ -368,9 +368,9 @@ into the system prompt inside `<project_instructions>` sections.
 Skills live in `<dir>/<name>/SKILL.md`. Default discovery directories:
 
 - `<workspace>/.agents/skills`
-- `<workspace>/.aglet/skills`
+- `<workspace>/.goru/skills`
 - `~/.agents/skills`
-- `~/.config/aglet/skills`
+- `~/.config/goru/skills`
 
 Additional directories can be listed in `context.skills_dirs`. Example:
 
@@ -402,8 +402,8 @@ The model delegates through a single `task` tool with `subagent_type`,
 - `explore`: read-only file/search/git/skill tools plus `web_fetch` and
   `web_search` when enabled.
 
-Custom definitions live in `.aglet/agents`, `.agents/agents`, or
-`~/.config/aglet/agents` (plus `context.agents_dirs`). Files are Markdown with
+Custom definitions live in `.goru/agents`, `.agents/agents`, or
+`~/.config/goru/agents` (plus `context.agents_dirs`). Files are Markdown with
 YAML frontmatter:
 
 ```markdown
@@ -421,7 +421,7 @@ globs; Claude Code names are normalized (`Read` → `read_file`, `Bash` →
 `run_command`, `TodoWrite` → `update_plan`). An empty `tools` means all local
 and MCP tools. `model` may be a profile name, another model ID on the current
 profile, or `inherit` (the default).
-Custom definitions override built-ins with the same name; `aglet agents list`
+Custom definitions override built-ins with the same name; `goru agents list`
 shows the result.
 
 Each invocation gets a fresh in-memory session and a fresh private plan board,
@@ -433,19 +433,19 @@ are ephemeral and cannot be resumed after the task returns.
 
 ### Hooks
 
-Hooks are shell commands configured in `aglet.json`. Events use Claude Code
+Hooks are shell commands configured in `goru.json`. Events use Claude Code
 names (case-insensitive):
 
 ```json
 "hooks": {
   "SessionStart": [
     {"matcher": "^(startup|resume)$", "hooks": [
-      {"type": "command", "command": "bash ~/.aglet/hooks/session-state.sh", "timeout": 10}
+      {"type": "command", "command": "bash ~/.goru/hooks/session-state.sh", "timeout": 10}
     ]}
   ],
   "PreToolUse": [
     {"matcher": "run_command|write_file", "hooks": [
-      {"type": "command", "command": "~/.aglet/hooks/guard.sh", "timeout": 10}
+      {"type": "command", "command": "~/.goru/hooks/guard.sh", "timeout": 10}
     ]}
   ]
 }
@@ -454,7 +454,7 @@ names (case-insensitive):
 Events: `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `SessionStart`,
 `SessionEnd`, `Stop`. Hooks receive a JSON object on stdin
 (`hook_event_name`, `session_id`, `cwd`, `permission_mode`, `tool_name`,
-`tool_input`, `tool_response`, `prompt`, `source`, ...) and `AGLET_*`
+`tool_input`, `tool_response`, `prompt`, `source`, ...) and `GORU_*`
 environment variables. Exit code 2 blocks the action and uses stderr as the
 reason. Exit 0 may print JSON with `decision: "block"`, `continue: false`,
 `systemMessage`, or `hookSpecificOutput.additionalContext` /
@@ -463,7 +463,7 @@ notices.
 
 Semantics to keep in mind:
 
-- `permissionDecision: "allow"` does **not** bypass aglet's approval policy;
+- `permissionDecision: "allow"` does **not** bypass goru's approval policy;
   `deny` and `block` are enforced.
 - `PostToolUse` can add `hook_context`/`hook_feedback` to a successful result
   but never rewrites an error result.
@@ -481,8 +481,8 @@ large tool arguments.
 
 ### Custom commands
 
-Markdown files under `.aglet/commands`, `.agents/commands`, or
-`~/.config/aglet/commands` become slash commands. Subdirectories use `:`
+Markdown files under `.goru/commands`, `.agents/commands`, or
+`~/.config/goru/commands` become slash commands. Subdirectories use `:`
 namespacing (`git/review.md` → `/git:review`):
 
 ```markdown
@@ -500,7 +500,7 @@ placeholder, arguments are appended.
 `\$` is a literal dollar sign. Built-in slash commands win over custom names.
 
 Run a command in the TUI with `/name args`, or headlessly with
-`aglet run "/name args"`. `/commands` and `aglet commands list` show what was
+`goru run "/name args"`. `/commands` and `goru commands list` show what was
 discovered. The `allowed-tools` and `model` fields are stored as metadata.
 The expanded Markdown body is sent directly as a prompt.
 
@@ -533,14 +533,14 @@ Set `run_in_background: true` on `run_command` to start a long-running process.
 The tool returns a `job_id` immediately. Poll with
 `bash_output {job_id, wait_ms?}` (new output only, up to 64 KiB per call,
 cursor-based) and stop it with `kill_shell {job_id}`. Jobs survive across turns,
-are limited to 32, and are killed when aglet exits. Starting a job still needs
+are limited to 32, and are killed when goru exits. Starting a job still needs
 `run_command` approval; reading/killing is read-only. Job output buffers hold
 1 MiB and drop the oldest bytes when full.
 
 ### Language server diagnostics
 
 Configure a stdio language server by file extension to expose the
-`lsp_diagnostics` tool. Aglet supports both push and pull document
+`lsp_diagnostics` tool. Goru supports both push and pull document
 diagnostics. Diagnostic positions use zero-based lines and UTF-16 columns.
 [Language Server Protocol](https://microsoft.github.io/language-server-protocol/)
 
@@ -594,7 +594,7 @@ produce a plan without making changes.
 | `git_log` | Recent one-line history | auto |
 | `git_commit` | Commit (optionally `git add -A`) | ask |
 
-`aglet review` collects staged and unstaged changes, or compares against an
+`goru review` collects staged and unstaged changes, or compares against an
 explicit `--base REF`, and sends the diff to a read-only agent. With `--json`,
 an empty diff produces a `notice` event. In the TUI, `/diff` shows staged and
 unstaged changes, and `/review` starts a read-only turn that requests both diffs.
@@ -603,14 +603,14 @@ unstaged changes, and `/review` starts a read-only turn that requests both diffs
 
 Sessions are stored in SQLite with write-ahead logging and a five-second lock wait.
 
-- `aglet sessions list` lists stored sessions without needing a model key.
-- `aglet sessions export ID` emits a JSON snapshot of the session, state, and events.
-- `aglet sessions fork ID [NEW_ID]` copies a session and prints the new ID.
-- `aglet sessions rename ID NAME` sets its display name. Resume and continue use the original ID.
-- `aglet sessions delete ID` removes the session and its events.
-- `aglet resume [ID]` opens the TUI for a session; with no ID it opens the latest.
-- `aglet run --session ID` continues a session headlessly.
-- `aglet run --continue` (or `tui --continue`) selects the latest session.
+- `goru sessions list` lists stored sessions without needing a model key.
+- `goru sessions export ID` emits a JSON snapshot of the session, state, and events.
+- `goru sessions fork ID [NEW_ID]` copies a session and prints the new ID.
+- `goru sessions rename ID NAME` sets its display name. Resume and continue use the original ID.
+- `goru sessions delete ID` removes the session and its events.
+- `goru resume [ID]` opens the TUI for a session; with no ID it opens the latest.
+- `goru run --session ID` continues a session headlessly.
+- `goru run --continue` (or `tui --continue`) selects the latest session.
 - In the TUI: `/sessions`, `/resume <id>`, and `/new`.
 
 Switch sessions while idle. Resuming a session restores its latest plan.
@@ -634,7 +634,7 @@ Add MCP servers under `mcp_servers`. Example stdio server:
 }
 ```
 
-Debug logs record the byte count of MCP stderr. Set `AGLET_LOG_MCP_STDERR=1` with debug logging to include raw snippets, which can contain service credentials.
+Debug logs record the byte count of MCP stderr. Set `GORU_LOG_MCP_STDERR=1` with debug logging to include raw snippets, which can contain service credentials.
 
 Remote servers:
 
@@ -659,11 +659,11 @@ Remote servers:
 Inspect discovered tools without starting the agent:
 
 ```bash
-./aglet mcp list
-./aglet mcp resources everything
-./aglet mcp read everything RESOURCE_URI
-./aglet mcp prompts everything
-./aglet mcp prompt everything PROMPT_NAME key=value
+./goru mcp list
+./goru mcp resources everything
+./goru mcp read everything RESOURCE_URI
+./goru mcp prompts everything
+./goru mcp prompt everything PROMPT_NAME key=value
 ```
 
 MCP tools are exposed as `mcp_<server>_<tool>` (sanitized, max 64 characters).
@@ -685,19 +685,19 @@ losing the active session.
 - Hooks execute arbitrary local shell commands configured by the user. They can observe tool arguments/results and block calls; they are not sandboxed. Review hook scripts before enabling them.
 - Web tools send network requests and prompt by default. `web_fetch` validates redirects and blocks private, link-local, and other reserved addresses by default.
 - Subagents inherit the approval policy and hooks. Writes, shell commands, and MCP calls inside a subagent still prompt (and show the requesting agent). Subagent sessions are ephemeral.
-- No OS-level sandbox is provided. Run `aglet` in a dedicated directory or container when working with untrusted code, and avoid `--yes` there.
+- No OS-level sandbox is provided. Run `goru` in a dedicated directory or container when working with untrusted code, and avoid `--yes` there.
 
 ## Architecture
 
 ```
-cmd/aglet            CLI entrypoint
+cmd/goru            CLI entrypoint
 internal/cli         run / tui / resume / sessions / review / config / mcp
 internal/agent       ADK runtime, event bridge, prompt, compaction, hooks bridge,
                      subagent executor, task tool, emitter hub
 internal/tools       local file, search, shell, git, skill, plan, web, and background tools
 internal/mcp         custom MCP manager -> ADK function tools
 internal/permissions approval modes, allow/ask/deny policy, session grants
-internal/instructions AGLET.md / AGENTS.md discovery and injection
+internal/instructions GORU.md / AGENTS.md discovery and injection
 internal/skills      SKILL.md discovery, frontmatter, index rendering
 internal/subagents   subagent definition discovery and built-ins
 internal/commands    custom slash command discovery and expansion
@@ -737,7 +737,7 @@ golangci-lint run ./...   # CI uses v2.15.0
 go test ./...
 go test -race ./...
 go mod tidy && go mod vendor
-go build -mod=vendor -o aglet ./cmd/aglet
+go build -mod=vendor -o goru ./cmd/goru
 ```
 
 Do not run `gofmt -w .` at the repository root: it would rewrite vendored
@@ -759,9 +759,9 @@ background job lifecycle/cursors.
 ## Current limitations
 
 - TUI Markdown rendering applies to completed assistant messages; streaming text is plain.
-- Stop hooks are observational and cannot force another model turn; hook `allow`/`ask` decisions do not override aglet's policy.
+- Stop hooks are observational and cannot force another model turn; hook `allow`/`ask` decisions do not override goru's policy.
 - Custom commands use the active model and approval policy.
-- Subagent/command/hook definitions are loaded at startup; restart aglet after editing them.
+- Subagent/command/hook definitions are loaded at startup; restart goru after editing them.
 - Subagent sessions are ephemeral (no resume), and background jobs live only for the process lifetime (not persisted across restarts).
 - No OS sandbox; approval and workspace checks are the current boundary.
 - CI is configured to run the Go suite on a native Windows runner, including job and hook subprocess tests. Symlink tests can skip when the runner lacks permission, and Git tests require Git on PATH. Windows arm64 is cross-built. See the workflow result for the revision being deployed.

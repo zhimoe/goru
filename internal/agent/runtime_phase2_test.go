@@ -13,9 +13,9 @@ import (
 	adksession "google.golang.org/adk/v2/session"
 	"google.golang.org/genai"
 
-	"github.com/zhimoe/aglet/internal/config"
-	"github.com/zhimoe/aglet/internal/permissions"
-	"github.com/zhimoe/aglet/internal/plan"
+	"github.com/zhimoe/goru/internal/config"
+	"github.com/zhimoe/goru/internal/permissions"
+	"github.com/zhimoe/goru/internal/plan"
 )
 
 type planLLM struct {
@@ -139,7 +139,7 @@ func TestHistoryReportsMalformedSavedPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	bad := adksession.NewEvent(t.Context(), "malformed-plan")
-	bad.Author = "aglet"
+	bad.Author = "goru"
 	bad.Content = genai.NewContentFromParts([]*genai.Part{{
 		FunctionResponse: &genai.FunctionResponse{
 			Name:     "update_plan",

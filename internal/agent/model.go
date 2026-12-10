@@ -17,8 +17,8 @@ import (
 	"google.golang.org/adk/v2/runner"
 	"google.golang.org/genai"
 
-	"github.com/zhimoe/aglet/internal/config"
-	mcpmanager "github.com/zhimoe/aglet/internal/mcp"
+	"github.com/zhimoe/goru/internal/config"
+	mcpmanager "github.com/zhimoe/goru/internal/mcp"
 )
 
 func buildModel(profile config.Profile) (model.LLM, error) {

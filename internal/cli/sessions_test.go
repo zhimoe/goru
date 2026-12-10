@@ -10,7 +10,7 @@ import (
 	adksession "google.golang.org/adk/v2/session"
 	"google.golang.org/genai"
 
-	sessionstore "github.com/zhimoe/aglet/internal/session"
+	sessionstore "github.com/zhimoe/goru/internal/session"
 )
 
 func TestSessionActions(t *testing.T) {

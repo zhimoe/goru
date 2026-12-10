@@ -8,7 +8,7 @@ import (
 	"os"
 	"os/exec"
 
-	"github.com/zhimoe/aglet/internal/proc"
+	"github.com/zhimoe/goru/internal/proc"
 )
 
 const maxHookOutput = 64 * 1024

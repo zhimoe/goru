@@ -17,10 +17,10 @@ import (
 	"google.golang.org/adk/v2/tool"
 	"google.golang.org/genai"
 
-	"github.com/zhimoe/aglet/internal/plan"
-	"github.com/zhimoe/aglet/internal/subagents"
-	"github.com/zhimoe/aglet/internal/textutil"
-	"github.com/zhimoe/aglet/internal/tools"
+	"github.com/zhimoe/goru/internal/plan"
+	"github.com/zhimoe/goru/internal/subagents"
+	"github.com/zhimoe/goru/internal/textutil"
+	"github.com/zhimoe/goru/internal/tools"
 )
 
 const maxSubagentResult = 64 * 1024

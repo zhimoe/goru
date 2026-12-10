@@ -3,7 +3,7 @@ package main
 import (
 	"os"
 
-	"github.com/zhimoe/aglet/internal/cli"
+	"github.com/zhimoe/goru/internal/cli"
 )
 
 func main() {

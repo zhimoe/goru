@@ -16,7 +16,7 @@ import (
 	"github.com/bmatcuk/doublestar/v4"
 )
 
-const AppName = "aglet"
+const AppName = "goru"
 const defaultMaxLLMCalls = 50
 
 // Config is the on-disk configuration format.
@@ -282,10 +282,10 @@ func Defaults() *Config {
 			Temperature: new(float32(0.2)),
 		},
 		Context: ContextConfig{
-			InstructionFiles:    []string{"AGLET.md", "AGENTS.md", "AGENTS.override.md", "CLAUDE.md"},
-			SkillsDirs:          []string{".agents/skills", ".aglet/skills", "~/.agents/skills", "~/.config/aglet/skills"},
-			AgentsDirs:          []string{".aglet/agents", ".agents/agents", "~/.config/aglet/agents"},
-			CommandsDirs:        []string{".aglet/commands", ".agents/commands", "~/.config/aglet/commands"},
+			InstructionFiles:    []string{"GORU.md", "AGENTS.md", "AGENTS.override.md", "CLAUDE.md"},
+			SkillsDirs:          []string{".agents/skills", ".goru/skills", "~/.agents/skills", "~/.config/goru/skills"},
+			AgentsDirs:          []string{".goru/agents", ".agents/agents", "~/.config/goru/agents"},
+			CommandsDirs:        []string{".goru/commands", ".agents/commands", "~/.config/goru/commands"},
 			MaxInstructionBytes: 32 * 1024,
 			MaxSkillBytes:       64 * 1024,
 		},
@@ -298,7 +298,7 @@ func Defaults() *Config {
 			},
 			RequireApproval: []string{},
 		},
-		SessionDB:  "~/.local/share/aglet/sessions.db",
+		SessionDB:  "~/.local/share/goru/sessions.db",
 		UI:         UIConfig{ShowThoughts: &showThoughts},
 		MCPServers: map[string]MCPServerConfig{},
 		Hooks:      HooksConfig{},
@@ -323,7 +323,7 @@ func Defaults() *Config {
 func Load(explicit string) (*Config, string, error) {
 	path, exists := ResolvePath(explicit)
 	if !exists {
-		return nil, path, fmt.Errorf("config not found at %s; run `aglet config init` or pass --config", path)
+		return nil, path, fmt.Errorf("config not found at %s; run `goru config init` or pass --config", path)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -771,11 +771,11 @@ func ResolvePath(explicit string) (string, bool) {
 		p := ExpandPath(explicit)
 		return p, fileExists(p)
 	}
-	if p := os.Getenv("AGLET_CONFIG"); p != "" {
+	if p := os.Getenv("GORU_CONFIG"); p != "" {
 		p = ExpandPath(p)
 		return p, fileExists(p)
 	}
-	if p := "aglet.json"; fileExists(p) {
+	if p := "goru.json"; fileExists(p) {
 		abs, _ := filepath.Abs(p)
 		return abs, true
 	}
@@ -786,9 +786,9 @@ func ResolvePath(explicit string) (string, bool) {
 func DefaultPath() string {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "aglet.json"
+		return "goru.json"
 	}
-	return filepath.Join(home, ".config", "aglet", "config.json")
+	return filepath.Join(home, ".config", "goru", "config.json")
 }
 
 func ExpandPath(p string) string {
@@ -811,7 +811,7 @@ func fileExists(p string) bool {
 	return err == nil && !st.IsDir()
 }
 
-// ExampleJSON is written by `aglet config init`.
+// ExampleJSON is written by `goru config init`.
 const ExampleJSON = `{
   "default_profile": "deepseek",
   "approval_mode": "ask",
@@ -841,10 +841,10 @@ const ExampleJSON = `{
     }
   },
   "context": {
-    "instruction_files": ["AGLET.md", "AGENTS.md", "AGENTS.override.md", "CLAUDE.md"],
-    "skills_dirs": [".agents/skills", ".aglet/skills", "~/.agents/skills", "~/.config/aglet/skills"],
-    "agents_dirs": [".aglet/agents", ".agents/agents", "~/.config/aglet/agents"],
-    "commands_dirs": [".aglet/commands", ".agents/commands", "~/.config/aglet/commands"],
+    "instruction_files": ["GORU.md", "AGENTS.md", "AGENTS.override.md", "CLAUDE.md"],
+    "skills_dirs": [".agents/skills", ".goru/skills", "~/.agents/skills", "~/.config/goru/skills"],
+    "agents_dirs": [".goru/agents", ".agents/agents", "~/.config/goru/agents"],
+    "commands_dirs": [".goru/commands", ".agents/commands", "~/.config/goru/commands"],
     "skills_enabled": true,
     "max_instruction_bytes": 32768,
     "max_skill_bytes": 65536
@@ -884,7 +884,7 @@ const ExampleJSON = `{
       "connect_timeout_sec": 10
     }
   },
-  "session_db": "~/.local/share/aglet/sessions.db",
+  "session_db": "~/.local/share/goru/sessions.db",
   "ui": {
     "show_thoughts": true
   }

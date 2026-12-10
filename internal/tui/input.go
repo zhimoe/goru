@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/zhimoe/aglet/internal/textutil"
+	"github.com/zhimoe/goru/internal/textutil"
 )
 
 func (m *Model) resetInput() {

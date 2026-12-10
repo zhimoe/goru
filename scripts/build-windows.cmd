@@ -17,7 +17,7 @@ set GOOS=windows
 set GOARCH=amd64
 if not exist dist mkdir dist
 
-go build -mod=vendor -trimpath -o dist\aglet-windows-amd64.exe .\cmd\aglet
+go build -mod=vendor -trimpath -o dist\goru-windows-amd64.exe .\cmd\goru
 if errorlevel 1 exit /b 1
 
-echo Built dist\aglet-windows-amd64.exe
+echo Built dist\goru-windows-amd64.exe

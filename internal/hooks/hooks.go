@@ -1,4 +1,4 @@
-// Package hooks runs user-configured lifecycle hooks for aglet.
+// Package hooks runs user-configured lifecycle hooks for goru.
 package hooks
 
 import (
@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zhimoe/aglet/internal/config"
-	"github.com/zhimoe/aglet/internal/permissions"
-	"github.com/zhimoe/aglet/internal/textutil"
+	"github.com/zhimoe/goru/internal/config"
+	"github.com/zhimoe/goru/internal/permissions"
+	"github.com/zhimoe/goru/internal/textutil"
 )
 
 // Input is the JSON payload written to a hook command's stdin.
@@ -215,10 +215,10 @@ func (r *Runner) runOne(ctx context.Context, event string, hook config.HookComma
 		Command:   hook.Command,
 		Workspace: r.opts.Workspace,
 		Env: []string{
-			"AGLET_HOOK_EVENT=" + event,
-			"AGLET_SESSION_ID=" + in.SessionID,
-			"AGLET_WORKSPACE=" + r.opts.Workspace,
-			"AGLET_TOOL_NAME=" + in.ToolName,
+			"GORU_HOOK_EVENT=" + event,
+			"GORU_SESSION_ID=" + in.SessionID,
+			"GORU_WORKSPACE=" + r.opts.Workspace,
+			"GORU_TOOL_NAME=" + in.ToolName,
 		},
 		Stdin:   payload,
 		Timeout: timeout,

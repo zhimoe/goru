@@ -22,7 +22,7 @@ type sessionName struct {
 	Name      string
 }
 
-func (sessionName) TableName() string { return "aglet_session_names" }
+func (sessionName) TableName() string { return "goru_session_names" }
 
 type Export struct {
 	ID        string              `json:"id"`

@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/zhimoe/aglet/internal/testproc"
+	"github.com/zhimoe/goru/internal/testproc"
 	"strings"
 	"sync"
 	"testing"
 
-	"github.com/zhimoe/aglet/internal/config"
+	"github.com/zhimoe/goru/internal/config"
 )
 
 type fakeExecutor struct {
@@ -128,7 +128,7 @@ func TestPayloadAndEnv(t *testing.T) {
 		t.Fatalf("payload = %#v", in)
 	}
 	joined := strings.Join(req.Env, ",")
-	if !strings.Contains(joined, "AGLET_HOOK_EVENT=PreToolUse") || !strings.Contains(joined, "AGLET_SESSION_ID=s1") {
+	if !strings.Contains(joined, "GORU_HOOK_EVENT=PreToolUse") || !strings.Contains(joined, "GORU_SESSION_ID=s1") {
 		t.Fatalf("env = %v", req.Env)
 	}
 }

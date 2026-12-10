@@ -7,9 +7,9 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/zhimoe/aglet/internal/agent"
-	"github.com/zhimoe/aglet/internal/commands"
-	"github.com/zhimoe/aglet/internal/config"
+	"github.com/zhimoe/goru/internal/agent"
+	"github.com/zhimoe/goru/internal/commands"
+	"github.com/zhimoe/goru/internal/config"
 )
 
 func (m *Model) handleSlash(text string) (tea.Model, tea.Cmd) {
@@ -33,7 +33,7 @@ func (m *Model) handleSlash(text string) (tea.Model, tea.Cmd) {
 	case "/help":
 		m.items = append(m.items, &item{kind: itemInfo, text: strings.Join(slashUsage, "\n") + `
 Tab completes commands and paths. ↑/↓ recalls input. Enter while busy queues a prompt.
-/name args runs a custom command from .aglet/commands.
+/name args runs a custom command from .goru/commands.
 !command runs a shell command; Enter sends; Ctrl+J newline; Esc cancels.`})
 		m.refresh()
 		return m, nil
@@ -102,7 +102,7 @@ Tab completes commands and paths. ↑/↓ recalls input. Enter while busy queues
 	case "/commands":
 		list := m.cfg.Runtime.Commands()
 		if len(list) == 0 {
-			m.items = append(m.items, &item{kind: itemInfo, text: "no custom commands (add .aglet/commands/*.md)"})
+			m.items = append(m.items, &item{kind: itemInfo, text: "no custom commands (add .goru/commands/*.md)"})
 		} else {
 			var b strings.Builder
 			b.WriteString("Commands:\n")

@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/zhimoe/aglet/internal/config"
+	"github.com/zhimoe/goru/internal/config"
 )
 
 type fakeApprover struct {

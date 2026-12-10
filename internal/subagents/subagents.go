@@ -11,9 +11,9 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/zhimoe/aglet/internal/config"
-	"github.com/zhimoe/aglet/internal/frontmatter"
-	"github.com/zhimoe/aglet/internal/textutil"
+	"github.com/zhimoe/goru/internal/config"
+	"github.com/zhimoe/goru/internal/frontmatter"
+	"github.com/zhimoe/goru/internal/textutil"
 )
 
 // Definition describes a subagent role.
@@ -74,7 +74,7 @@ func Builtins() []Definition {
 		{
 			Name:        "general",
 			Description: "General-purpose subagent with every local and MCP tool.",
-			Body: `You are a general-purpose subagent working inside aglet. Complete the assigned task using the available tools.
+			Body: `You are a general-purpose subagent working inside goru. Complete the assigned task using the available tools.
 You share the workspace with the parent agent but cannot see its conversation. Do not ask the user questions.
 Return a concise final report with the concrete result, files changed, and how you verified it.`,
 			BuiltIn: true,
@@ -87,7 +87,7 @@ Return a concise final report with the concrete result, files changed, and how y
 				"git_status", "git_diff", "git_log",
 				"load_skill", "web_fetch", "web_search",
 			},
-			Body: `You are a read-only exploration subagent working inside aglet. Search and read the codebase and web to answer the task.
+			Body: `You are a read-only exploration subagent working inside goru. Search and read the codebase and web to answer the task.
 Do not modify files and do not run commands. Do not ask the user questions.
 Return concrete findings with file paths, line references, and relevant URLs.`,
 			BuiltIn: true,
@@ -204,7 +204,7 @@ func parse(path string, data []byte, maxBytes int) (Definition, error) {
 	}, nil
 }
 
-// normalizeToolName maps Claude Code tool names to aglet's tool names.
+// normalizeToolName maps Claude Code tool names to goru's tool names.
 func normalizeToolName(name string) string {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "read":

@@ -12,11 +12,11 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"github.com/zhimoe/aglet/internal/config"
-	sessionstore "github.com/zhimoe/aglet/internal/session"
+	"github.com/zhimoe/goru/internal/config"
+	sessionstore "github.com/zhimoe/goru/internal/session"
 )
 
-const sessionsUsage = "usage: aglet sessions list|export ID|fork ID [NEW_ID]|rename ID NAME|delete ID"
+const sessionsUsage = "usage: goru sessions list|export ID|fork ID [NEW_ID]|rename ID NAME|delete ID"
 
 func sessionsCmd(args []string) int {
 	if len(args) == 0 {

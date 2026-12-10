@@ -21,13 +21,13 @@ $env:GOOS = "windows"
 $env:GOARCH = $Arch
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-$Output = Join-Path $OutDir "aglet-windows-$Arch.exe"
+$Output = Join-Path $OutDir "goru-windows-$Arch.exe"
 
 $BuildArgs = @("build", "-mod=vendor", "-trimpath")
 if ($Strip) {
     $BuildArgs += @("-ldflags", "-s -w")
 }
-$BuildArgs += @("-o", $Output, "./cmd/aglet")
+$BuildArgs += @("-o", $Output, "./cmd/goru")
 
 Write-Host "Building $Output (GOOS=windows GOARCH=$Arch CGO_ENABLED=0)"
 & go @BuildArgs

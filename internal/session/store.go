@@ -19,8 +19,8 @@ import (
 	gormlogger "gorm.io/gorm/logger"
 	sqlite3 "modernc.org/sqlite/lib"
 
-	"github.com/zhimoe/aglet/internal/config"
-	"github.com/zhimoe/aglet/internal/textutil"
+	"github.com/zhimoe/goru/internal/config"
+	"github.com/zhimoe/goru/internal/textutil"
 )
 
 // Info is a lightweight session listing entry.
@@ -79,7 +79,7 @@ func Open(dbPath, appName, userID string) (*Store, error) {
 		if err := database.AutoMigrate(svc); err != nil {
 			return err
 		}
-		if err := tx.Exec("CREATE INDEX IF NOT EXISTS aglet_events_session ON events(app_name, user_id, session_id, author, timestamp, id)").Error; err != nil {
+		if err := tx.Exec("CREATE INDEX IF NOT EXISTS goru_events_session ON events(app_name, user_id, session_id, author, timestamp, id)").Error; err != nil {
 			return err
 		}
 		return tx.AutoMigrate(&sessionName{})
@@ -187,7 +187,7 @@ func (s *Store) List(ctx context.Context) ([]Info, error) {
 			 WHERE e.app_name = s.app_name AND e.user_id = s.user_id AND e.session_id = s.id
 			   AND e.author = 'user' AND json_extract(p.value, '$.text') != ''
 			 ORDER BY e.timestamp, e.id, p.key LIMIT 1), '') AS preview
-		FROM sessions s LEFT JOIN aglet_session_names n
+		FROM sessions s LEFT JOIN goru_session_names n
 			ON n.app_name = s.app_name AND n.user_id = s.user_id AND n.session_id = s.id
 		WHERE s.app_name = ? AND s.user_id = ?`, s.AppName, s.UserID).Scan(&out).Error
 	if err != nil {

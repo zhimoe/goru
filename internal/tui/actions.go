@@ -6,9 +6,9 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/zhimoe/aglet/internal/agent"
-	sessionstore "github.com/zhimoe/aglet/internal/session"
-	"github.com/zhimoe/aglet/internal/tools"
+	"github.com/zhimoe/goru/internal/agent"
+	sessionstore "github.com/zhimoe/goru/internal/session"
+	"github.com/zhimoe/goru/internal/tools"
 )
 
 type sessionsMsg struct {

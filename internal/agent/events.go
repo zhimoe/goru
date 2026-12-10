@@ -8,7 +8,7 @@ import (
 
 	adksession "google.golang.org/adk/v2/session"
 
-	"github.com/zhimoe/aglet/internal/plan"
+	"github.com/zhimoe/goru/internal/plan"
 )
 
 type EventType string

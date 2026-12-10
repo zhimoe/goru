@@ -19,15 +19,15 @@ import (
 	"golang.org/x/term"
 	"google.golang.org/genai"
 
-	"github.com/zhimoe/aglet/internal/agent"
-	"github.com/zhimoe/aglet/internal/commands"
-	"github.com/zhimoe/aglet/internal/config"
-	"github.com/zhimoe/aglet/internal/headless"
-	"github.com/zhimoe/aglet/internal/permissions"
-	"github.com/zhimoe/aglet/internal/subagents"
-	"github.com/zhimoe/aglet/internal/tools"
-	"github.com/zhimoe/aglet/internal/tui"
-	"github.com/zhimoe/aglet/internal/version"
+	"github.com/zhimoe/goru/internal/agent"
+	"github.com/zhimoe/goru/internal/commands"
+	"github.com/zhimoe/goru/internal/config"
+	"github.com/zhimoe/goru/internal/headless"
+	"github.com/zhimoe/goru/internal/permissions"
+	"github.com/zhimoe/goru/internal/subagents"
+	"github.com/zhimoe/goru/internal/tools"
+	"github.com/zhimoe/goru/internal/tui"
+	"github.com/zhimoe/goru/internal/version"
 )
 
 func Run(args []string) int {
@@ -68,25 +68,25 @@ func Run(args []string) int {
 }
 
 func usage() {
-	fmt.Fprint(os.Stderr, `aglet — a small ADK v2 + Bubble Tea CLI agent
+	fmt.Fprint(os.Stderr, `goru — a small ADK v2 + Bubble Tea CLI agent
 
 Usage:
-  aglet run|exec [flags] [prompt]  one-shot / headless turn ("-" or pipe for stdin)
-  aglet tui [flags]                interactive TUI
-  aglet resume [ID | --last]       open the TUI for a previous session
-  aglet sessions list|export|fork|rename|delete
+  goru run|exec [flags] [prompt]  one-shot / headless turn ("-" or pipe for stdin)
+  goru tui [flags]                interactive TUI
+  goru resume [ID | --last]       open the TUI for a previous session
+  goru sessions list|export|fork|rename|delete
                                    manage stored sessions without a model key
-  aglet review [--base REF]        review a git diff
-  aglet config init [--path P]     write an example config
-  aglet config show                print resolved config (secrets redacted)
-  aglet commands list              list custom slash commands
-  aglet agents list                list subagent definitions
-  aglet mcp list|resources|read|prompts|prompt
+  goru review [--base REF]        review a git diff
+  goru config init [--path P]     write an example config
+  goru config show                print resolved config (secrets redacted)
+  goru commands list              list custom slash commands
+  goru agents list                list subagent definitions
+  goru mcp list|resources|read|prompts|prompt
                                    inspect configured MCP servers
-  aglet version
+  goru version
 
 Common flags:
-  --config PATH      config file (default: ./aglet.json or ~/.config/aglet/config.json)
+  --config PATH      config file (default: ./goru.json or ~/.config/goru/config.json)
   --profile NAME     profile from config (default: config.default_profile)
   --model NAME       override the profile model
   --workspace PATH   override workspace
@@ -389,7 +389,7 @@ func tuiCmd(args []string) int {
 		return 2
 	}
 	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
-		fmt.Fprintln(os.Stderr, "tui requires a TTY; use `aglet run` instead")
+		fmt.Fprintln(os.Stderr, "tui requires a TTY; use `goru run` instead")
 		return 2
 	}
 	cfg, err := loadConfig(&cf)
@@ -489,7 +489,7 @@ func resumeCmd(args []string) int {
 		return 2
 	}
 	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
-		fmt.Fprintln(os.Stderr, "resume requires a TTY; use `aglet run --session ID` instead")
+		fmt.Fprintln(os.Stderr, "resume requires a TTY; use `goru run --session ID` instead")
 		return 2
 	}
 	id := strings.TrimSpace(strings.Join(fs.Args(), " "))
@@ -606,7 +606,7 @@ func reviewCmd(args []string) (exitCode int) {
 func writeInitialConfig(path string, content io.Reader, force bool) (err error) {
 	var file *os.File
 	if force {
-		file, err = os.CreateTemp(filepath.Dir(path), ".aglet-config-*")
+		file, err = os.CreateTemp(filepath.Dir(path), ".goru-config-*")
 	} else {
 		file, err = os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
 	}
@@ -632,7 +632,7 @@ func writeInitialConfig(path string, content io.Reader, force bool) (err error) 
 
 func configCmd(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: aglet config init|show")
+		fmt.Fprintln(os.Stderr, "usage: goru config init|show")
 		return 2
 	}
 	switch args[0] {
@@ -692,14 +692,14 @@ func configCmd(args []string) int {
 		fmt.Println(string(b))
 		return 0
 	default:
-		fmt.Fprintln(os.Stderr, "usage: aglet config init|show")
+		fmt.Fprintln(os.Stderr, "usage: goru config init|show")
 		return 2
 	}
 }
 
 func commandsCmd(args []string) int {
 	if len(args) == 0 || args[0] != "list" {
-		fmt.Fprintln(os.Stderr, "usage: aglet commands list")
+		fmt.Fprintln(os.Stderr, "usage: goru commands list")
 		return 2
 	}
 	fs := flag.NewFlagSet("commands list", flag.ContinueOnError)
@@ -740,7 +740,7 @@ func commandsCmd(args []string) int {
 
 func agentsCmd(args []string) int {
 	if len(args) == 0 || args[0] != "list" {
-		fmt.Fprintln(os.Stderr, "usage: aglet agents list")
+		fmt.Fprintln(os.Stderr, "usage: goru agents list")
 		return 2
 	}
 	fs := flag.NewFlagSet("agents list", flag.ContinueOnError)

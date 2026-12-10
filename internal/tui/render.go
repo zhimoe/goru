@@ -10,9 +10,9 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/zhimoe/aglet/internal/config"
-	"github.com/zhimoe/aglet/internal/plan"
-	"github.com/zhimoe/aglet/internal/textutil"
+	"github.com/zhimoe/goru/internal/config"
+	"github.com/zhimoe/goru/internal/plan"
+	"github.com/zhimoe/goru/internal/textutil"
 )
 
 var (
@@ -78,7 +78,7 @@ func (m *Model) renderHeader() string {
 	if m.reviewMode {
 		mode = config.ApprovalReadOnly
 	}
-	s := fmt.Sprintf("aglet  %s/%s  session %s  mode %s  %s", m.cfg.Profile, m.cfg.ModelName, sid, mode, m.cfg.Workspace)
+	s := fmt.Sprintf("goru  %s/%s  session %s  mode %s  %s", m.cfg.Profile, m.cfg.ModelName, sid, mode, m.cfg.Workspace)
 	if m.width > 0 {
 		s = ansi.Truncate(s, m.width, "…")
 	}
@@ -218,7 +218,7 @@ func (m *Model) renderApproval() string {
 	if req.Server != "" {
 		head += " (" + req.Server + ")"
 	}
-	if req.Agent != "" && req.Agent != "aglet" {
+	if req.Agent != "" && req.Agent != "goru" {
 		head += " from " + req.Agent
 	}
 	width := m.width

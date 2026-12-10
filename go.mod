@@ -1,4 +1,4 @@
-module github.com/zhimoe/aglet
+module github.com/zhimoe/goru
 
 go 1.27.0
 

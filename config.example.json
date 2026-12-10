@@ -27,10 +27,10 @@
     }
   },
   "context": {
-    "instruction_files": ["AGLET.md", "AGENTS.md", "AGENTS.override.md", "CLAUDE.md"],
-    "skills_dirs": [".agents/skills", ".aglet/skills", "~/.agents/skills", "~/.config/aglet/skills"],
-    "agents_dirs": [".aglet/agents", ".agents/agents", "~/.config/aglet/agents"],
-    "commands_dirs": [".aglet/commands", ".agents/commands", "~/.config/aglet/commands"],
+    "instruction_files": ["GORU.md", "AGENTS.md", "AGENTS.override.md", "CLAUDE.md"],
+    "skills_dirs": [".agents/skills", ".goru/skills", "~/.agents/skills", "~/.config/goru/skills"],
+    "agents_dirs": [".goru/agents", ".agents/agents", "~/.config/goru/agents"],
+    "commands_dirs": [".goru/commands", ".agents/commands", "~/.config/goru/commands"],
     "skills_enabled": true,
     "max_instruction_bytes": 32768,
     "max_skill_bytes": 65536
@@ -70,7 +70,7 @@
       "connect_timeout_sec": 10
     }
   },
-  "session_db": "~/.local/share/aglet/sessions.db",
+  "session_db": "~/.local/share/goru/sessions.db",
   "ui": {
     "show_thoughts": true
   }

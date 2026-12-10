@@ -13,7 +13,7 @@ import (
 
 func TestListPreview(t *testing.T) {
 	dir := t.TempDir()
-	store, err := Open(filepath.Join(dir, "sessions.db"), "aglet", "local")
+	store, err := Open(filepath.Join(dir, "sessions.db"), "goru", "local")
 	if err != nil {
 		t.Fatal(err)
 	}

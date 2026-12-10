@@ -11,8 +11,8 @@ import (
 	"google.golang.org/adk/v2/tool"
 	"google.golang.org/adk/v2/tool/functiontool"
 
-	"github.com/zhimoe/aglet/internal/lsp"
-	"github.com/zhimoe/aglet/internal/permissions"
+	"github.com/zhimoe/goru/internal/lsp"
+	"github.com/zhimoe/goru/internal/permissions"
 )
 
 type lspArgs struct {

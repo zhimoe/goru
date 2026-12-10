@@ -12,11 +12,11 @@ import (
 	"google.golang.org/adk/v2/tool"
 	"google.golang.org/genai"
 
-	"github.com/zhimoe/aglet/internal/config"
-	"github.com/zhimoe/aglet/internal/hooks"
+	"github.com/zhimoe/goru/internal/config"
+	"github.com/zhimoe/goru/internal/hooks"
 )
 
-const rootAgentName = "aglet"
+const rootAgentName = "goru"
 
 // hookBridge adapts the hooks runner to ADK plugin callbacks.
 type hookBridge struct {
@@ -50,7 +50,7 @@ func (b *hookBridge) plugins() (mainPlugin, toolPlugin *plugin.Plugin, err error
 	if !b.runner.Has(config.HookUserPromptSubmit) && !b.runner.HasToolEvents() && !b.runner.Has(config.HookStop) {
 		return nil, nil, nil
 	}
-	mainCfg := plugin.Config{Name: "aglet-hooks"}
+	mainCfg := plugin.Config{Name: "goru-hooks"}
 	if b.runner.Has(config.HookUserPromptSubmit) {
 		mainCfg.OnUserMessageCallback = b.onUserMessage
 	}
@@ -67,7 +67,7 @@ func (b *hookBridge) plugins() (mainPlugin, toolPlugin *plugin.Plugin, err error
 	}
 	if b.runner.HasToolEvents() {
 		toolPlugin, err = plugin.New(plugin.Config{
-			Name:               "aglet-hooks-tools",
+			Name:               "goru-hooks-tools",
 			BeforeToolCallback: b.beforeTool,
 			AfterToolCallback:  b.afterTool,
 		})
@@ -196,7 +196,7 @@ func (b *hookBridge) afterRun(ctx agent.InvocationContext) {
 	res := b.runner.Run(ctx, config.HookStop, hooks.Input{})
 	b.notice(res)
 	if res.Blocked && b.hub != nil {
-		b.hub.Notice("Stop hook requested to stop: " + res.Reason + " (aglet only supports observational Stop hooks)")
+		b.hub.Notice("Stop hook requested to stop: " + res.Reason + " (goru only supports observational Stop hooks)")
 	}
 }
 

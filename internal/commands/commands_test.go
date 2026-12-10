@@ -18,17 +18,17 @@ func writeFile(t *testing.T, path, content string) {
 
 func TestDiscover(t *testing.T) {
 	dir := t.TempDir()
-	writeFile(t, filepath.Join(dir, ".aglet", "commands", "review.md"), `---
+	writeFile(t, filepath.Join(dir, ".goru", "commands", "review.md"), `---
 description: Review a diff
 argument-hint: "[base]"
 ---
 Review $ARGUMENTS for bugs.
 `)
-	writeFile(t, filepath.Join(dir, ".aglet", "commands", "git", "status.md"), "Show git status.\n")
-	writeFile(t, filepath.Join(dir, ".aglet", "commands", "fix.md"), "---\nargument-hint: [issue]\n---\nFix $1.\n")
-	writeFile(t, filepath.Join(dir, ".aglet", "commands", "bad name.md"), "nope")
+	writeFile(t, filepath.Join(dir, ".goru", "commands", "git", "status.md"), "Show git status.\n")
+	writeFile(t, filepath.Join(dir, ".goru", "commands", "fix.md"), "---\nargument-hint: [issue]\n---\nFix $1.\n")
+	writeFile(t, filepath.Join(dir, ".goru", "commands", "bad name.md"), "nope")
 
-	list, warnings, err := Discover(dir, []string{".aglet/commands"}, 0)
+	list, warnings, err := Discover(dir, []string{".goru/commands"}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

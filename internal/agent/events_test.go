@@ -11,7 +11,7 @@ import (
 
 func testEvent(partial bool, parts ...*genai.Part) *adksession.Event {
 	return &adksession.Event{
-		Author: "aglet",
+		Author: "goru",
 		LLMResponse: model.LLMResponse{
 			Partial: partial,
 			Content: &genai.Content{Role: "model", Parts: parts},

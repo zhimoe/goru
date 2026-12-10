@@ -10,8 +10,8 @@ import (
 	"google.golang.org/adk/v2/tool"
 	"google.golang.org/adk/v2/tool/functiontool"
 
-	diffutil "github.com/zhimoe/aglet/internal/diff"
-	"github.com/zhimoe/aglet/internal/permissions"
+	diffutil "github.com/zhimoe/goru/internal/diff"
+	"github.com/zhimoe/goru/internal/permissions"
 )
 
 type deleteFileArgs struct {

@@ -13,9 +13,9 @@ import (
 	"google.golang.org/adk/v2/model"
 	"google.golang.org/genai"
 
-	"github.com/zhimoe/aglet/internal/agent"
-	"github.com/zhimoe/aglet/internal/config"
-	"github.com/zhimoe/aglet/internal/permissions"
+	"github.com/zhimoe/goru/internal/agent"
+	"github.com/zhimoe/goru/internal/config"
+	"github.com/zhimoe/goru/internal/permissions"
 )
 
 func TestApprovalFitsWindowAndScrolls(t *testing.T) {

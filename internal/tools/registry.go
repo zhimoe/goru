@@ -7,10 +7,10 @@ import (
 
 	"google.golang.org/adk/v2/tool"
 
-	"github.com/zhimoe/aglet/internal/config"
-	"github.com/zhimoe/aglet/internal/permissions"
-	"github.com/zhimoe/aglet/internal/plan"
-	"github.com/zhimoe/aglet/internal/skills"
+	"github.com/zhimoe/goru/internal/config"
+	"github.com/zhimoe/goru/internal/permissions"
+	"github.com/zhimoe/goru/internal/plan"
+	"github.com/zhimoe/goru/internal/skills"
 )
 
 // Deps carries shared state for local tools.

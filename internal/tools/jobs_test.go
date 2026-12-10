@@ -3,7 +3,7 @@ package tools
 import (
 	"context"
 	"errors"
-	"github.com/zhimoe/aglet/internal/testproc"
+	"github.com/zhimoe/goru/internal/testproc"
 	"strings"
 	"testing"
 	"time"

@@ -106,7 +106,7 @@ func (t *fileTarget) write(ctx context.Context, content string) (err error) {
 	if err := t.root.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	temp := filepath.Join(dir, ".aglet-"+rand.Text())
+	temp := filepath.Join(dir, ".goru-"+rand.Text())
 	mode := os.FileMode(0o644)
 	if t.info != nil {
 		mode = 0o600

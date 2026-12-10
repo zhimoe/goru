@@ -58,14 +58,14 @@ func TestDiagnosticsPullAndPush(t *testing.T) {
 }
 
 func TestLanguageServerProcess(t *testing.T) {
-	mode := os.Getenv("AGLET_TEST_LSP")
+	mode := os.Getenv("GORU_TEST_LSP")
 	switch mode {
 	case "bad":
 		fmt.Print("Content-Length: bad\r\n\r\n")
 	case "short":
 		fmt.Print("Content-Length: 50\r\n\r\n{")
 	case "wait":
-		conn, err := net.Dial("tcp", os.Getenv("AGLET_TEST_LSP_ADDR"))
+		conn, err := net.Dial("tcp", os.Getenv("GORU_TEST_LSP_ADDR"))
 		if err != nil {
 			os.Exit(2)
 		}
@@ -88,7 +88,7 @@ func TestDiagnoseProcessFailures(t *testing.T) {
 		return err
 	}
 	for _, tc := range []struct{ mode, detail string }{{"bad", "invalid Content-Length"}, {"short", "unexpected EOF"}} {
-		t.Setenv("AGLET_TEST_LSP", tc.mode)
+		t.Setenv("GORU_TEST_LSP", tc.mode)
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		err := run(ctx)
 		cancel()
@@ -102,8 +102,8 @@ func TestDiagnoseProcessFailures(t *testing.T) {
 	}
 	defer ln.Close()
 	ln.SetDeadline(time.Now().Add(10 * time.Second))
-	t.Setenv("AGLET_TEST_LSP", "wait")
-	t.Setenv("AGLET_TEST_LSP_ADDR", ln.Addr().String())
+	t.Setenv("GORU_TEST_LSP", "wait")
+	t.Setenv("GORU_TEST_LSP_ADDR", ln.Addr().String())
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	done := make(chan error, 1)

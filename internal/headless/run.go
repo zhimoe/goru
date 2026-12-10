@@ -12,9 +12,9 @@ import (
 
 	"google.golang.org/genai"
 
-	"github.com/zhimoe/aglet/internal/agent"
-	"github.com/zhimoe/aglet/internal/permissions"
-	"github.com/zhimoe/aglet/internal/textutil"
+	"github.com/zhimoe/goru/internal/agent"
+	"github.com/zhimoe/goru/internal/permissions"
+	"github.com/zhimoe/goru/internal/textutil"
 )
 
 type Options struct {
@@ -97,7 +97,7 @@ func (a *Approver) Approve(ctx context.Context, req permissions.ApprovalRequest)
 	if req.Server != "" {
 		fmt.Fprintf(a.opts.Err, " (%s)", req.Server)
 	}
-	if req.Agent != "" && req.Agent != "aglet" {
+	if req.Agent != "" && req.Agent != "goru" {
 		fmt.Fprintf(a.opts.Err, " from %s", req.Agent)
 	}
 	fmt.Fprintln(a.opts.Err)

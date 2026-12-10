@@ -24,10 +24,10 @@ import (
 	"google.golang.org/adk/v2/tool"
 	"google.golang.org/adk/v2/tool/functiontool"
 
-	"github.com/zhimoe/aglet/internal/config"
-	"github.com/zhimoe/aglet/internal/permissions"
-	"github.com/zhimoe/aglet/internal/textutil"
-	"github.com/zhimoe/aglet/internal/version"
+	"github.com/zhimoe/goru/internal/config"
+	"github.com/zhimoe/goru/internal/permissions"
+	"github.com/zhimoe/goru/internal/textutil"
+	"github.com/zhimoe/goru/internal/version"
 )
 
 const (
@@ -147,13 +147,13 @@ func New(ctx context.Context, servers map[string]config.MCPServerConfig, policy 
 }
 
 func connect(ctx context.Context, s config.MCPServerConfig, name string, logger *slog.Logger) (*mcpsdk.ClientSession, error) {
-	client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "aglet", Version: version.Version}, &mcpsdk.ClientOptions{Logger: logger})
+	client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "goru", Version: version.Version}, &mcpsdk.ClientOptions{Logger: logger})
 	var transport mcpsdk.Transport
 	switch s.Transport {
 	case "stdio":
 		cmd := exec.Command(s.Command, s.Args...)
 		cmd.Env = os.Environ()
-		cmd.Stderr = logWriter{logger: logger.With("server", name), raw: os.Getenv("AGLET_LOG_MCP_STDERR") == "1"}
+		cmd.Stderr = logWriter{logger: logger.With("server", name), raw: os.Getenv("GORU_LOG_MCP_STDERR") == "1"}
 		for k, v := range s.Env {
 			cmd.Env = append(cmd.Env, k+"="+v)
 		}

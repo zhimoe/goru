@@ -6,7 +6,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/zhimoe/aglet/internal/textutil"
+	"github.com/zhimoe/goru/internal/textutil"
 )
 
 // emitterHub serializes events from the model loop, parallel tool callbacks,

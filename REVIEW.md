@@ -1,4 +1,4 @@
-# aglet 项目代码检视与交接清单
+# goru 项目代码检视与交接清单
 
 > 检视基线：`main` (`f30e0c7`) · Go 1.26.10 · 总代码量约 11,376 行  
 > 验证状态：`go test ./...`、`go vet ./...` 均通过  
@@ -12,8 +12,8 @@
 |---|---|---|
 | **Agent 运行时** | 基于 Google ADK v2 `llmagent` + `runner`；支持 OpenAI 兼容 `chat_completions` / `responses` API；支持上下文压缩（compaction）、`max_llm_calls` 限制、事件归一化（`text`/`thought`/`tool_call`/`tool_result`/`plan`/`usage`/`notice`/`error`/`done`） | `internal/agent/runtime.go`, `internal/agent/events.go` |
 | **本地工具集** | 文件读写编辑（`read_file`/`write_file`/`edit_file`/`list_dir`/`glob`）、正则搜索（优先 `rg`，降级纯 Go 遍历）、前台/后台 Shell（`run_command`/`bash_output`/`kill_shell`）、Git（`git_status`/`git_diff`/`git_log`/`git_commit`）、计划面板（`update_plan`）、按需技能加载（`load_skill`） | `internal/tools/fs.go`, `internal/tools/search.go`, `internal/tools/shell.go`, `internal/tools/jobs.go`, `internal/tools/git.go` |
-| **子代理（Subagents）** | 通过 `task` 工具委托任务；内置 `general`/`explore`；支持 `.aglet/agents/*.md` 自定义与工具白名单/模型覆写；并发信号量上限 4；独立内存会话与 Plan 面板 | `internal/agent/subagent_executor.go`, `internal/agent/task_tool.go`, `internal/subagents/subagents.go` |
-| **扩展与生态** | MCP 客户端（stdio/SSE/Streamable HTTP）、Claude 兼容生命周期 Hooks（6 种事件）、`SKILL.md` 发现、项目指令文件（`AGLET.md`/`AGENTS.md`/`CLAUDE.md`）、自定义斜杠命令（`.aglet/commands/*.md`） | `internal/mcp/manager.go`, `internal/hooks/hooks.go`, `internal/commands/commands.go` |
+| **子代理（Subagents）** | 通过 `task` 工具委托任务；内置 `general`/`explore`；支持 `.goru/agents/*.md` 自定义与工具白名单/模型覆写；并发信号量上限 4；独立内存会话与 Plan 面板 | `internal/agent/subagent_executor.go`, `internal/agent/task_tool.go`, `internal/subagents/subagents.go` |
+| **扩展与生态** | MCP 客户端（stdio/SSE/Streamable HTTP）、Claude 兼容生命周期 Hooks（6 种事件）、`SKILL.md` 发现、项目指令文件（`GORU.md`/`AGENTS.md`/`CLAUDE.md`）、自定义斜杠命令（`.goru/commands/*.md`） | `internal/mcp/manager.go`, `internal/hooks/hooks.go`, `internal/commands/commands.go` |
 | **Web 工具** | `web_fetch`（含 Dial 阶段 SSRF 防护、重定向检查、HTML 转纯文本）、`web_search`（Tavily / Brave / SearXNG） | `internal/web/fetch.go`, `internal/web/search.go` |
 | **权限与审批** | 4 种模式（`ask`/`read-only`/`auto-edit`/`full-auto`）+ `allow`/`require`/`deny` 规则 + 会话级授权 + 统一 Diff 预览 | `internal/permissions/policy.go` |
 | **多端交互与持久化** | Headless 流式文本 / JSONL 模式、Bubble Tea v2 TUI（Markdown 渲染、Plan 面板、审批弹窗、`!` Shell 转义、斜杠命令）、纯 Go SQLite 会话持久化与恢复 | `internal/cli/cli.go`, `internal/headless/run.go`, `internal/tui/model.go`, `internal/session/store.go` |

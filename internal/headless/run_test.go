@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zhimoe/aglet/internal/agent"
-	"github.com/zhimoe/aglet/internal/permissions"
-	"github.com/zhimoe/aglet/internal/plan"
+	"github.com/zhimoe/goru/internal/agent"
+	"github.com/zhimoe/goru/internal/permissions"
+	"github.com/zhimoe/goru/internal/plan"
 )
 
 func TestApproverYes(t *testing.T) {

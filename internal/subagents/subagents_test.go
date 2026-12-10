@@ -19,7 +19,7 @@ func writeAgent(t *testing.T, path, content string) {
 
 func TestDiscoverBuiltinsAndCustom(t *testing.T) {
 	dir := t.TempDir()
-	writeAgent(t, filepath.Join(dir, ".aglet", "agents", "reviewer.md"), `---
+	writeAgent(t, filepath.Join(dir, ".goru", "agents", "reviewer.md"), `---
 name: reviewer
 description: Reviews code
 tools: read_file, grep, mcp_*
@@ -27,7 +27,7 @@ model: deepseek
 ---
 You review code.
 `)
-	writeAgent(t, filepath.Join(dir, ".aglet", "agents", "explore.md"), `---
+	writeAgent(t, filepath.Join(dir, ".goru", "agents", "explore.md"), `---
 description: Custom explorer
 tools:
   - read_file
@@ -35,7 +35,7 @@ tools:
 Look around.
 `)
 
-	list, warnings, err := Discover(dir, []string{".aglet/agents"}, 0)
+	list, warnings, err := Discover(dir, []string{".goru/agents"}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,8 +49,8 @@ Look around.
 	if !ok || reviewer.Model != "deepseek" || !slices.Equal(reviewer.Tools, []string{"read_file", "grep", "mcp_*"}) {
 		t.Fatalf("reviewer = %#v", reviewer)
 	}
-	writeAgent(t, filepath.Join(dir, ".aglet", "agents", "claude.md"), "---\ntools: Read, Bash, TodoWrite\n---\nBody")
-	list, _, err = Discover(dir, []string{".aglet/agents"}, 0)
+	writeAgent(t, filepath.Join(dir, ".goru", "agents", "claude.md"), "---\ntools: Read, Bash, TodoWrite\n---\nBody")
+	list, _, err = Discover(dir, []string{".goru/agents"}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
