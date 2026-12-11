@@ -1,0 +1,366 @@
+package acp
+
+import (
+	"bufio"
+	"cmp"
+	"context"
+	"encoding/json/v2"
+	"fmt"
+	"io"
+	"sync"
+	"sync/atomic"
+	"uuid"
+
+	"github.com/zhimoe/goru/internal/core/engine"
+	"github.com/zhimoe/goru/internal/core/runtime"
+	"github.com/zhimoe/goru/internal/protocol"
+)
+
+type rpcFrame struct {
+	JSONRPC string         `json:"jsonrpc"`
+	ID      any            `json:"id,omitempty"`
+	Method  string         `json:"method,omitempty"`
+	Params  map[string]any `json:"params,omitempty"`
+	Result  any            `json:"result,omitempty"`
+	Error   *rpcError      `json:"error,omitempty"`
+}
+
+type rpcError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+// Server implements Agent Client Protocol (ACP v1/v2) over stdio JSON-RPC 2.0.
+type Server struct {
+	rt        *runtime.Runtime
+	in        io.Reader
+	out       io.Writer
+	writeMu   sync.Mutex
+	pendingMu sync.Mutex
+	pending   map[string]chan rpcFrame
+	nextID    atomic.Int64
+}
+
+func NewServer(rt *runtime.Runtime, in io.Reader, out io.Writer) *Server {
+	return &Server{
+		rt:      rt,
+		in:      in,
+		out:     out,
+		pending: make(map[string]chan rpcFrame),
+	}
+}
+
+func (s *Server) send(f rpcFrame) error {
+	f.JSONRPC = "2.0"
+	b, err := json.Marshal(f)
+	if err != nil {
+		return err
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err = fmt.Fprintln(s.out, string(b))
+	return err
+}
+
+func (s *Server) callClient(ctx context.Context, method string, params map[string]any) (rpcFrame, error) {
+	id := fmt.Sprintf("acp-%d", s.nextID.Add(1))
+	ch := make(chan rpcFrame, 1)
+	s.pendingMu.Lock()
+	s.pending[id] = ch
+	s.pendingMu.Unlock()
+	defer func() {
+		s.pendingMu.Lock()
+		delete(s.pending, id)
+		s.pendingMu.Unlock()
+	}()
+	if err := s.send(rpcFrame{ID: id, Method: method, Params: params}); err != nil {
+		return rpcFrame{}, err
+	}
+	select {
+	case <-ctx.Done():
+		return rpcFrame{}, ctx.Err()
+	case resp := <-ch:
+		return resp, nil
+	}
+}
+
+// Serve runs the ACP stdio loop.
+func (s *Server) Serve(ctx context.Context) error {
+	sc := bufio.NewScanner(s.in)
+	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+	var wg sync.WaitGroup
+	for sc.Scan() {
+		if ctx.Err() != nil {
+			break
+		}
+		raw := sc.Bytes()
+		if len(raw) == 0 {
+			continue
+		}
+		var f rpcFrame
+		if err := json.Unmarshal(raw, &f); err != nil {
+			_ = s.send(rpcFrame{Error: &rpcError{Code: -32700, Message: "parse error"}})
+			continue
+		}
+		if f.Method == "" && f.ID != nil {
+			key := fmt.Sprint(f.ID)
+			s.pendingMu.Lock()
+			ch, ok := s.pending[key]
+			s.pendingMu.Unlock()
+			if ok {
+				ch <- f
+			}
+			continue
+		}
+		req := f
+		wg.Go(func() { s.handle(ctx, req) })
+	}
+	wg.Wait()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return sc.Err()
+}
+
+func (s *Server) handle(ctx context.Context, req rpcFrame) {
+	reply := func(res any, err error) {
+		if req.ID == nil {
+			return
+		}
+		if err != nil {
+			_ = s.send(rpcFrame{ID: req.ID, Error: &rpcError{Code: -32000, Message: err.Error()}})
+			return
+		}
+		_ = s.send(rpcFrame{ID: req.ID, Result: res})
+	}
+	p := req.Params
+	str := func(k string) string {
+		v, _ := p[k].(string)
+		return v
+	}
+
+	switch req.Method {
+	case "initialize":
+		protoVer := cmp.Or(p["protocolVersion"], any(1))
+		reply(map[string]any{
+			"protocolVersion": protoVer,
+			"agentInfo": map[string]any{
+				"name":    "goru",
+				"version": "2.0.0",
+			},
+			"agentCapabilities": map[string]any{
+				"loadSession": true,
+				"promptCapabilities": map[string]any{
+					"image": true,
+				},
+			},
+		}, nil)
+
+	case "session/new":
+		sid := uuid.New().String()
+		sess, err := s.rt.Engine.EnsureSession(ctx, sid, str("title"), "", "")
+		if err != nil {
+			reply(nil, err)
+			return
+		}
+		reply(map[string]any{
+			"sessionId": sess.ID,
+			"modes": map[string]any{
+				"currentModeId": s.rt.Policy.Mode(),
+				"availableModes": []map[string]string{
+					{"id": "ask", "name": "Ask"},
+					{"id": "auto-edit", "name": "Auto Edit"},
+					{"id": "read-only", "name": "Read Only"},
+					{"id": "full-auto", "name": "Full Auto"},
+				},
+			},
+		}, nil)
+
+	case "session/list":
+		sessions, err := s.rt.Store.ListSessions(ctx, 50)
+		reply(map[string]any{"sessions": sessions}, err)
+
+	case "session/load", "session/resume":
+		sid := cmp.Or(str("sessionId"), str("session_id"))
+		sess, err := s.rt.Store.GetSession(ctx, sid)
+		if err != nil {
+			reply(nil, err)
+			return
+		}
+		msgs, _ := s.rt.Store.ListBranch(ctx, sid, "")
+		for _, m := range msgs {
+			if m.Role == protocol.RoleAssistant && m.Content != "" {
+				_ = s.send(rpcFrame{
+					Method: "session/update",
+					Params: map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "agent_message_chunk",
+							"content":       map[string]any{"type": "text", "text": m.Content},
+						},
+					},
+				})
+			}
+		}
+		reply(map[string]any{"sessionId": sess.ID, "mode": s.rt.Policy.Mode()}, nil)
+
+	case "session/set_mode":
+		mode := cmp.Or(str("modeId"), str("mode"))
+		if mode != "" {
+			s.rt.Policy.SetMode(mode)
+		}
+		reply(map[string]any{"modeId": s.rt.Policy.Mode()}, nil)
+
+	case "session/set_config_option":
+		opt := str("configId")
+		val := str("value")
+		if opt == "model" && val != "" {
+			if err := s.rt.SwitchModel("", val); err != nil {
+				reply(nil, err)
+				return
+			}
+		}
+		reply(map[string]any{"ok": true}, nil)
+
+	case "session/cancel":
+		sid := cmp.Or(str("sessionId"), str("session_id"))
+		s.rt.Engine.Cancel(sid)
+		reply(map[string]any{"ok": true}, nil)
+
+	case "session/prompt":
+		sid := cmp.Or(str("sessionId"), str("session_id"))
+		promptText := extractACPPrompt(p["prompt"])
+		approvalHook := protocol.ApprovalHookFunc(func(aCtx context.Context, aReq protocol.ApprovalRequest) (protocol.ApprovalDecision, error) {
+			resp, err := s.callClient(aCtx, "session/request_permission", map[string]any{
+				"sessionId": sid,
+				"toolCall": map[string]any{
+					"toolCallId": aReq.ID,
+					"title":      aReq.ToolName,
+					"kind":       aReq.RiskLevel,
+					"rawInput":   aReq.Args,
+					"diff":       aReq.Diff,
+				},
+				"options": []map[string]string{
+					{"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"},
+					{"optionId": "allow_always", "name": "Allow always", "kind": "allow_always"},
+					{"optionId": "reject_once", "name": "Reject", "kind": "reject_once"},
+				},
+			})
+			if err != nil {
+				return protocol.ApprovalDecision{Approved: false, Reason: err.Error()}, err
+			}
+			m, _ := resp.Result.(map[string]any)
+			outcome, _ := m["outcome"].(map[string]any)
+			optID, _ := outcome["optionId"].(string)
+			switch optID {
+			case "allow_once":
+				return protocol.ApprovalDecision{Approved: true}, nil
+			case "allow_always":
+				return protocol.ApprovalDecision{Approved: true, AlwaysAllow: true}, nil
+			default:
+				return protocol.ApprovalDecision{Approved: false, Reason: "rejected via ACP"}, nil
+			}
+		})
+
+		trace, err := s.rt.RunTurn(ctx, engine.TurnInput{
+			SessionID:    sid,
+			Prompt:       promptText,
+			ApprovalHook: approvalHook,
+		}, func(ev protocol.Event) {
+			switch ev.Type {
+			case protocol.EventTextDelta:
+				_ = s.send(rpcFrame{
+					Method: "session/update",
+					Params: map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "agent_message_chunk",
+							"content":       map[string]any{"type": "text", "text": ev.Payload["text"]},
+						},
+					},
+				})
+			case protocol.EventThinkingDelta:
+				_ = s.send(rpcFrame{
+					Method: "session/update",
+					Params: map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "agent_thought_chunk",
+							"content":       map[string]any{"type": "text", "text": ev.Payload["text"]},
+						},
+					},
+				})
+			case protocol.EventToolCallStart:
+				_ = s.send(rpcFrame{
+					Method: "session/update",
+					Params: map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call",
+							"toolCallId":    ev.Payload["call_id"],
+							"title":         ev.Payload["tool_name"],
+							"status":        "in_progress",
+						},
+					},
+				})
+			case protocol.EventToolCallResult:
+				status := "completed"
+				if isErr, _ := ev.Payload["is_error"].(bool); isErr {
+					status = "failed"
+				}
+				_ = s.send(rpcFrame{
+					Method: "session/update",
+					Params: map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call_update",
+							"toolCallId":    ev.Payload["call_id"],
+							"status":        status,
+						},
+					},
+				})
+			}
+		})
+		if err != nil {
+			reply(nil, err)
+			return
+		}
+		reply(map[string]any{"stopReason": cmp.Or(trace.StopReason, "end_turn")}, nil)
+
+	case "_goru/audit":
+		audits, err := s.rt.Store.ListAudit(ctx, str("sessionId"), 100)
+		reply(map[string]any{"audit_events": audits}, err)
+
+	case "_goru/rewind":
+		n, err := s.rt.Engine.Rewind(ctx, str("sessionId"), str("messageId"))
+		reply(map[string]any{"restored_files": n}, err)
+
+	case "_goru/doctor":
+		reply(s.rt.Doctor(), nil)
+
+	default:
+		reply(nil, fmt.Errorf("unsupported ACP method %q", req.Method))
+	}
+}
+
+func extractACPPrompt(v any) string {
+	switch val := v.(type) {
+	case string:
+		return val
+	case []any:
+		var out string
+		for _, item := range val {
+			if m, ok := item.(map[string]any); ok {
+				if t, _ := m["text"].(string); t != "" {
+					if out != "" {
+						out += "\n"
+					}
+					out += t
+				}
+			}
+		}
+		return out
+	default:
+		return fmt.Sprint(v)
+	}
+}

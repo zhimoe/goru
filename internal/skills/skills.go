@@ -1,152 +1,151 @@
 package skills
 
 import (
+	"cmp"
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
-	"gopkg.in/yaml.v3"
-
 	"github.com/zhimoe/goru/internal/config"
-	"github.com/zhimoe/goru/internal/textutil"
+	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/goru/internal/tools"
+	"gopkg.in/yaml.v3"
 )
 
+// Skill represents an Agent Skill loaded from a SKILL.md directory.
 type Skill struct {
-	Name        string
-	Description string
-	Path        string
-	Body        string
-	Hidden      bool
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Path        string `json:"path"`
+	Body        string `json:"-"`
 }
 
 type frontmatter struct {
-	Name                   string `yaml:"name"`
-	Description            string `yaml:"description"`
-	DisableModelInvocation bool   `yaml:"disable-model-invocation"`
+	Name        string `yaml:"name"`
+	Description string `yaml:"description"`
 }
 
-// Discover loads SKILL.md files from the configured directories.
-func Discover(workspace string, dirs []string, maxBytes int) ([]Skill, []string, error) {
-	if maxBytes <= 0 {
-		maxBytes = 64 * 1024
+// Manager discovers and loads Agent Skills (SKILL.md).
+type Manager struct {
+	skills map[string]Skill
+}
+
+func Discover(workspace string, extraDirs []string) *Manager {
+	m := &Manager{skills: make(map[string]Skill)}
+	home, _ := os.UserHomeDir()
+	dirs := []string{
+		filepath.Join(config.ConfigDir(), "skills"),
 	}
-	abs, err := filepath.Abs(config.ExpandPath(workspace))
-	if err != nil {
-		return nil, nil, err
+	if home != "" {
+		dirs = append(dirs, filepath.Join(home, ".agents", "skills"))
 	}
-	var warnings []string
-	seen := map[string]bool{}
-	var out []Skill
+	if workspace != "" {
+		dirs = append(dirs,
+			filepath.Join(workspace, ".agents", "skills"),
+			filepath.Join(workspace, ".goru", "skills"),
+		)
+	}
+	for _, d := range extraDirs {
+		dirs = append(dirs, config.ExpandHome(d))
+	}
+
 	for _, dir := range dirs {
-		dir = strings.TrimSpace(dir)
-		if dir == "" {
-			continue
-		}
-		p := config.ExpandPath(dir)
-		if !filepath.IsAbs(p) {
-			p = filepath.Join(abs, p)
-		}
-		entries, err := os.ReadDir(p)
+		entries, err := os.ReadDir(dir)
 		if err != nil {
-			if !os.IsNotExist(err) {
-				warnings = append(warnings, err.Error())
-			}
 			continue
 		}
-		sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 		for _, e := range entries {
 			if !e.IsDir() {
 				continue
 			}
-			skillPath := filepath.Join(p, e.Name(), "SKILL.md")
-			data, err := textutil.ReadDefinition(skillPath, maxBytes)
+			skillFile := filepath.Join(dir, e.Name(), "SKILL.md")
+			data, err := os.ReadFile(skillFile)
 			if err != nil {
-				if !os.IsNotExist(err) {
-					warnings = append(warnings, err.Error())
-				}
 				continue
 			}
-			s, err := parse(e.Name(), skillPath, data, maxBytes)
-			if err != nil {
-				warnings = append(warnings, fmt.Sprintf("%s: %v", skillPath, err))
-				continue
-			}
-			if seen[s.Name] {
-				warnings = append(warnings, fmt.Sprintf("duplicate skill %q ignored: %s", s.Name, skillPath))
-				continue
-			}
-			seen[s.Name] = true
-			out = append(out, s)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out, warnings, nil
-}
-
-func parse(defaultName, path string, data []byte, maxBytes int) (Skill, error) {
-	text := strings.TrimPrefix(string(data), "\ufeff")
-	var fm frontmatter
-	body := text
-	if strings.HasPrefix(text, "---") {
-		rest := strings.TrimPrefix(text, "---")
-		idx := strings.Index(rest, "\n---")
-		if idx < 0 {
-			return Skill{}, fmt.Errorf("unterminated frontmatter")
-		}
-		header := rest[:idx]
-		body = strings.TrimPrefix(rest[idx+4:], "\n")
-		if err := yaml.Unmarshal([]byte(header), &fm); err != nil {
-			return Skill{}, fmt.Errorf("frontmatter: %w", err)
-		}
-	}
-	name := strings.TrimSpace(fm.Name)
-	if name == "" {
-		name = defaultName
-	}
-	desc := strings.TrimSpace(fm.Description)
-	if desc == "" {
-		for _, line := range strings.Split(body, "\n") {
-			line = strings.TrimSpace(strings.TrimLeft(line, "#"))
-			if line != "" {
-				desc = line
-				break
+			fm, body := parseFrontmatter(string(data))
+			name := cmp.Or(strings.TrimSpace(fm.Name), e.Name())
+			m.skills[name] = Skill{
+				Name:        name,
+				Description: strings.TrimSpace(fm.Description),
+				Path:        skillFile,
+				Body:        strings.TrimSpace(body),
 			}
 		}
 	}
-	body = strings.TrimSpace(body)
-	body = textutil.ClipBytes(body, maxBytes, textutil.Truncation)
-	if name == "" {
-		return Skill{}, fmt.Errorf("empty skill name")
-	}
-	return Skill{Name: name, Description: desc, Path: path, Body: body, Hidden: fm.DisableModelInvocation}, nil
+	return m
 }
 
-func Find(list []Skill, name string) (Skill, bool) {
-	for _, s := range list {
-		if s.Name == name {
-			return s, true
-		}
+func (m *Manager) List() []Skill {
+	out := make([]Skill, 0, len(m.skills))
+	for _, s := range m.skills {
+		out = append(out, s)
 	}
-	return Skill{}, false
+	slices.SortFunc(out, func(a, b Skill) int { return cmp.Compare(a.Name, b.Name) })
+	return out
 }
 
-func RenderAvailable(list []Skill) string {
-	var visible []Skill
-	for _, s := range list {
-		if !s.Hidden {
-			visible = append(visible, s)
-		}
-	}
-	if len(visible) == 0 {
+func (m *Manager) Get(name string) (Skill, bool) {
+	s, ok := m.skills[name]
+	return s, ok
+}
+
+// PromptSummary formats a compact catalog of available skills for the system prompt.
+func (m *Manager) PromptSummary() string {
+	list := m.List()
+	if len(list) == 0 {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("<available_skills>\n")
-	for _, s := range visible {
-		fmt.Fprintf(&b, "  <skill name=%q location=%q>%s</skill>\n", s.Name, s.Path, s.Description)
+	b.WriteString("## Available Skills (call `load_skill` to read full instructions)\n")
+	for _, s := range list {
+		fmt.Fprintf(&b, "- **%s**: %s\n", s.Name, cmp.Or(s.Description, "(no description)"))
 	}
-	b.WriteString("</available_skills>\nCall load_skill with a skill name to read its full instructions before using it.\n")
 	return b.String()
+}
+
+// RegisterTool registers the `load_skill` tool in the tool registry.
+func (m *Manager) RegisterTool(reg *tools.Registry) {
+	reg.Register(&tools.FuncTool{
+		ToolName: "load_skill",
+		ToolDesc: "Load the full SKILL.md instructions for an available skill by name.",
+		ToolParams: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"name": map[string]any{"type": "string", "description": "Skill name"},
+			},
+			"required": []string{"name"},
+		},
+		Risk:     protocol.RiskRead,
+		Parallel: true,
+		ExecuteFn: func(_ context.Context, args map[string]any) (string, error) {
+			name, _ := args["name"].(string)
+			s, ok := m.Get(strings.TrimSpace(name))
+			if !ok {
+				return "", fmt.Errorf("skill %q not found", name)
+			}
+			return fmt.Sprintf("# Skill: %s\nPath: %s\n\n%s", s.Name, s.Path, s.Body), nil
+		},
+	})
+}
+
+func parseFrontmatter(content string) (frontmatter, string) {
+	var fm frontmatter
+	trimmed := strings.TrimPrefix(content, "\ufeff")
+	if !strings.HasPrefix(trimmed, "---\n") && !strings.HasPrefix(trimmed, "---\r\n") {
+		return fm, content
+	}
+	rest := trimmed[4:]
+	idx := strings.Index(rest, "\n---")
+	if idx < 0 {
+		return fm, content
+	}
+	_ = yaml.Unmarshal([]byte(rest[:idx]), &fm)
+	body := rest[idx+4:]
+	body = strings.TrimPrefix(body, "\r")
+	body = strings.TrimPrefix(body, "\n")
+	return fm, body
 }

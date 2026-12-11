@@ -1,0 +1,501 @@
+package runtime
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"uuid"
+
+	"github.com/zhimoe/goru/internal/config"
+	"github.com/zhimoe/goru/internal/core/engine"
+	"github.com/zhimoe/goru/internal/instructions"
+	"github.com/zhimoe/goru/internal/llm"
+	"github.com/zhimoe/goru/internal/mcp"
+	"github.com/zhimoe/goru/internal/plugins"
+	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/goru/internal/sandbox"
+	"github.com/zhimoe/goru/internal/security"
+	"github.com/zhimoe/goru/internal/skills"
+	"github.com/zhimoe/goru/internal/store"
+	"github.com/zhimoe/goru/internal/tools"
+	"github.com/zhimoe/goru/internal/tools/browser"
+	"github.com/zhimoe/goru/internal/tools/codemode"
+	"github.com/zhimoe/goru/internal/tools/coding"
+	"github.com/zhimoe/goru/internal/tools/web"
+)
+
+// Options configures Runtime creation.
+type Options struct {
+	Workspace     string
+	ConfigPath    string
+	Provider      string
+	Model         string
+	APIKey        string
+	ApprovalMode  string
+	SandboxMode   string
+	NoNetwork     bool
+	InMemoryStore bool
+	TrustProject  bool
+	DisableMCP    bool
+	DisableTools  bool
+	HTTPClient    *http.Client
+	CustomProvider llm.Provider
+}
+
+// DoctorReport summarizes runtime health and capability checks.
+type DoctorReport struct {
+	Workspace        string              `json:"workspace"`
+	TrustedWorkspace bool                `json:"trusted_workspace"`
+	Provider         string              `json:"provider"`
+	Model            string              `json:"model"`
+	APIKeyConfigured bool                `json:"api_key_configured"`
+	ApprovalMode     string              `json:"approval_mode"`
+	Sandbox          sandbox.Status      `json:"sandbox"`
+	BrowserAvailable bool                `json:"browser_available"`
+	BrowserPath      string              `json:"browser_path,omitempty"`
+	ActiveTools      int                 `json:"active_tools"`
+	DeferredTools    int                 `json:"deferred_tools"`
+	SkillsCount      int                 `json:"skills_count"`
+	Plugins          []plugins.PluginInfo `json:"plugins,omitempty"`
+	MCPServers       []mcp.ServerStatus  `json:"mcp_servers,omitempty"`
+}
+
+// Runtime owns all wired Goru subsystems for a workspace/process.
+type Runtime struct {
+	mu            sync.RWMutex
+	Config        config.Config
+	Credentials   *config.Credentials
+	Store         store.Store
+	Registry      *tools.Registry
+	Policy        *security.PolicyEngine
+	Redactor      *security.Redactor
+	Auditor       *security.Auditor
+	Sandbox       *sandbox.Sandbox
+	Shells        *coding.ShellManager
+	MCP           *mcp.Manager
+	Plugins       *plugins.Manager
+	Skills        *skills.Manager
+	Commands      map[string]instructions.CustomCommand
+	Subagents     map[string]instructions.SubagentProfile
+	Engine        *engine.Engine
+	Trusted       bool
+	httpClient    *http.Client
+	onPlanUpdate  func(sessionID string, items []protocol.PlanItem)
+	askHook       protocol.AskHook
+	approvalHook  protocol.ApprovalHook
+	activeSession string
+}
+
+type sessionCtxKey struct{}
+
+// WithSessionID attaches the active session ID to context for tools like file snapshots and ask_question.
+func WithSessionID(ctx context.Context, sessionID string) context.Context {
+	return context.WithValue(ctx, sessionCtxKey{}, sessionID)
+}
+
+func sessionIDFromCtx(ctx context.Context) string {
+	if v, ok := ctx.Value(sessionCtxKey{}).(string); ok {
+		return v
+	}
+	return ""
+}
+
+// New constructs and initializes a complete Goru Runtime.
+func New(ctx context.Context, opts Options) (*Runtime, error) {
+	ws := opts.Workspace
+	if ws == "" {
+		ws, _ = os.Getwd()
+	}
+	absWS, _ := filepath.Abs(ws)
+	trusted := opts.TrustProject || security.IsWorkspaceTrusted(absWS)
+
+	cfg, creds, err := config.Load(absWS, opts.ConfigPath, trusted)
+	if err != nil {
+		return nil, err
+	}
+	if opts.ApprovalMode != "" {
+		cfg.Permissions.Mode = opts.ApprovalMode
+	}
+	if opts.SandboxMode != "" {
+		cfg.Sandbox.Mode = opts.SandboxMode
+	}
+	if opts.NoNetwork {
+		cfg.Sandbox.NoNetwork = true
+	}
+
+	var st store.Store
+	if opts.InMemoryStore {
+		st = store.NewMemory()
+	} else {
+		st, err = store.NewSQLite(cfg.SessionDB)
+		if err != nil {
+			return nil, fmt.Errorf("init sqlite store: %w", err)
+		}
+	}
+
+	redactor := security.NewRedactor(creds.AllSecretValues()...)
+	if opts.APIKey != "" {
+		redactor.AddSecrets(opts.APIKey)
+	}
+	pol := security.NewPolicyEngine(absWS, cfg.Permissions)
+	sb := sandbox.New(absWS, cfg.Sandbox)
+	auditor := &security.Auditor{
+		Store:       st,
+		Redactor:    redactor,
+		SandboxMode: cfg.Sandbox.Mode,
+	}
+
+	provName, prof := cfg.ActiveProfile(opts.Provider)
+	if opts.Model != "" {
+		prof.Model = opts.Model
+	}
+	apiKey := cmp.Or(opts.APIKey, cfg.ResolveAPIKey(creds, provName))
+
+	var prov llm.Provider
+	if opts.CustomProvider != nil {
+		prov = opts.CustomProvider
+	} else if apiKey != "" {
+		prov, err = llm.NewProvider(prof, apiKey, opts.HTTPClient)
+		if err != nil {
+			_ = st.Close()
+			return nil, err
+		}
+	}
+
+	reg := tools.NewRegistry()
+	shells := coding.NewShellManager()
+	mcpMgr := mcp.NewManager(reg, sb, cfg.MCPServers)
+	plugMgr := plugins.NewManager(cfg.Plugins, reg, absWS, trusted, nil)
+	skillsMgr := skills.Discover(absWS, cfg.SkillsDirs)
+	cmds := instructions.LoadCustomCommands(absWS)
+	subagents := instructions.LoadSubagentProfiles(absWS)
+
+	rt := &Runtime{
+		Config:      cfg,
+		Credentials: creds,
+		Store:       st,
+		Registry:    reg,
+		Policy:      pol,
+		Redactor:    redactor,
+		Auditor:     auditor,
+		Sandbox:     sb,
+		Shells:      shells,
+		MCP:         mcpMgr,
+		Plugins:     plugMgr,
+		Skills:      skillsMgr,
+		Commands:    cmds,
+		Subagents:   subagents,
+		Trusted:     trusted,
+		httpClient:  opts.HTTPClient,
+	}
+
+	rt.Engine = engine.New(engine.Dependencies{
+		Config:       cfg,
+		Provider:     prov,
+		ProviderName: provName,
+		Model:        prof.Model,
+		SystemPrompt: rt.buildSystemPrompt(),
+		Store:        st,
+		Registry:     reg,
+		Policy:       pol,
+		Redactor:     redactor,
+		Auditor:      auditor,
+		Plugins:      plugMgr,
+	})
+
+	if !opts.DisableTools {
+		rt.registerBuiltinTools()
+	}
+	if cfg.Plugins.Enabled {
+		plugMgr.LoadAll()
+	}
+	if !opts.DisableMCP && len(cfg.MCPServers) > 0 {
+		mcpMgr.ConnectAll(ctx)
+	}
+
+	return rt, nil
+}
+
+func (r *Runtime) registerBuiltinTools() {
+	codingOpts := coding.Options{
+		Workspace: r.Config.Workspace,
+		OnFileMutate: func(ctx context.Context, absPath string, before []byte, beforeExist bool, after []byte, afterExist bool) {
+			sid := cmp.Or(sessionIDFromCtx(ctx), r.getActiveSession())
+			r.Engine.RecordFileMutation(ctx, sid, absPath, before, beforeExist, after, afterExist)
+		},
+		OnPlanUpdate: func(ctx context.Context, items []protocol.PlanItem) {
+			sid := cmp.Or(sessionIDFromCtx(ctx), r.getActiveSession())
+			r.mu.RLock()
+			cb := r.onPlanUpdate
+			r.mu.RUnlock()
+			if cb != nil {
+				cb(sid, items)
+			}
+		},
+	}
+
+	coding.RegisterFilesystem(r.Registry, codingOpts)
+	coding.RegisterSearch(r.Registry, r.Config.Workspace)
+	coding.RegisterShell(r.Registry, r.Config.Workspace, r.Sandbox, r.Shells)
+	coding.RegisterGitAndPlan(r.Registry, codingOpts)
+	web.Register(r.Registry, r.Config.Web, r.Config.Permissions.AllowPrivateNet)
+	browser.Register(r.Registry, r.Config.Web, r.Config.Workspace, r.Config.Permissions.AllowPrivateNet)
+	r.Skills.RegisterTool(r.Registry)
+	r.Registry.Register(tools.NewToolSearchTool(r.Registry))
+
+	// Register MoeJS codemode tool routed through Engine.ExecuteToolGate.
+	codemode.Register(r.Registry, func(ctx context.Context, toolName string, args map[string]any) (string, error) {
+		sid := cmp.Or(sessionIDFromCtx(ctx), r.getActiveSession())
+		r.mu.RLock()
+		ah := r.approvalHook
+		r.mu.RUnlock()
+		res, _ := r.Engine.ExecuteToolGate(ctx, sid, "codemode", protocol.ToolCall{
+			ID:        uuid.New().String()[:8],
+			Name:      toolName,
+			Arguments: args,
+		}, false, ah, nil)
+		if res.IsError {
+			return "", fmt.Errorf("%s", res.Content)
+		}
+		return security.StripUntrustedFrame(res.Content), nil
+	}, r.Config.Plugins.MemoryLimitMB)
+
+	// Register ask_question tool.
+	r.Registry.Register(&tools.FuncTool{
+		ToolName: "ask_question",
+		ToolDesc: "Ask the user a clarifying question (optionally with multiple-choice options) and wait for their answer.",
+		ToolParams: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"question": map[string]any{"type": "string", "description": "Question to ask the user"},
+				"options":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional choices"},
+			},
+			"required": []string{"question"},
+		},
+		Risk:     protocol.RiskRead,
+		Parallel: false,
+		ExecuteFn: func(ctx context.Context, args map[string]any) (string, error) {
+			q, _ := args["question"].(string)
+			var opts []string
+			if raw, ok := args["options"].([]any); ok {
+				for _, item := range raw {
+					if s, ok := item.(string); ok {
+						opts = append(opts, s)
+					}
+				}
+			}
+			r.mu.RLock()
+			hook := r.askHook
+			r.mu.RUnlock()
+			if hook == nil {
+				return "", fmt.Errorf("ask_question unavailable in non-interactive mode")
+			}
+			resp, err := hook.Ask(ctx, protocol.AskRequest{
+				ID:        uuid.New().String(),
+				SessionID: cmp.Or(sessionIDFromCtx(ctx), r.getActiveSession()),
+				Question:  q,
+				Options:   opts,
+			})
+			if err != nil {
+				return "", err
+			}
+			return resp.Answer, nil
+		},
+	})
+
+	// Register spawn_agent (subagent) tool.
+	r.Registry.Register(&tools.FuncTool{
+		ToolName: "spawn_agent",
+		ToolDesc: "Delegate a focused subtask to a subagent profile (e.g., general, explore, reviewer) and return its final report.",
+		ToolParams: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"profile": map[string]any{"type": "string", "description": "Subagent profile name (default: general)"},
+				"task":    map[string]any{"type": "string", "description": "Clear task prompt for the subagent"},
+			},
+			"required": []string{"task"},
+		},
+		Risk:     protocol.RiskRead,
+		Parallel: false,
+		ExecuteFn: func(ctx context.Context, args map[string]any) (string, error) {
+			profName, _ := args["profile"].(string)
+			taskPrompt, _ := args["task"].(string)
+			if strings.TrimSpace(taskPrompt) == "" {
+				return "", fmt.Errorf("task is required")
+			}
+			prof, ok := r.Subagents[cmp.Or(profName, "general")]
+			if !ok {
+				prof = r.Subagents["general"]
+			}
+			childID := "sub-" + uuid.New().String()[:8]
+			parentID := cmp.Or(sessionIDFromCtx(ctx), r.getActiveSession())
+			_, _ = r.Engine.EnsureSession(ctx, childID, "Subagent: "+prof.Name, parentID, prof.Name)
+
+			var finalBuf strings.Builder
+			r.mu.RLock()
+			ah := r.approvalHook
+			r.mu.RUnlock()
+			_, err := r.Engine.RunTurn(WithSessionID(ctx, childID), engine.TurnInput{
+				SessionID:    childID,
+				Prompt:       taskPrompt,
+				SystemExtra:  prof.SystemPrompt,
+				ApprovalHook: ah,
+				ReadOnly:     prof.ReadOnly,
+				MaxTurns:     15,
+				Depth:        1,
+			}, func(ev protocol.Event) {
+				if ev.Type == protocol.EventTextDelta {
+					if s, ok := ev.Payload["text"].(string); ok {
+						finalBuf.WriteString(s)
+					}
+				}
+			})
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("[Subagent %s (%s)]\n%s", prof.Name, childID, strings.TrimSpace(finalBuf.String())), nil
+		},
+	})
+}
+
+func (r *Runtime) buildSystemPrompt() string {
+	var b strings.Builder
+	b.WriteString("You are Goru, a capable AI coding and business automation agent.\n")
+	b.WriteString("Workspace: " + r.Config.Workspace + "\n")
+	b.WriteString("Be concise, accurate, and verify changes with tools before concluding.\n")
+
+	if r.Config.Agent.SystemPromptFile != "" {
+		if data, err := os.ReadFile(config.ExpandHome(r.Config.Agent.SystemPromptFile)); err == nil && len(data) > 0 {
+			b.WriteString("\n" + strings.TrimSpace(string(data)) + "\n")
+		}
+	}
+	if proj := instructions.LoadProjectInstructions(r.Config.Workspace); proj != "" {
+		b.WriteString("\n# Project Instructions\n" + proj + "\n")
+	}
+	if skillSummary := r.Skills.PromptSummary(); skillSummary != "" {
+		b.WriteString("\n" + skillSummary + "\n")
+	}
+	return b.String()
+}
+
+// RunTurn runs an agent turn on the Runtime, binding active hooks and session context.
+func (r *Runtime) RunTurn(ctx context.Context, in engine.TurnInput, emit func(protocol.Event)) (protocol.TurnTrace, error) {
+	r.mu.Lock()
+	r.activeSession = in.SessionID
+	r.approvalHook = in.ApprovalHook
+	r.askHook = in.AskHook
+	r.onPlanUpdate = func(sessionID string, items []protocol.PlanItem) {
+		if emit != nil {
+			emit(protocol.Event{
+				SessionID: sessionID,
+				Type:      protocol.EventPlanUpdated,
+				Payload:   map[string]any{"items": items},
+			})
+		}
+	}
+	r.mu.Unlock()
+
+	return r.Engine.RunTurn(WithSessionID(ctx, in.SessionID), in, emit)
+}
+
+func (r *Runtime) getActiveSession() string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.activeSession
+}
+
+// SwitchModel switches the active provider and/or model at runtime.
+func (r *Runtime) SwitchModel(providerName, model string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	curProv, _ := r.Engine.ActiveModel()
+	targetProv := cmp.Or(providerName, curProv)
+	name, prof := r.Config.ActiveProfile(targetProv)
+	if model != "" {
+		prof.Model = model
+	}
+	apiKey := r.Config.ResolveAPIKey(r.Credentials, name)
+	if apiKey == "" {
+		return fmt.Errorf("no API key configured for provider %q (run `goru login`)", name)
+	}
+	prov, err := llm.NewProvider(prof, apiKey, r.httpClient)
+	if err != nil {
+		return err
+	}
+	r.Engine.SetProvider(name, prof.Model, prov)
+	r.Auditor.Record(context.Background(), protocol.AuditEvent{
+		Category: "auth",
+		Action:   "switch_model",
+		Outcome:  "ok",
+		Actor:    "user",
+		Target:   name + "/" + prof.Model,
+	})
+	return nil
+}
+
+// Reload hot-reloads credentials, skills, instructions, commands, plugins, and MCP servers.
+func (r *Runtime) Reload(ctx context.Context) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if creds, err := config.LoadCredentials(); err == nil {
+		r.Credentials = creds
+		r.Redactor.AddSecrets(creds.AllSecretValues()...)
+	}
+	r.Skills = skills.Discover(r.Config.Workspace, r.Config.SkillsDirs)
+	r.Skills.RegisterTool(r.Registry)
+	r.Commands = instructions.LoadCustomCommands(r.Config.Workspace)
+	r.Subagents = instructions.LoadSubagentProfiles(r.Config.Workspace)
+	if r.Config.Plugins.Enabled {
+		r.Plugins.Reload()
+	}
+	if len(r.Config.MCPServers) > 0 {
+		r.MCP.Reload(ctx)
+	}
+	r.Engine.SetSystemPrompt(r.buildSystemPrompt())
+	return nil
+}
+
+// Doctor returns comprehensive diagnostics across providers, sandbox, browser, tools, plugins, and MCP.
+func (r *Runtime) Doctor() DoctorReport {
+	prov, model := r.Engine.ActiveModel()
+	active, deferred := r.Registry.ListNames()
+	bPath, bOK := browser.Available(r.Config.Web.BrowserBinary)
+	return DoctorReport{
+		Workspace:        r.Config.Workspace,
+		TrustedWorkspace: r.Trusted,
+		Provider:         prov,
+		Model:            model,
+		APIKeyConfigured: r.Config.ResolveAPIKey(r.Credentials, prov) != "",
+		ApprovalMode:     r.Policy.Mode(),
+		Sandbox:          r.Sandbox.Detect(),
+		BrowserAvailable: bOK,
+		BrowserPath:      bPath,
+		ActiveTools:      len(active),
+		DeferredTools:    len(deferred),
+		SkillsCount:      len(r.Skills.List()),
+		Plugins:          r.Plugins.List(),
+		MCPServers:       r.MCP.Status(),
+	}
+}
+
+// Close cleanly shuts down MCP connections, background shells, plugins, and SQLite store.
+func (r *Runtime) Close() error {
+	if r.MCP != nil {
+		r.MCP.Close()
+	}
+	if r.Shells != nil {
+		r.Shells.CloseAll()
+	}
+	if r.Plugins != nil {
+		r.Plugins.UnloadAll()
+	}
+	if r.Store != nil {
+		return r.Store.Close()
+	}
+	return nil
+}

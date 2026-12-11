@@ -1,96 +1,240 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
 
-	"google.golang.org/adk/v2/tool"
-
-	"github.com/zhimoe/goru/internal/config"
-	"github.com/zhimoe/goru/internal/permissions"
-	"github.com/zhimoe/goru/internal/plan"
-	"github.com/zhimoe/goru/internal/skills"
+	"github.com/zhimoe/goru/internal/protocol"
 )
 
-// Deps carries shared state for local tools.
-type Deps struct {
-	Workspace  string
-	Policy     *permissions.Policy
-	Approver   permissions.Approver
-	Plan       *plan.Board
-	Skills     []skills.Skill
-	Jobs       *JobManager
-	Web        config.WebConfig
-	LSPServers map[string]config.LSPServerConfig
+// Tool is the unified interface for built-in, MCP, plugin, browser, and codemode tools.
+type Tool interface {
+	Name() string
+	Description() string
+	Parameters() map[string]any
+	RiskLevel() string
+	ParallelSafe() bool
+	Tainted() bool
+	Execute(ctx context.Context, args map[string]any) (string, error)
 }
 
-// NewLocalTools constructs the built-in local tool set.
-func NewLocalTools(deps Deps) ([]tool.Tool, error) {
-	if deps.Workspace == "" {
-		deps.Workspace = "."
-	}
-	abs, err := filepath.Abs(deps.Workspace)
-	if err != nil {
-		return nil, fmt.Errorf("resolve workspace: %w", err)
-	}
-	deps.Workspace = abs
+// DiffPreviewer may be implemented by file-mutating tools to provide a unified diff for approval modals.
+type DiffPreviewer interface {
+	PreviewDiff(args map[string]any) string
+}
 
-	builders := []func(Deps) (tool.Tool, error){
-		newReadFileTool,
-		newWriteFileTool,
-		newEditFileTool,
-		newDeleteFileTool,
-		newMoveFileTool,
-		newListDirTool,
-		newGlobTool,
-		newGrepTool,
-		newRunCommandTool,
-		newBashOutputTool,
-		newKillShellTool,
-		newLoadSkillTool,
-		newUpdatePlanTool,
-		newGitStatusTool,
-		newGitDiffTool,
-		newGitLogTool,
-		newGitCommitTool,
+// FuncTool is a convenient struct-based Tool implementation.
+type FuncTool struct {
+	ToolName     string
+	ToolDesc     string
+	ToolParams   map[string]any
+	Risk         string
+	Parallel     bool
+	IsTainted    bool
+	PreviewFn    func(args map[string]any) string
+	ExecuteFn    func(ctx context.Context, args map[string]any) (string, error)
+}
+
+func (f *FuncTool) Name() string                                             { return f.ToolName }
+func (f *FuncTool) Description() string                                      { return f.ToolDesc }
+func (f *FuncTool) Parameters() map[string]any                               { return f.ToolParams }
+func (f *FuncTool) RiskLevel() string                                        { return cmp.Or(f.Risk, protocol.RiskExec) }
+func (f *FuncTool) ParallelSafe() bool                                       { return f.Parallel }
+func (f *FuncTool) Tainted() bool                                            { return f.IsTainted }
+func (f *FuncTool) Execute(ctx context.Context, args map[string]any) (string, error) {
+	return f.ExecuteFn(ctx, args)
+}
+func (f *FuncTool) PreviewDiff(args map[string]any) string {
+	if f.PreviewFn != nil {
+		return f.PreviewFn(args)
 	}
-	if len(deps.LSPServers) > 0 {
-		builders = append(builders, newLSPTool)
+	return ""
+}
+
+// Registry manages active and deferred tools with thread-safe lookup and dynamic activation.
+type Registry struct {
+	mu       sync.RWMutex
+	active   map[string]Tool
+	deferred map[string]Tool
+}
+
+func NewRegistry() *Registry {
+	return &Registry{
+		active:   make(map[string]Tool),
+		deferred: make(map[string]Tool),
 	}
-	if deps.Web.FetchEnabledValue() {
-		builders = append(builders, newWebFetchTool)
-	}
-	if deps.Web.SearchEnabledValue() {
-		builders = append(builders, newWebSearchTool)
-	}
-	out := make([]tool.Tool, 0, len(builders))
-	for _, build := range builders {
-		t, err := build(deps)
-		if err != nil {
-			return nil, err
+}
+
+func (r *Registry) Register(t Tool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.active[t.Name()] = t
+	delete(r.deferred, t.Name())
+}
+
+func (r *Registry) RegisterDeferred(t Tool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.deferred[t.Name()] = t
+}
+
+func (r *Registry) Unregister(name string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.active, name)
+	delete(r.deferred, name)
+}
+
+func (r *Registry) UnregisterPrefix(prefix string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for k := range r.active {
+		if strings.HasPrefix(k, prefix) {
+			delete(r.active, k)
 		}
-		out = append(out, t)
 	}
-	return out, nil
+	for k := range r.deferred {
+		if strings.HasPrefix(k, prefix) {
+			delete(r.deferred, k)
+		}
+	}
 }
 
-func authorize(ctx context.Context, deps Deps, toolName, summary string, args map[string]any) error {
-	return authorizeRequest(ctx, deps, permissions.ApprovalRequest{
-		ToolName: toolName,
-		Summary:  summary,
-		Args:     args,
+func (r *Registry) Get(name string) (Tool, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if t, ok := r.active[name]; ok {
+		return t, true
+	}
+	t, ok := r.deferred[name]
+	return t, ok
+}
+
+// Specs returns sorted ToolSpecs for all currently active tools.
+func (r *Registry) Specs() []protocol.ToolSpec {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]protocol.ToolSpec, 0, len(r.active))
+	for _, t := range r.active {
+		out = append(out, protocol.ToolSpec{
+			Name:        t.Name(),
+			Description: t.Description(),
+			Parameters:  t.Parameters(),
+		})
+	}
+	slices.SortFunc(out, func(a, b protocol.ToolSpec) int {
+		return cmp.Compare(a.Name, b.Name)
 	})
+	return out
 }
 
-func authorizeRequest(ctx context.Context, deps Deps, req permissions.ApprovalRequest) error {
-	if deps.Policy == nil {
-		return nil
+// ListNames returns all active and deferred tool names.
+func (r *Registry) ListNames() (active []string, deferred []string) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for k := range r.active {
+		active = append(active, k)
 	}
-	if req.Agent == "" {
-		if named, ok := ctx.(interface{ AgentName() string }); ok {
-			req.Agent = named.AgentName()
+	for k := range r.deferred {
+		deferred = append(deferred, k)
+	}
+	slices.Sort(active)
+	slices.Sort(deferred)
+	return active, deferred
+}
+
+// SearchAndActivate searches deferred tools by query and promotes matches into active.
+func (r *Registry) SearchAndActivate(query string, limit int) []protocol.ToolSpec {
+	if limit <= 0 {
+		limit = 10
+	}
+	q := strings.ToLower(strings.TrimSpace(query))
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var matched []Tool
+	for _, t := range r.deferred {
+		if q == "" || strings.Contains(strings.ToLower(t.Name()), q) || strings.Contains(strings.ToLower(t.Description()), q) {
+			matched = append(matched, t)
 		}
 	}
-	return deps.Policy.Authorize(ctx, req, deps.Approver)
+	slices.SortFunc(matched, func(a, b Tool) int {
+		return cmp.Compare(a.Name(), b.Name())
+	})
+	if len(matched) > limit {
+		matched = matched[:limit]
+	}
+	out := make([]protocol.ToolSpec, 0, len(matched))
+	for _, t := range matched {
+		r.active[t.Name()] = t
+		delete(r.deferred, t.Name())
+		out = append(out, protocol.ToolSpec{
+			Name:        t.Name(),
+			Description: t.Description(),
+			Parameters:  t.Parameters(),
+		})
+	}
+	return out
+}
+
+// NewToolSearchTool returns the built-in `tool_search` tool for lazy MCP/deferred tool discovery.
+func NewToolSearchTool(reg *Registry) Tool {
+	return &FuncTool{
+		ToolName: "tool_search",
+		ToolDesc: "Search and activate deferred tools (such as MCP tools) by keyword.",
+		ToolParams: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"query": map[string]any{"type": "string", "description": "Keyword to search deferred tool names and descriptions"},
+				"limit": map[string]any{"type": "integer", "description": "Maximum tools to activate (default 10)"},
+			},
+			"required": []string{"query"},
+		},
+		Risk:     protocol.RiskRead,
+		Parallel: true,
+		ExecuteFn: func(_ context.Context, args map[string]any) (string, error) {
+			q, _ := args["query"].(string)
+			limit := 10
+			if f, ok := args["limit"].(float64); ok && f > 0 {
+				limit = int(f)
+			}
+			activated := reg.SearchAndActivate(q, limit)
+			if len(activated) == 0 {
+				return "No matching deferred tools found.", nil
+			}
+			var b strings.Builder
+			fmt.Fprintf(&b, "Activated %d tool(s):\n", len(activated))
+			for _, spec := range activated {
+				fmt.Fprintf(&b, "- %s: %s\n", spec.Name, spec.Description)
+			}
+			return b.String(), nil
+		},
+	}
+}
+
+const maxInlineOutputBytes = 30 * 1024
+
+// SpillOutput writes oversized tool output (>30KB) to disk and returns a head/tail preview.
+func SpillOutput(dataDir, sessionID, callID, content string) (string, string) {
+	if len(content) <= maxInlineOutputBytes {
+		return content, ""
+	}
+	dir := filepath.Join(dataDir, "tool-output", cmp.Or(sessionID, "default"))
+	var spillPath string
+	if err := os.MkdirAll(dir, 0o755); err == nil {
+		p := filepath.Join(dir, cmp.Or(callID, "out")+".txt")
+		if err := os.WriteFile(p, []byte(content), 0o600); err == nil {
+			spillPath = p
+		}
+	}
+	head := content[:12000]
+	tail := content[len(content)-8000:]
+	preview := fmt.Sprintf("%s\n\n... [truncated %d bytes; full output saved to %s] ...\n\n%s",
+		head, len(content)-len(head)-len(tail), cmp.Or(spillPath, "(memory)"), tail)
+	return preview, spillPath
 }

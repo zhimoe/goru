@@ -1,77 +1,80 @@
 {
-  "default_profile": "deepseek",
-  "approval_mode": "ask",
+  "default_provider": "deepseek",
+  "workspace": ".",
+  "show_thoughts": true,
   "profiles": {
-    "openai": {
-      "api": "chat_completions",
-      "base_url": "https://api.openai.com/v1",
-      "api_key_env": "OPENAI_API_KEY",
-      "model": "gpt-4.1"
-    },
     "deepseek": {
-      "api": "chat_completions",
-      "base_url": "https://api.deepseek.com",
+      "provider": "deepseek",
+      "base_url": "https://api.deepseek.com/v1",
+      "model": "deepseek-chat",
       "api_key_env": "DEEPSEEK_API_KEY",
-      "model": "deepseek-flash"
+      "max_tokens": 8192,
+      "context_window": 128000
+    },
+    "openai": {
+      "provider": "openai",
+      "base_url": "https://api.openai.com/v1",
+      "model": "gpt-4.1",
+      "api_key_env": "OPENAI_API_KEY",
+      "max_tokens": 8192,
+      "context_window": 128000
+    },
+    "anthropic": {
+      "provider": "anthropic",
+      "base_url": "https://api.anthropic.com",
+      "model": "claude-sonnet-4-20250514",
+      "api_key_env": "ANTHROPIC_API_KEY",
+      "max_tokens": 8192,
+      "context_window": 200000
     }
   },
   "agent": {
-    "max_llm_calls": 50,
-    "temperature": 0.2,
-    "system_prompt_file": "",
-    "compaction": {
-      "token_threshold": 0,
-      "event_retention_size": 0,
-      "compaction_interval": 0,
-      "overlap_size": 0
-    }
+    "max_turns": 50,
+    "turn_timeout_sec": 600,
+    "compact_threshold": 100000,
+    "max_subagent_depth": 2,
+    "max_parallel_tools": 4
   },
-  "context": {
-    "instruction_files": ["GORU.md", "AGENTS.md", "AGENTS.override.md", "CLAUDE.md"],
-    "skills_dirs": [".agents/skills", ".goru/skills", "~/.agents/skills", "~/.config/goru/skills"],
-    "agents_dirs": [".goru/agents", ".agents/agents", "~/.config/goru/agents"],
-    "commands_dirs": [".goru/commands", ".agents/commands", "~/.config/goru/commands"],
-    "skills_enabled": true,
-    "max_instruction_bytes": 32768,
-    "max_skill_bytes": 65536
-  },
-  "workspace": ".",
   "permissions": {
-    "auto_approve": ["read_file", "list_dir", "glob", "grep", "git_status", "git_diff", "git_log", "load_skill", "update_plan", "task", "bash_output", "kill_shell"],
-    "require_approval": [],
-    "deny": []
+    "mode": "ask",
+    "allow": ["run_command(git status)", "run_command(git diff)"],
+    "deny": ["write_file(.env*)"],
+    "protected_paths": [
+      "~/.ssh/**",
+      "~/.aws/**",
+      "~/.gnupg/**",
+      "~/.config/goru/credentials.json",
+      ".git/hooks/**"
+    ]
   },
-  "hooks": {},
+  "sandbox": {
+    "mode": "workspace-write",
+    "no_network": false
+  },
   "web": {
-    "fetch": {
-      "enabled": true,
-      "max_bytes": 1048576,
-      "timeout_sec": 30,
-      "allow_private_networks": false,
-      "allowed_hosts": []
-    },
-    "search": {
-      "enabled": false,
-      "provider": "tavily",
-      "base_url": "",
-      "api_key_env": "TAVILY_API_KEY",
-      "max_results": 5,
-      "timeout_sec": 20
-    }
+    "fetch_enabled": true,
+    "search_provider": "duckduckgo",
+    "browser_enabled": true,
+    "browser_binary": "agent-browser"
+  },
+  "plugins": {
+    "enabled": true,
+    "memory_limit_mb": 64,
+    "timeout_sec": 30
+  },
+  "server": {
+    "host": "127.0.0.1",
+    "port": 4096,
+    "enable_web_ui": true
   },
   "mcp_servers": {
-    "everything": {
+    "example-stdio": {
+      "enabled": false,
       "transport": "stdio",
       "command": "npx",
       "args": ["-y", "@modelcontextprotocol/server-everything"],
-      "env": {},
-      "enabled": false,
       "require_confirmation": true,
-      "connect_timeout_sec": 10
+      "deferred": true
     }
-  },
-  "session_db": "~/.local/share/goru/sessions.db",
-  "ui": {
-    "show_thoughts": true
   }
 }

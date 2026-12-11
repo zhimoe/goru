@@ -1,804 +1,484 @@
 package cli
 
 import (
+	"cmp"
 	"context"
-	jsonv2 "encoding/json/v2"
-	"errors"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json/v2"
 	"flag"
 	"fmt"
 	"io"
-	"log"
-	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
-	"text/tabwriter"
+	"syscall"
+	"time"
 
-	tea "charm.land/bubbletea/v2"
-	"golang.org/x/term"
-	"google.golang.org/genai"
-
-	"github.com/zhimoe/goru/internal/agent"
-	"github.com/zhimoe/goru/internal/commands"
 	"github.com/zhimoe/goru/internal/config"
-	"github.com/zhimoe/goru/internal/headless"
-	"github.com/zhimoe/goru/internal/permissions"
-	"github.com/zhimoe/goru/internal/subagents"
-	"github.com/zhimoe/goru/internal/tools"
-	"github.com/zhimoe/goru/internal/tui"
-	"github.com/zhimoe/goru/internal/version"
+	"github.com/zhimoe/goru/internal/core/runtime"
+	"github.com/zhimoe/goru/internal/security"
+	"github.com/zhimoe/goru/internal/transport/acp"
+	"github.com/zhimoe/goru/internal/transport/headless"
+	"github.com/zhimoe/goru/internal/transport/httpapi"
+	"github.com/zhimoe/goru/internal/transport/rpc"
+	"github.com/zhimoe/goru/internal/transport/tui"
 )
 
-func Run(args []string) int {
+const Version = "2.0.0"
+
+// Run is the main CLI dispatcher for `goru`.
+func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	if len(args) == 0 {
-		usage()
-		return 2
+		return runTUI(ctx, nil, stderr)
 	}
+
 	switch args[0] {
-	case "run", "exec":
-		return runCmd(args[1:])
-	case "tui":
-		return tuiCmd(args[1:])
-	case "resume":
-		return resumeCmd(args[1:])
-	case "sessions":
-		return sessionsCmd(args[1:])
-	case "review":
-		return reviewCmd(args[1:])
-	case "config":
-		return configCmd(args[1:])
-	case "commands":
-		return commandsCmd(args[1:])
-	case "agents":
-		return agentsCmd(args[1:])
-	case "mcp":
-		return mcpCmd(args[1:])
+	case "-h", "--help", "help":
+		printHelp(stdout)
+		return 0
 	case "version", "--version", "-v":
-		fmt.Println(version.Version)
+		fmt.Fprintf(stdout, "goru %s\n", Version)
 		return 0
-	case "help", "--help", "-h":
-		usage()
+	case "login":
+		if err := runLogin(args[1:], stdin, stdout, stderr); err != nil {
+			fmt.Fprintf(stderr, "login error: %v\n", err)
+			return 1
+		}
 		return 0
+	case "tui":
+		return runTUI(ctx, args[1:], stderr)
+	case "run", "exec":
+		return runHeadless(ctx, args[1:], stdin, stdout, stderr)
+	case "-p", "--prompt":
+		return runHeadless(ctx, args, stdin, stdout, stderr)
+	case "serve":
+		return runServe(ctx, args[1:], stdout, stderr)
+	case "rpc":
+		return runRPC(ctx, args[1:], stdin, stdout, stderr)
+	case "acp":
+		return runACP(ctx, args[1:], stdin, stdout, stderr)
+	case "doctor":
+		return runDoctor(ctx, args[1:], stdout, stderr)
+	case "trust":
+		ws, _ := os.Getwd()
+		if len(args) > 1 {
+			ws = args[1]
+		}
+		if err := security.TrustWorkspace(ws); err != nil {
+			fmt.Fprintf(stderr, "trust error: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "✓ Trusted workspace: %s\n", ws)
+		return 0
+	case "sessions":
+		return runSessions(ctx, args[1:], stdout, stderr)
+	case "audit":
+		return runAudit(ctx, args[1:], stdout, stderr)
+	case "mcp", "skills", "plugins":
+		return runInspect(ctx, args[0], args[1:], stdout, stderr)
 	default:
-		fmt.Fprintf(os.Stderr, "unknown command %q\n\n", args[0])
-		usage()
+		if strings.HasPrefix(args[0], "-") {
+			return runTUI(ctx, args, stderr)
+		}
+		fmt.Fprintf(stderr, "unknown command %q (run `goru --help`)\n", args[0])
 		return 2
 	}
-}
-
-func usage() {
-	fmt.Fprint(os.Stderr, `goru — a small ADK v2 + Bubble Tea CLI agent
-
-Usage:
-  goru run|exec [flags] [prompt]  one-shot / headless turn ("-" or pipe for stdin)
-  goru tui [flags]                interactive TUI
-  goru resume [ID | --last]       open the TUI for a previous session
-  goru sessions list|export|fork|rename|delete
-                                   manage stored sessions without a model key
-  goru review [--base REF]        review a git diff
-  goru config init [--path P]     write an example config
-  goru config show                print resolved config (secrets redacted)
-  goru commands list              list custom slash commands
-  goru agents list                list subagent definitions
-  goru mcp list|resources|read|prompts|prompt
-                                   inspect configured MCP servers
-  goru version
-
-Common flags:
-  --config PATH      config file (default: ./goru.json or ~/.config/goru/config.json)
-  --profile NAME     profile from config (default: config.default_profile)
-  --model NAME       override the profile model
-  --workspace PATH   override workspace
-  --session ID       resume/create a session
-  --continue         continue the most recent session
-  --mode NAME        ask | read-only | auto-edit | full-auto
-  --show-thoughts    display thought events when the provider emits them
-  --log-file PATH    append diagnostic logs to a file
-  --debug            enable debug logging
-
-Aliases: --read-only, --auto-edit, --full-auto, --plan
-
-Run flags:
-  --json             emit JSONL events instead of text
-  --yes              auto-approve tools that require approval
-  --deny             deny all tools that require approval
-  --image PATH       attach an image to the prompt (repeatable)
-  --stats            report total tokens and elapsed time
-`)
 }
 
 type commonFlags struct {
-	configPath string
-	profile    string
-	model      string
-	workspace  string
-	session    string
-	cont       bool
-	maxCalls   int
-	logFile    string
-	debug      bool
+	workspace    string
+	configPath   string
+	provider     string
+	model        string
+	approval     string
+	sandboxMode  string
+	noNet        bool
+	noSession    bool
+	noMCP        bool
+	trustProject bool
 }
 
-func (c *commonFlags) register(fs *flag.FlagSet) {
-	fs.StringVar(&c.configPath, "config", "", "config file path")
-	fs.StringVar(&c.profile, "profile", "", "model profile")
-	fs.StringVar(&c.model, "model", "", "model override")
-	fs.StringVar(&c.workspace, "workspace", "", "workspace directory")
-	fs.StringVar(&c.session, "session", "", "session id")
-	fs.BoolVar(&c.cont, "continue", false, "continue the most recent session")
-	fs.StringVar(&c.logFile, "log-file", "", "append diagnostic logs to this file")
-	fs.BoolVar(&c.debug, "debug", false, "enable debug logging")
-	fs.IntVar(&c.maxCalls, "max-llm-calls", 0, "max LLM calls (0 = config default)")
+func bindCommonFlags(fs *flag.FlagSet) *commonFlags {
+	c := &commonFlags{}
+	fs.StringVar(&c.workspace, "workspace", "", "Workspace directory (default cwd)")
+	fs.StringVar(&c.configPath, "config", "", "Config file path")
+	fs.StringVar(&c.provider, "provider", "", "Provider override (deepseek|openai|anthropic)")
+	fs.StringVar(&c.model, "model", "", "Model override")
+	fs.StringVar(&c.approval, "approval", "", "Approval mode (ask|auto-edit|read-only|full-auto)")
+	fs.StringVar(&c.sandboxMode, "sandbox", "", "OS sandbox mode (off|workspace-write|read-only)")
+	fs.BoolVar(&c.noNet, "no-net", false, "Disable network inside OS sandbox")
+	fs.BoolVar(&c.noSession, "no-session", false, "Use ephemeral in-memory session store")
+	fs.BoolVar(&c.noMCP, "no-mcp", false, "Disable MCP servers")
+	fs.BoolVar(&c.trustProject, "trust", false, "Trust project-local .goru config/plugins")
+	return c
 }
 
-type modeFlags struct {
-	mode     string
-	readOnly bool
-	autoEdit bool
-	fullAuto bool
-}
-
-func (m *modeFlags) register(fs *flag.FlagSet) {
-	fs.StringVar(&m.mode, "mode", "", "approval mode: ask, read-only, auto-edit, full-auto")
-	fs.BoolVar(&m.readOnly, "read-only", false, "alias for --mode read-only")
-	fs.BoolVar(&m.readOnly, "plan", false, "alias for --mode read-only")
-	fs.BoolVar(&m.autoEdit, "auto-edit", false, "alias for --mode auto-edit")
-	fs.BoolVar(&m.fullAuto, "full-auto", false, "alias for --mode full-auto")
-	fs.BoolVar(&m.fullAuto, "yolo", false, "alias for --mode full-auto")
-}
-
-func (m *modeFlags) resolve(cfg *config.Config) (string, error) {
-	mode := ""
-	count := 0
-	if m.mode != "" {
-		mode = config.NormalizeApprovalMode(m.mode)
-		count++
-	}
-	if m.readOnly {
-		mode = config.ApprovalReadOnly
-		count++
-	}
-	if m.autoEdit {
-		mode = config.ApprovalAutoEdit
-		count++
-	}
-	if m.fullAuto {
-		mode = config.ApprovalFullAuto
-		count++
-	}
-	if count > 1 {
-		return "", fmt.Errorf("approval mode flags are mutually exclusive")
-	}
-	if mode == "" {
-		mode = config.NormalizeApprovalMode(cfg.ApprovalMode)
-	}
-	switch mode {
-	case config.ApprovalAsk, config.ApprovalReadOnly, config.ApprovalAutoEdit, config.ApprovalFullAuto:
-		return mode, nil
-	default:
-		return "", fmt.Errorf("invalid approval mode %q", mode)
+func (c *commonFlags) toRuntimeOptions() runtime.Options {
+	return runtime.Options{
+		Workspace:     c.workspace,
+		ConfigPath:    c.configPath,
+		Provider:      c.provider,
+		Model:         c.model,
+		ApprovalMode:  c.approval,
+		SandboxMode:   c.sandboxMode,
+		NoNetwork:     c.noNet,
+		InMemoryStore: c.noSession,
+		DisableMCP:    c.noMCP,
+		TrustProject:  c.trustProject,
 	}
 }
 
-func (c *commonFlags) apply(cfg *config.Config) {
-	if c.workspace != "" {
-		cfg.Workspace = c.workspace
-	}
-	if c.maxCalls != 0 {
-		cfg.Agent.MaxLLMCalls = c.maxCalls
-	}
-}
-
-func loadConfig(c *commonFlags) (*config.Config, error) {
-	cfg, _, err := config.Load(c.configPath)
-	if err != nil {
-		return nil, err
-	}
-	c.apply(cfg)
-	if err := cfg.Validate(); err != nil {
-		return nil, err
-	}
-	return cfg, nil
-}
-
-func (c commonFlags) logger(fallback io.Writer) (*slog.Logger, func(), error) {
-	writer := fallback
-	closeLog := func() {}
-	if c.logFile != "" {
-		file, err := os.OpenFile(config.ExpandPath(c.logFile), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
-		if err != nil {
-			return nil, nil, err
-		}
-		writer = file
-		closeLog = func() { _ = file.Close() }
-	}
-	level := slog.LevelInfo
-	if c.debug {
-		level = slog.LevelDebug
-	}
-	handler := slog.NewTextHandler(writer, &slog.HandlerOptions{Level: level})
-	if c.logFile != "" {
-		return slog.New(slog.NewJSONHandler(writer, &slog.HandlerOptions{Level: level})), closeLog, nil
-	}
-	return slog.New(handler), closeLog, nil
-}
-
-const maxPromptBytes = 4 * 1024 * 1024
-
-func readPrompt(in io.Reader) (string, error) {
-	data, err := io.ReadAll(io.LimitReader(in, maxPromptBytes+1))
-	if err != nil {
-		return "", err
-	}
-	if len(data) > maxPromptBytes {
-		return "", fmt.Errorf("prompt exceeds %d bytes", maxPromptBytes)
-	}
-	return strings.TrimSpace(string(data)), nil
-}
-
-func closeRuntime(rt *agent.Runtime, exitCode *int) {
-	if err := rt.Close(); err != nil {
-		fmt.Fprintf(os.Stderr, "close runtime: %v\n", err)
-		if *exitCode == 0 {
-			*exitCode = 1
-		}
-	}
-}
-
-func runCmd(args []string) (exitCode int) {
-	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	var cf commonFlags
-	cf.register(fs)
-	var mf modeFlags
-	mf.register(fs)
-	var jsonOut, yes, deny, showThoughts, stats bool
-	var imagePaths []string
-	fs.Func("image", "attach a local image (repeatable)", func(path string) error {
-		imagePaths = append(imagePaths, path)
-		return nil
-	})
-	fs.BoolVar(&stats, "stats", false, "report elapsed time and aggregate token usage")
-	fs.BoolVar(&jsonOut, "json", false, "emit JSONL events")
-	fs.BoolVar(&yes, "yes", false, "auto-approve tools")
-	fs.BoolVar(&deny, "deny", false, "deny tools requiring approval")
-	fs.BoolVar(&showThoughts, "show-thoughts", false, "show thought events")
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return 2
-	}
-	if yes && deny {
-		fmt.Fprintln(os.Stderr, "--yes and --deny are mutually exclusive")
-		return 2
-	}
-	if cf.session != "" && cf.cont {
-		fmt.Fprintln(os.Stderr, "--session and --continue are mutually exclusive")
-		return 2
-	}
-	cfg, err := loadConfig(&cf)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "config: %v\n", err)
-		return 2
-	}
-	mode, err := mf.resolve(cfg)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "mode: %v\n", err)
-		return 2
-	}
-	if !flagWasSet(fs, "show-thoughts") {
-		showThoughts = cfg.UI.ShowThoughtsEnabled()
-	}
-	tty := term.IsTerminal(int(os.Stdin.Fd()))
-	prompt := strings.TrimSpace(strings.Join(fs.Args(), " "))
-	if prompt == "-" || prompt == "" && (!tty || len(imagePaths) == 0) {
-		if prompt == "-" && tty {
-			fmt.Fprintln(os.Stderr, "prompt '-' requires piped stdin")
-			return 2
-		}
-		if prompt == "" && tty {
-			fmt.Fprintln(os.Stderr, "prompt required (or pipe text into stdin)")
-			return 2
-		}
-		var err error
-		prompt, err = readPrompt(os.Stdin)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "read stdin: %v\n", err)
-			return 2
-		}
-	}
-	if prompt == "" && len(imagePaths) == 0 {
-		fmt.Fprintln(os.Stderr, "empty prompt")
-		return 2
-	}
-
-	if len(imagePaths) > agent.MaxImagesPerTurn {
-		fmt.Fprintf(os.Stderr, "attach no more than %d images per turn\n", agent.MaxImagesPerTurn)
-		return 2
-	}
-	images := make([]*genai.Part, 0, len(imagePaths))
-	for _, path := range imagePaths {
-		image, err := agent.LoadImage(config.ExpandPath(path))
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "image: %v\n", err)
-			return 2
-		}
-		images = append(images, image)
-	}
-
-	opts := headless.Options{
-		Out: os.Stdout, Err: os.Stderr, In: os.Stdin,
-		JSON: jsonOut, ShowThoughts: showThoughts, TTY: tty, Yes: yes, Deny: deny, Stats: stats, Images: images,
-	}
-	approver := headless.NewApprover(opts)
-	policy := permissions.NewPolicy(cfg.Permissions, mode)
-	logger, closeLog, err := cf.logger(os.Stderr)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "log: %v\n", err)
-		return 1
-	}
-	defer closeLog()
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer cancel()
-
-	rt, err := agent.New(ctx, cfg, agent.Options{
-		Profile: cf.profile, Model: cf.model, Workspace: cfg.Workspace,
-		SessionID: cf.session, Continue: cf.cont,
-		Policy: policy, Approver: approver, Logger: logger,
-	})
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "start: %v\n", err)
-		return 1
-	}
-	defer closeRuntime(rt, &exitCode)
-
-	if name, args, ok := commands.ParseInvocation(prompt); ok {
-		if cmd, found := commands.Find(rt.Commands(), name); found {
-			prompt = commands.Expand(cmd, args)
-		}
-	}
-	if err := headless.Run(ctx, rt, prompt, opts); err != nil {
-		if ctx.Err() != nil {
-			return 130
-		}
-		fmt.Fprintf(os.Stderr, "run: %v\n", err)
-		return 1
-	}
-	return 0
-}
-
-func tuiCmd(args []string) int {
+func runTUI(ctx context.Context, args []string, stderr io.Writer) int {
 	fs := flag.NewFlagSet("tui", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	var cf commonFlags
-	cf.register(fs)
-	var mf modeFlags
-	mf.register(fs)
-	var showThoughts bool
-	fs.BoolVar(&showThoughts, "show-thoughts", false, "show thought events")
+	fs.SetOutput(stderr)
+	cf := bindCommonFlags(fs)
+	sessionID := fs.String("session", "", "Resume session ID")
 	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
 		return 2
 	}
-	if cf.session != "" && cf.cont {
-		fmt.Fprintln(os.Stderr, "--session and --continue are mutually exclusive")
-		return 2
-	}
-	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
-		fmt.Fprintln(os.Stderr, "tui requires a TTY; use `goru run` instead")
-		return 2
-	}
-	cfg, err := loadConfig(&cf)
+	rt, err := runtime.New(ctx, cf.toRuntimeOptions())
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "config: %v\n", err)
-		return 2
-	}
-	mode, err := mf.resolve(cfg)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "mode: %v\n", err)
-		return 2
-	}
-	if !flagWasSet(fs, "show-thoughts") {
-		showThoughts = cfg.UI.ShowThoughtsEnabled()
-	}
-	return startTUI(cfg, cf, mode, showThoughts)
-}
-
-func startTUI(cfg *config.Config, cf commonFlags, mode string, showThoughts bool) (exitCode int) {
-	logger, closeLog, err := cf.logger(io.Discard)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "log: %v\n", err)
+		fmt.Fprintf(stderr, "init error: %v\n", err)
 		return 1
 	}
-	defer closeLog()
-	// ADK and provider libraries also use the process-wide loggers.
-	previousLogger, previousWriter, previousFlags := slog.Default(), log.Writer(), log.Flags()
-	slog.SetDefault(logger)
-	defer func() {
-		slog.SetDefault(previousLogger)
-		log.SetOutput(previousWriter)
-		log.SetFlags(previousFlags)
-	}()
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer cancel()
-
-	policy := permissions.NewPolicy(cfg.Permissions, mode)
-	holder := &tui.ProgramHolder{}
-	approver := tui.NewApprover(holder)
-	rt, err := agent.New(ctx, cfg, agent.Options{
-		Profile: cf.profile, Model: cf.model, Workspace: cfg.Workspace,
-		SessionID: cf.session, Continue: cf.cont,
-		Policy: policy, Approver: approver, Logger: logger, ShowLogWarnings: true,
-	})
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "start: %v\n", err)
-		return 1
-	}
-	defer func() {
-		cancel()
-		closeRuntime(rt, &exitCode)
-	}()
-
-	history, err := rt.History(ctx)
-	if err != nil {
-		logger.Warn("load history", "error", err)
-	}
-	history = append(history, rt.StartupNotices()...)
-	workspace := config.ExpandPath(cfg.Workspace)
-	if abs, err := filepath.Abs(workspace); err == nil {
-		workspace = abs
-	}
-	m := tui.NewModel(tui.Config{
-		Runtime: rt, Context: ctx, MCPConfig: func() (map[string]config.MCPServerConfig, error) {
-			reloaded, err := loadConfig(&cf)
-			if err != nil {
-				return nil, err
-			}
-			return reloaded.MCPServers, nil
-		}, Profile: rt.ProfileName(), ModelName: rt.ModelName(),
-		SessionID: rt.SessionID(), Workspace: workspace, ShowThoughts: showThoughts,
-		ApprovalMode: mode, History: history,
-	})
-	p := tea.NewProgram(m, tea.WithContext(ctx))
-	holder.Program = p
-	if _, err := p.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "tui: %v\n", err)
+	defer rt.Close()
+	if err := tui.Run(ctx, rt, *sessionID); err != nil {
+		fmt.Fprintf(stderr, "tui error: %v\n", err)
 		return 1
 	}
 	return 0
 }
 
-func resumeCmd(args []string) int {
-	fs := flag.NewFlagSet("resume", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	var cf commonFlags
-	cf.register(fs)
-	var mf modeFlags
-	mf.register(fs)
-	var showThoughts, last bool
-	fs.BoolVar(&showThoughts, "show-thoughts", false, "show thought events")
-	fs.BoolVar(&last, "last", false, "resume the most recent session")
+func runHeadless(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	cf := bindCommonFlags(fs)
+	promptFlag := fs.String("p", "", "Prompt to execute")
+	promptLong := fs.String("prompt", "", "Prompt to execute")
+	sessionID := fs.String("session", "", "Session ID")
+	outputFmt := fs.String("output-format", "text", "Output format: text | json | stream-json")
+	outputFile := fs.String("output-file", "", "Write final output atomically to file")
+	outputSchema := fs.String("output-schema", "", "Validate final output as JSON")
 	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
 		return 2
 	}
-	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
-		fmt.Fprintln(os.Stderr, "resume requires a TTY; use `goru run --session ID` instead")
+	prompt := cmp.Or(*promptFlag, *promptLong, strings.Join(fs.Args(), " "))
+	if strings.TrimSpace(prompt) == "" {
+		data, _ := io.ReadAll(stdin)
+		prompt = strings.TrimSpace(string(data))
+	}
+	if prompt == "" {
+		fmt.Fprintln(stderr, "error: prompt is required (pass -p \"...\" or pipe stdin)")
 		return 2
 	}
-	id := strings.TrimSpace(strings.Join(fs.Args(), " "))
-	if last && id != "" {
-		fmt.Fprintln(os.Stderr, "--last and an explicit session ID are mutually exclusive")
-		return 2
-	}
-	if id != "" {
-		cf.session = id
-	} else {
-		cf.cont = true
-	}
-	cfg, err := loadConfig(&cf)
+	rt, err := runtime.New(ctx, cf.toRuntimeOptions())
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "config: %v\n", err)
-		return 2
-	}
-	mode, err := mf.resolve(cfg)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "mode: %v\n", err)
-		return 2
-	}
-	if !flagWasSet(fs, "show-thoughts") {
-		showThoughts = cfg.UI.ShowThoughtsEnabled()
-	}
-	return startTUI(cfg, cf, mode, showThoughts)
-}
-
-func reviewCmd(args []string) (exitCode int) {
-	fs := flag.NewFlagSet("review", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	var cf commonFlags
-	cf.register(fs)
-	var base string
-	var jsonOut bool
-	fs.StringVar(&base, "base", "", "diff against a git revision instead of the working tree")
-	fs.BoolVar(&jsonOut, "json", false, "emit JSONL events")
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return 2
-	}
-	cfg, err := loadConfig(&cf)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "config: %v\n", err)
-		return 2
-	}
-	workspace := config.ExpandPath(cfg.Workspace)
-	if abs, err := filepath.Abs(workspace); err == nil {
-		workspace = abs
-	}
-	logger, closeLog, err := cf.logger(os.Stderr)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "log: %v\n", err)
+		fmt.Fprintf(stderr, "init error: %v\n", err)
 		return 1
 	}
-	defer closeLog()
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer cancel()
-	var result tools.GitResult
-	if base == "" {
-		result, err = tools.GitWorkingTreeDiff(ctx, workspace)
-	} else {
-		result, err = tools.GitDiff(ctx, workspace, base, "", false)
-	}
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "review: %v\n", err)
-		return 1
-	}
-	if strings.TrimSpace(result.Output) == "" {
-		const message = "no changes to review"
-		if jsonOut {
-			err = jsonv2.MarshalWrite(os.Stdout, struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			}{Type: "notice", Text: message})
-			if err == nil {
-				_, err = fmt.Fprintln(os.Stdout)
-			}
-		} else {
-			_, err = fmt.Fprintln(os.Stdout, message)
-		}
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "review: %v\n", err)
-			return 1
-		}
-		return 0
-	}
-	prompt := "Review the following git diff for correctness, risks, regressions, and missing tests. Be concise and cite file paths.\n\n```diff\n" + result.Output + "\n```\n"
-	opts := headless.Options{Out: os.Stdout, Err: os.Stderr, In: os.Stdin, JSON: jsonOut, TTY: term.IsTerminal(int(os.Stdin.Fd()))}
-	approver := headless.NewApprover(opts)
-	policy := permissions.NewPolicy(cfg.Permissions, config.ApprovalReadOnly)
-	rt, err := agent.New(ctx, cfg, agent.Options{
-		Profile: cf.profile, Model: cf.model, Workspace: workspace,
-		SessionID: cf.session, Continue: cf.cont,
-		Policy: policy, Approver: approver, Logger: logger,
+	defer rt.Close()
+	_, err = headless.Run(ctx, rt, headless.Options{
+		SessionID:    *sessionID,
+		Prompt:       prompt,
+		OutputFormat: *outputFmt,
+		OutputFile:   *outputFile,
+		OutputSchema: *outputSchema,
+		ShowThoughts: rt.Config.ShowThoughts,
+		Stdin:        stdin,
+		Stdout:       stdout,
+		Stderr:       stderr,
 	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "start: %v\n", err)
-		return 1
-	}
-	defer closeRuntime(rt, &exitCode)
-	if err := headless.Run(ctx, rt, prompt, opts); err != nil {
-		if ctx.Err() != nil {
-			return 130
-		}
-		fmt.Fprintf(os.Stderr, "review: %v\n", err)
+		fmt.Fprintf(stderr, "run error: %v\n", err)
 		return 1
 	}
 	return 0
 }
 
-func writeInitialConfig(path string, content io.Reader, force bool) (err error) {
-	var file *os.File
-	if force {
-		file, err = os.CreateTemp(filepath.Dir(path), ".goru-config-*")
-	} else {
-		file, err = os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
-	}
-	if err != nil {
-		return err
-	}
-	if force {
-		defer func() {
-			if cleanupErr := os.Remove(file.Name()); cleanupErr != nil && !errors.Is(cleanupErr, os.ErrNotExist) {
-				err = errors.Join(err, fmt.Errorf("remove temporary config: %w", cleanupErr))
-			}
-		}()
-	}
-	_, writeErr := io.Copy(file, content)
-	if err := errors.Join(writeErr, file.Close()); err != nil {
-		return err
-	}
-	if force {
-		return os.Rename(file.Name(), path)
-	}
-	return nil
-}
-
-func configCmd(args []string) int {
-	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: goru config init|show")
+func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	cf := bindCommonFlags(fs)
+	host := fs.String("host", "", "Bind host (default 127.0.0.1)")
+	port := fs.Int("port", 0, "Bind port (default 4096)")
+	token := fs.String("token", "", "Bearer auth token (auto-generated if binding non-loopback)")
+	noWeb := fs.Bool("no-web", false, "Disable embedded Web Terminal UI")
+	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	switch args[0] {
-	case "init":
-		fs := flag.NewFlagSet("config init", flag.ContinueOnError)
-		fs.SetOutput(os.Stderr)
-		path := ""
-		force := false
-		fs.StringVar(&path, "path", "", "config path")
-		fs.BoolVar(&force, "force", false, "overwrite existing file")
-		if err := fs.Parse(args[1:]); err != nil {
-			if errors.Is(err, flag.ErrHelp) {
-				return 0
-			}
-			return 2
-		}
-		if path == "" {
-			path = config.DefaultPath()
-		}
-		path = config.ExpandPath(path)
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			fmt.Fprintf(os.Stderr, "create config dir: %v\n", err)
-			return 1
-		}
-		err := writeInitialConfig(path, strings.NewReader(config.ExampleJSON), force)
-		if !force && errors.Is(err, os.ErrExist) {
-			fmt.Fprintf(os.Stderr, "refusing to overwrite %s (use --force)\n", path)
-			return 2
-		}
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "write config: %v\n", err)
-			return 1
-		}
-		fmt.Println(path)
+
+	rt, err := runtime.New(ctx, cf.toRuntimeOptions())
+	if err != nil {
+		fmt.Fprintf(stderr, "init error: %v\n", err)
+		return 1
+	}
+	defer rt.Close()
+
+	bindHost := cmp.Or(*host, rt.Config.Server.Host, "127.0.0.1")
+	bindPort := cmp.Or(*port, rt.Config.Server.Port, 4096)
+	authToken := cmp.Or(*token, os.Getenv("GORU_SERVE_TOKEN"), rt.Config.Server.BearerToken)
+	if authToken == "" && bindHost != "127.0.0.1" && bindHost != "localhost" {
+		buf := make([]byte, 24)
+		_, _ = rand.Read(buf)
+		authToken = hex.EncodeToString(buf)
+	}
+
+	apiSrv := httpapi.NewServer(rt, authToken, !*noWeb && rt.Config.Server.EnableWebUI)
+	addr := fmt.Sprintf("%s:%d", bindHost, bindPort)
+	httpSrv := &http.Server{
+		Addr:              addr,
+		Handler:           apiSrv.Handler(),
+		ReadHeaderTimeout: 15 * time.Second,
+	}
+
+	go func() {
+		<-ctx.Done()
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = httpSrv.Shutdown(shutCtx)
+	}()
+
+	urlStr := fmt.Sprintf("http://%s", addr)
+	if authToken != "" {
+		fmt.Fprintf(stdout, "Goru Agent Server listening on %s\n", urlStr)
+		fmt.Fprintf(stdout, "Web Terminal UI: %s/#token=%s\n", urlStr, authToken)
+	} else {
+		fmt.Fprintf(stdout, "Goru Agent Server + Web Terminal UI listening on %s\n", urlStr)
+	}
+
+	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		fmt.Fprintf(stderr, "serve error: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func runRPC(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("rpc", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	cf := bindCommonFlags(fs)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	rt, err := runtime.New(ctx, cf.toRuntimeOptions())
+	if err != nil {
+		fmt.Fprintf(stderr, "init error: %v\n", err)
+		return 1
+	}
+	defer rt.Close()
+	if err := rpc.NewServer(rt, stdin, stdout).Serve(ctx); err != nil {
+		fmt.Fprintf(stderr, "rpc error: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func runACP(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("acp", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	cf := bindCommonFlags(fs)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	rt, err := runtime.New(ctx, cf.toRuntimeOptions())
+	if err != nil {
+		fmt.Fprintf(stderr, "init error: %v\n", err)
+		return 1
+	}
+	defer rt.Close()
+	if err := acp.NewServer(rt, stdin, stdout).Serve(ctx); err != nil {
+		fmt.Fprintf(stderr, "acp error: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	cf := bindCommonFlags(fs)
+	asJSON := fs.Bool("json", false, "Output JSON")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	rt, err := runtime.New(ctx, cf.toRuntimeOptions())
+	if err != nil {
+		fmt.Fprintf(stderr, "init error: %v\n", err)
+		return 1
+	}
+	defer rt.Close()
+	rep := rt.Doctor()
+	if *asJSON {
+		b, _ := json.Marshal(rep)
+		fmt.Fprintln(stdout, string(b))
 		return 0
-	case "show":
-		fs := flag.NewFlagSet("config show", flag.ContinueOnError)
-		fs.SetOutput(os.Stderr)
-		var cf commonFlags
-		cf.register(fs)
-		if err := fs.Parse(args[1:]); err != nil {
-			if errors.Is(err, flag.ErrHelp) {
-				return 0
-			}
-			return 2
-		}
-		cfg, err := loadConfig(&cf)
+	}
+	fmt.Fprintf(stdout, "Goru Doctor (v%s)\n", Version)
+	fmt.Fprintf(stdout, "  Workspace:        %s (trusted=%v)\n", rep.Workspace, rep.TrustedWorkspace)
+	fmt.Fprintf(stdout, "  Provider/Model:   %s / %s (key=%v)\n", rep.Provider, rep.Model, rep.APIKeyConfigured)
+	fmt.Fprintf(stdout, "  Approval Mode:    %s\n", rep.ApprovalMode)
+	fmt.Fprintf(stdout, "  OS Sandbox:       %s (available=%v, mode=%s)\n", rep.Sandbox.Backend, rep.Sandbox.Available, rep.Sandbox.Mode)
+	fmt.Fprintf(stdout, "  agent-browser:    available=%v %s\n", rep.BrowserAvailable, rep.BrowserPath)
+	fmt.Fprintf(stdout, "  Tools:            %d active, %d deferred\n", rep.ActiveTools, rep.DeferredTools)
+	fmt.Fprintf(stdout, "  Skills:           %d\n", rep.SkillsCount)
+	fmt.Fprintf(stdout, "  MoeJS Plugins:    %d\n", len(rep.Plugins))
+	fmt.Fprintf(stdout, "  MCP Servers:      %d\n", len(rep.MCPServers))
+	return 0
+}
+
+func runSessions(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("sessions", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	cf := bindCommonFlags(fs)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	rt, err := runtime.New(ctx, cf.toRuntimeOptions())
+	if err != nil {
+		fmt.Fprintf(stderr, "init error: %v\n", err)
+		return 1
+	}
+	defer rt.Close()
+	rest := fs.Args()
+	sub := "list"
+	if len(rest) > 0 {
+		sub = rest[0]
+	}
+	switch sub {
+	case "list":
+		list, err := rt.Store.ListSessions(ctx, 50)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "config: %v\n", err)
-			return 2
-		}
-		b, err := cfg.RedactedJSON()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "marshal config: %v\n", err)
+			fmt.Fprintf(stderr, "error: %v\n", err)
 			return 1
 		}
-		fmt.Println(string(b))
-		return 0
+		for _, s := range list {
+			fmt.Fprintf(stdout, "%s  %-10s  %-22s  %s\n", s.ID, s.Provider, s.Model, s.Title)
+		}
+	case "delete":
+		if len(rest) < 2 {
+			fmt.Fprintln(stderr, "usage: goru sessions delete <session_id>")
+			return 2
+		}
+		if err := rt.Store.DeleteSession(ctx, rest[1]); err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "Deleted session %s\n", rest[1])
+	case "fork":
+		if len(rest) < 2 {
+			fmt.Fprintln(stderr, "usage: goru sessions fork <session_id>")
+			return 2
+		}
+		f, err := rt.Engine.Fork(ctx, rest[1], "", "")
+		if err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "Forked session: %s\n", f.ID)
+	case "rewind":
+		if len(rest) < 3 {
+			fmt.Fprintln(stderr, "usage: goru sessions rewind <session_id> <message_id>")
+			return 2
+		}
+		n, err := rt.Engine.Rewind(ctx, rest[1], rest[2])
+		if err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "Rewound session %s (restored %d files)\n", rest[1], n)
 	default:
-		fmt.Fprintln(os.Stderr, "usage: goru config init|show")
+		fmt.Fprintf(stderr, "unknown sessions subcommand %q\n", sub)
 		return 2
 	}
+	return 0
 }
 
-func commandsCmd(args []string) int {
-	if len(args) == 0 || args[0] != "list" {
-		fmt.Fprintln(os.Stderr, "usage: goru commands list")
+func runAudit(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("audit", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	cf := bindCommonFlags(fs)
+	sid := fs.String("session", "", "Filter by session ID")
+	limit := fs.Int("limit", 50, "Max events")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	fs := flag.NewFlagSet("commands list", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	var cf commonFlags
-	cf.register(fs)
-	if err := fs.Parse(args[1:]); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return 2
-	}
-	cfg, err := loadConfig(&cf)
+	rt, err := runtime.New(ctx, cf.toRuntimeOptions())
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "config: %v\n", err)
-		return 2
-	}
-	list, warnings, err := commands.Discover(workspacePath(cfg.Workspace), cfg.Context.CommandsDirs, cfg.Context.MaxSkillBytes)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "commands: %v\n", err)
+		fmt.Fprintf(stderr, "init error: %v\n", err)
 		return 1
 	}
-	for _, warning := range warnings {
-		fmt.Fprintf(os.Stderr, "warning: %s\n", warning)
+	defer rt.Close()
+	events, err := rt.Store.ListAudit(ctx, *sid, *limit)
+	if err != nil {
+		fmt.Fprintf(stderr, "audit error: %v\n", err)
+		return 1
 	}
-	if len(list) == 0 {
-		fmt.Println("no custom commands")
+	if *asJSON {
+		b, _ := json.Marshal(events)
+		fmt.Fprintln(stdout, string(b))
 		return 0
 	}
-	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "COMMAND\tARGUMENTS\tDESCRIPTION\tPATH")
-	for _, cmd := range list {
-		fmt.Fprintf(tw, "/%s\t%s\t%s\t%s\n", cmd.Name, cmd.ArgumentHint, cmd.Description, cmd.Path)
+	for _, a := range events {
+		fmt.Fprintf(stdout, "%s  %-10s  %-20s  %-12s  risk=%-5s  session=%s\n",
+			a.Timestamp.Format(time.RFC3339), a.Category, a.Action, a.Outcome, a.RiskLevel, a.SessionID[:min(8, len(a.SessionID))])
 	}
-	_ = tw.Flush()
 	return 0
 }
 
-func agentsCmd(args []string) int {
-	if len(args) == 0 || args[0] != "list" {
-		fmt.Fprintln(os.Stderr, "usage: goru agents list")
+func runInspect(ctx context.Context, what string, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet(what, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	cf := bindCommonFlags(fs)
+	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	fs := flag.NewFlagSet("agents list", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	var cf commonFlags
-	cf.register(fs)
-	if err := fs.Parse(args[1:]); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return 2
-	}
-	cfg, err := loadConfig(&cf)
+	rt, err := runtime.New(ctx, cf.toRuntimeOptions())
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "config: %v\n", err)
-		return 2
-	}
-	list, warnings, err := subagents.Discover(workspacePath(cfg.Workspace), cfg.Context.AgentsDirs, cfg.Context.MaxSkillBytes)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "agents: %v\n", err)
+		fmt.Fprintf(stderr, "init error: %v\n", err)
 		return 1
 	}
-	for _, warning := range warnings {
-		fmt.Fprintf(os.Stderr, "warning: %s\n", warning)
-	}
-	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "NAME\tKIND\tTOOLS\tDESCRIPTION\tPATH")
-	for _, def := range list {
-		kind := "custom"
-		path := def.Path
-		if def.BuiltIn {
-			kind = "builtin"
-			path = "-"
+	defer rt.Close()
+	switch what {
+	case "mcp":
+		for _, s := range rt.MCP.Status() {
+			fmt.Fprintf(stdout, "%-18s  transport=%-6s  connected=%-5v  tools=%d  %s\n", s.Name, s.Transport, s.Connected, s.ToolCount, s.Error)
 		}
-		tools := strings.Join(def.Tools, ",")
-		if tools == "" {
-			tools = "all"
+	case "skills":
+		for _, s := range rt.Skills.List() {
+			fmt.Fprintf(stdout, "%-20s  %s (%s)\n", s.Name, s.Description, s.Path)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", def.Name, kind, tools, def.Description, path)
+	case "plugins":
+		for _, p := range rt.Plugins.List() {
+			fmt.Fprintf(stdout, "%-18s  tools=%v  hooks=%v  cmds=%v  %s\n", p.Name, p.Tools, p.Hooks, p.Commands, p.Error)
+		}
 	}
-	_ = tw.Flush()
 	return 0
 }
 
-func workspacePath(p string) string {
-	p = config.ExpandPath(p)
-	if abs, err := filepath.Abs(p); err == nil {
-		return abs
-	}
-	return p
-}
+func printHelp(w io.Writer) {
+	fmt.Fprintf(w, `Goru v%s — Unified Go Agent Kernel & Terminal Coding CLI
 
-func flagWasSet(fs *flag.FlagSet, name string) bool {
-	found := false
-	fs.Visit(func(f *flag.Flag) {
-		if f.Name == name {
-			found = true
-		}
-	})
-	return found
+Usage:
+  goru                          Launch interactive Terminal Coding TUI
+  goru login                    Interactive provider setup (DeepSeek / OpenAI / Anthropic)
+  goru -p "prompt" [flags]      Headless one-shot execution (text / json / stream-json)
+  goru run [flags] "prompt"     Headless one-shot execution
+  goru serve [flags]            HTTP + SSE + WebSocket Agent Server + Embedded Web Terminal UI
+  goru rpc [flags]              Bidirectional JSON-RPC 2.0 over stdio (for Python SDK)
+  goru acp [flags]              Agent Client Protocol (ACP v1/v2) over stdio (Zed/editors)
+  goru doctor [--json]          Check providers, OS sandbox, agent-browser, tools, MCP, plugins
+  goru trust [path]             Trust project-local .goru config/plugins/MCP
+  goru sessions <subcommand>    list | fork | rewind | delete
+  goru audit [flags]            Inspect append-only security audit log
+  goru mcp | skills | plugins   Inspect configured MCP servers, Agent Skills, MoeJS plugins
+
+Providers (configure with `+"`goru login`"+` or env vars):
+  deepseek (%s), openai (%s), anthropic (%s)
+`, Version, config.BuiltinProviders[0].EnvVar, config.BuiltinProviders[1].EnvVar, config.BuiltinProviders[2].EnvVar)
 }

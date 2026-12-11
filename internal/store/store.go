@@ -1,0 +1,52 @@
+package store
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+
+	"github.com/zhimoe/goru/internal/protocol"
+)
+
+var ErrNotFound = errors.New("store: not found")
+
+// Store abstracts persistence for sessions, tree-structured messages, content-addressed
+// file snapshots (for rewind), turn traces, and security audit logs.
+type Store interface {
+	Close() error
+
+	// Sessions
+	CreateSession(ctx context.Context, s protocol.Session) error
+	GetSession(ctx context.Context, id string) (protocol.Session, error)
+	ListSessions(ctx context.Context, limit int) ([]protocol.Session, error)
+	UpdateSession(ctx context.Context, s protocol.Session) error
+	DeleteSession(ctx context.Context, id string) error
+
+	// Messages (append-only tree via ParentID)
+	AppendMessage(ctx context.Context, msg protocol.Message) error
+	GetMessage(ctx context.Context, id string) (protocol.Message, error)
+	ListMessages(ctx context.Context, sessionID string) ([]protocol.Message, error)
+	// ListBranch returns messages from root to headID (or session.HeadEventID if headID == "").
+	ListBranch(ctx context.Context, sessionID string, headID string) ([]protocol.Message, error)
+
+	// Content-addressed blobs & file snapshots for crash-safe rewind
+	PutBlob(ctx context.Context, data []byte) (string, error)
+	GetBlob(ctx context.Context, hash string) ([]byte, error)
+	SaveFileSnapshot(ctx context.Context, snap protocol.FileSnapshot) error
+	ListFileSnapshots(ctx context.Context, sessionID string) ([]protocol.FileSnapshot, error)
+
+	// Observability traces
+	SaveTrace(ctx context.Context, trace protocol.TurnTrace) error
+	ListTraces(ctx context.Context, sessionID string, limit int) ([]protocol.TurnTrace, error)
+
+	// Security audit log
+	AppendAudit(ctx context.Context, evt protocol.AuditEvent) error
+	ListAudit(ctx context.Context, sessionID string, limit int) ([]protocol.AuditEvent, error)
+}
+
+// HashBytes returns the hex SHA-256 digest of data.
+func HashBytes(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}

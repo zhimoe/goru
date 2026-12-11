@@ -1,0 +1,265 @@
+package security
+
+import (
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/bmatcuk/doublestar/v4"
+	"github.com/zhimoe/goru/internal/config"
+	"github.com/zhimoe/goru/internal/protocol"
+)
+
+// Decision is the result of evaluating PolicyEngine on a tool call.
+type Decision string
+
+const (
+	DecisionAllow Decision = "allow"
+	DecisionAsk   Decision = "ask"
+	DecisionDeny  Decision = "deny"
+)
+
+var dangerousShellSubstrings = []string{
+	"rm -rf /",
+	"rm -fr /",
+	"mkfs.",
+	"dd if=",
+	":(){:|:&};:",
+	"chmod -r 777 /",
+	"shutdown ",
+	"reboot",
+}
+
+// PolicyEngine evaluates tool calls against permission modes, rules, protected paths, and session grants.
+type PolicyEngine struct {
+	mu            sync.RWMutex
+	mode          string
+	workspace     string
+	allowRules    []string
+	askRules      []string
+	denyRules     []string
+	protected     []string
+	sessionGrants map[string]bool
+}
+
+func NewPolicyEngine(workspace string, cfg config.PermissionsConfig) *PolicyEngine {
+	absWS, _ := filepath.Abs(workspace)
+	mode := cfg.Mode
+	if mode == "" {
+		mode = "ask"
+	}
+	protected := make([]string, 0, len(cfg.ProtectedPaths))
+	for _, p := range cfg.ProtectedPaths {
+		protected = append(protected, config.ExpandHome(p))
+	}
+	return &PolicyEngine{
+		mode:          mode,
+		workspace:     absWS,
+		allowRules:    slices.Clone(cfg.Allow),
+		askRules:      slices.Clone(cfg.Ask),
+		denyRules:     slices.Clone(cfg.Deny),
+		protected:     protected,
+		sessionGrants: make(map[string]bool),
+	}
+}
+
+func (p *PolicyEngine) Mode() string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.mode
+}
+
+func (p *PolicyEngine) SetMode(mode string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.mode = mode
+}
+
+func (p *PolicyEngine) GrantSession(toolName string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.sessionGrants[toolName] = true
+}
+
+// Evaluate determines whether a tool call is allowed, denied, or requires human approval.
+func (p *PolicyEngine) Evaluate(toolName, riskLevel string, args map[string]any) (Decision, string) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
+	// 1. Check protected paths on write/exec tools.
+	if riskLevel == protocol.RiskWrite || riskLevel == protocol.RiskExec {
+		if target := extractPathArg(args); target != "" && p.isProtectedPath(target) {
+			return DecisionDeny, "target path is protected: " + target
+		}
+	}
+
+	// 2. Check dangerous shell commands.
+	if toolName == "run_command" {
+		if cmd, _ := args["command"].(string); cmd != "" {
+			lower := strings.ToLower(cmd)
+			for _, bad := range dangerousShellSubstrings {
+				if strings.Contains(lower, bad) {
+					return DecisionDeny, "command matches dangerous blocklist: " + bad
+				}
+			}
+		}
+	}
+
+	// 3. Explicit deny > ask > allow rules.
+	if matchesAnyRule(p.denyRules, toolName, args) {
+		return DecisionDeny, "matched deny rule"
+	}
+	if matchesAnyRule(p.askRules, toolName, args) {
+		return DecisionAsk, "matched ask rule"
+	}
+	if matchesAnyRule(p.allowRules, toolName, args) {
+		// Never auto-allow shell command substitution via simple prefix rule.
+		if toolName == "run_command" {
+			if cmd, _ := args["command"].(string); strings.Contains(cmd, "$(") || strings.Contains(cmd, "`") {
+				return DecisionAsk, "command contains subshell substitution"
+			}
+		}
+		return DecisionAllow, "matched allow rule"
+	}
+
+	// 4. Mode-based evaluation.
+	switch p.mode {
+	case "full-auto", "yolo":
+		return DecisionAllow, "full-auto mode"
+	case "read-only":
+		if riskLevel == protocol.RiskRead {
+			return DecisionAllow, "read-only mode allows read tools"
+		}
+		return DecisionDeny, "read-only mode blocks mutating/exec tools"
+	case "auto-edit":
+		if riskLevel == protocol.RiskRead || riskLevel == protocol.RiskWrite {
+			// Still ask if writing outside workspace.
+			if riskLevel == protocol.RiskWrite && !p.isInsideWorkspace(extractPathArg(args)) {
+				return DecisionAsk, "write target outside workspace"
+			}
+			return DecisionAllow, "auto-edit mode"
+		}
+		if p.sessionGrants[toolName] {
+			return DecisionAllow, "session grant"
+		}
+		return DecisionAsk, "exec requires approval in auto-edit mode"
+	default: // "ask"
+		if riskLevel == protocol.RiskRead {
+			return DecisionAllow, "read-only tool"
+		}
+		if p.sessionGrants[toolName] {
+			return DecisionAllow, "session grant"
+		}
+		return DecisionAsk, "approval required"
+	}
+}
+
+func (p *PolicyEngine) isProtectedPath(target string) bool {
+	abs := target
+	if !filepath.IsAbs(abs) && p.workspace != "" {
+		abs = filepath.Join(p.workspace, target)
+	}
+	abs = filepath.Clean(config.ExpandHome(abs))
+	for _, pat := range p.protected {
+		if ok, _ := doublestar.PathMatch(pat, abs); ok {
+			return true
+		}
+		if rel, err := filepath.Rel(p.workspace, abs); err == nil {
+			if ok, _ := doublestar.PathMatch(pat, rel); ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (p *PolicyEngine) isInsideWorkspace(target string) bool {
+	if target == "" || p.workspace == "" {
+		return true
+	}
+	abs := target
+	if !filepath.IsAbs(abs) {
+		abs = filepath.Join(p.workspace, target)
+	}
+	abs = filepath.Clean(abs)
+	rel, err := filepath.Rel(p.workspace, abs)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func extractPathArg(args map[string]any) string {
+	for _, k := range []string{"path", "file_path", "destination", "dst", "target"} {
+		if v, ok := args[k].(string); ok && v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func matchesAnyRule(rules []string, toolName string, args map[string]any) bool {
+	for _, r := range rules {
+		r = strings.TrimSpace(r)
+		if r == "" {
+			continue
+		}
+		if r == toolName || r == "*" {
+			return true
+		}
+		// Pattern syntax: toolName(pattern)
+		if open := strings.IndexByte(r, '('); open > 0 && strings.HasSuffix(r, ")") {
+			rTool := r[:open]
+			pat := r[open+1 : len(r)-1]
+			if rTool != toolName {
+				continue
+			}
+			if toolName == "run_command" {
+				cmd, _ := args["command"].(string)
+				if matchCompoundShell(cmd, pat) {
+					return true
+				}
+			} else if target := extractPathArg(args); target != "" {
+				if ok, _ := doublestar.PathMatch(pat, target); ok {
+					return true
+				}
+			} else if urlStr, _ := args["url"].(string); urlStr != "" {
+				if strings.Contains(urlStr, pat) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// matchCompoundShell requires EVERY subcommand separated by &&, ||, ;, or | to match prefix pat.
+func matchCompoundShell(cmd, pat string) bool {
+	parts := splitShellSegments(cmd)
+	if len(parts) == 0 {
+		return false
+	}
+	for _, seg := range parts {
+		seg = strings.TrimSpace(seg)
+		if seg == "" {
+			continue
+		}
+		if !strings.HasPrefix(seg, pat) {
+			return false
+		}
+	}
+	return true
+}
+
+func splitShellSegments(cmd string) []string {
+	replacer := strings.NewReplacer("&&", "\n", "||", "\n", ";", "\n", "|", "\n")
+	raw := replacer.Replace(cmd)
+	var out []string
+	for line := range strings.SplitSeq(raw, "\n") {
+		if t := strings.TrimSpace(line); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}

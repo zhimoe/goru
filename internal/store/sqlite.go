@@ -1,0 +1,529 @@
+package store
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"time"
+
+	"github.com/zhimoe/goru/internal/protocol"
+	_ "modernc.org/sqlite"
+)
+
+const sqliteSchema = `
+CREATE TABLE IF NOT EXISTS sessions (
+	id TEXT PRIMARY KEY,
+	title TEXT NOT NULL DEFAULT '',
+	workspace TEXT NOT NULL DEFAULT '',
+	provider TEXT NOT NULL DEFAULT '',
+	model TEXT NOT NULL DEFAULT '',
+	head_event_id TEXT NOT NULL DEFAULT '',
+	parent_session TEXT NOT NULL DEFAULT '',
+	agent_profile TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS messages (
+	id TEXT PRIMARY KEY,
+	parent_id TEXT NOT NULL DEFAULT '',
+	session_id TEXT NOT NULL,
+	role TEXT NOT NULL,
+	content TEXT NOT NULL DEFAULT '',
+	thinking TEXT NOT NULL DEFAULT '',
+	images_json TEXT NOT NULL DEFAULT '',
+	tool_calls_json TEXT NOT NULL DEFAULT '',
+	tool_result_json TEXT NOT NULL DEFAULT '',
+	kind TEXT NOT NULL DEFAULT '',
+	metadata_json TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, created_at);
+
+CREATE TABLE IF NOT EXISTS blobs (
+	hash TEXT PRIMARY KEY,
+	data BLOB NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS file_snapshots (
+	id TEXT PRIMARY KEY,
+	session_id TEXT NOT NULL,
+	message_id TEXT NOT NULL,
+	path TEXT NOT NULL,
+	before_hash TEXT NOT NULL DEFAULT '',
+	before_exist INTEGER NOT NULL DEFAULT 0,
+	after_hash TEXT NOT NULL DEFAULT '',
+	after_exist INTEGER NOT NULL DEFAULT 0,
+	created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_snapshots_session ON file_snapshots(session_id, created_at);
+
+CREATE TABLE IF NOT EXISTS traces (
+	turn_id TEXT PRIMARY KEY,
+	session_id TEXT NOT NULL,
+	payload_json TEXT NOT NULL,
+	started_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_traces_session ON traces(session_id, started_at DESC);
+
+CREATE TABLE IF NOT EXISTS audit_events (
+	id TEXT PRIMARY KEY,
+	timestamp TEXT NOT NULL,
+	session_id TEXT NOT NULL DEFAULT '',
+	turn_id TEXT NOT NULL DEFAULT '',
+	category TEXT NOT NULL,
+	action TEXT NOT NULL,
+	outcome TEXT NOT NULL,
+	risk_level TEXT NOT NULL DEFAULT '',
+	actor TEXT NOT NULL DEFAULT '',
+	target TEXT NOT NULL DEFAULT '',
+	sandbox_mode TEXT NOT NULL DEFAULT '',
+	details_json TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_audit_time ON audit_events(timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_session ON audit_events(session_id, timestamp DESC);
+`
+
+// SQLiteStore persists sessions, messages, snapshots, traces, and audit events in SQLite.
+type SQLiteStore struct {
+	db *sql.DB
+}
+
+func NewSQLite(dbPath string) (*SQLiteStore, error) {
+	if dbPath != ":memory:" {
+		if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+			return nil, fmt.Errorf("mkdir db dir: %w", err)
+		}
+	}
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
+	// SQLite handles single-writer best with bounded pool + WAL + busy_timeout.
+	db.SetMaxOpenConns(4)
+	for _, pragma := range []string{
+		"PRAGMA journal_mode=WAL;",
+		"PRAGMA busy_timeout=5000;",
+		"PRAGMA synchronous=NORMAL;",
+		"PRAGMA foreign_keys=ON;",
+	} {
+		if _, err := db.Exec(pragma); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("exec %s: %w", pragma, err)
+		}
+	}
+	if _, err := db.Exec(sqliteSchema); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate sqlite schema: %w", err)
+	}
+	return &SQLiteStore{db: db}, nil
+}
+
+func (s *SQLiteStore) Close() error {
+	if s.db == nil {
+		return nil
+	}
+	return s.db.Close()
+}
+
+func (s *SQLiteStore) CreateSession(ctx context.Context, sess protocol.Session) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO sessions (id, title, workspace, provider, model, head_event_id, parent_session, agent_profile, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		sess.ID, sess.Title, sess.Workspace, sess.Provider, sess.Model,
+		sess.HeadEventID, sess.ParentSession, sess.AgentProfile,
+		sess.CreatedAt.UTC().Format(time.RFC3339Nano),
+		sess.UpdatedAt.UTC().Format(time.RFC3339Nano),
+	)
+	return err
+}
+
+func (s *SQLiteStore) GetSession(ctx context.Context, id string) (protocol.Session, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT id, title, workspace, provider, model, head_event_id, parent_session, agent_profile, created_at, updated_at
+		 FROM sessions WHERE id = ?`, id)
+	return scanSession(row)
+}
+
+func (s *SQLiteStore) ListSessions(ctx context.Context, limit int) ([]protocol.Session, error) {
+	query := `SELECT id, title, workspace, provider, model, head_event_id, parent_session, agent_profile, created_at, updated_at
+	          FROM sessions ORDER BY updated_at DESC`
+	var args []any
+	if limit > 0 {
+		query += " LIMIT ?"
+		args = append(args, limit)
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []protocol.Session
+	for rows.Next() {
+		sess, err := scanSession(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sess)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) UpdateSession(ctx context.Context, sess protocol.Session) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE sessions SET title=?, workspace=?, provider=?, model=?, head_event_id=?, parent_session=?, agent_profile=?, updated_at=?
+		 WHERE id=?`,
+		sess.Title, sess.Workspace, sess.Provider, sess.Model,
+		sess.HeadEventID, sess.ParentSession, sess.AgentProfile,
+		sess.UpdatedAt.UTC().Format(time.RFC3339Nano), sess.ID,
+	)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLiteStore) DeleteSession(ctx context.Context, id string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		`DELETE FROM messages WHERE session_id = ?`,
+		`DELETE FROM file_snapshots WHERE session_id = ?`,
+		`DELETE FROM traces WHERE session_id = ?`,
+		`DELETE FROM sessions WHERE id = ?`,
+	} {
+		if _, err := tx.ExecContext(ctx, q, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *SQLiteStore) AppendMessage(ctx context.Context, msg protocol.Message) error {
+	var imgJSON, tcJSON, trJSON, metaJSON string
+	if len(msg.Images) > 0 {
+		b, err := json.Marshal(msg.Images)
+		if err != nil {
+			return err
+		}
+		imgJSON = string(b)
+	}
+	if len(msg.ToolCalls) > 0 {
+		b, err := json.Marshal(msg.ToolCalls)
+		if err != nil {
+			return err
+		}
+		tcJSON = string(b)
+	}
+	if msg.ToolRes != nil {
+		b, err := json.Marshal(msg.ToolRes)
+		if err != nil {
+			return err
+		}
+		trJSON = string(b)
+	}
+	if len(msg.Metadata) > 0 {
+		b, err := json.Marshal(msg.Metadata)
+		if err != nil {
+			return err
+		}
+		metaJSON = string(b)
+	}
+	ts := msg.CreatedAt.UTC().Format(time.RFC3339Nano)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx,
+		`INSERT INTO messages (id, parent_id, session_id, role, content, thinking, images_json, tool_calls_json, tool_result_json, kind, metadata_json, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		msg.ID, msg.ParentID, msg.SessionID, string(msg.Role), msg.Content, msg.Thinking,
+		imgJSON, tcJSON, trJSON, msg.Kind, metaJSON, ts,
+	)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx,
+		`UPDATE sessions SET head_event_id = ?, updated_at = ? WHERE id = ?`,
+		msg.ID, ts, msg.SessionID,
+	)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *SQLiteStore) GetMessage(ctx context.Context, id string) (protocol.Message, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT id, parent_id, session_id, role, content, thinking, images_json, tool_calls_json, tool_result_json, kind, metadata_json, created_at
+		 FROM messages WHERE id = ?`, id)
+	return scanMessage(row)
+}
+
+func (s *SQLiteStore) ListMessages(ctx context.Context, sessionID string) ([]protocol.Message, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, parent_id, session_id, role, content, thinking, images_json, tool_calls_json, tool_result_json, kind, metadata_json, created_at
+		 FROM messages WHERE session_id = ? ORDER BY created_at ASC`, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []protocol.Message
+	for rows.Next() {
+		msg, err := scanMessage(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, msg)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) ListBranch(ctx context.Context, sessionID string, headID string) ([]protocol.Message, error) {
+	sess, err := s.GetSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	cur := cmp.Or(headID, sess.HeadEventID)
+	if cur == "" {
+		return nil, nil
+	}
+	all, err := s.ListMessages(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]protocol.Message, len(all))
+	for _, m := range all {
+		byID[m.ID] = m
+	}
+	var rev []protocol.Message
+	seen := make(map[string]bool)
+	for cur != "" && !seen[cur] {
+		seen[cur] = true
+		m, ok := byID[cur]
+		if !ok {
+			break
+		}
+		rev = append(rev, m)
+		cur = m.ParentID
+	}
+	slices.Reverse(rev)
+	return rev, nil
+}
+
+func (s *SQLiteStore) PutBlob(ctx context.Context, data []byte) (string, error) {
+	h := HashBytes(data)
+	_, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO blobs (hash, data) VALUES (?, ?)`, h, data)
+	return h, err
+}
+
+func (s *SQLiteStore) GetBlob(ctx context.Context, hash string) ([]byte, error) {
+	var data []byte
+	err := s.db.QueryRowContext(ctx, `SELECT data FROM blobs WHERE hash = ?`, hash).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return data, err
+}
+
+func (s *SQLiteStore) SaveFileSnapshot(ctx context.Context, snap protocol.FileSnapshot) error {
+	beforeExist, afterExist := 0, 0
+	if snap.BeforeExist {
+		beforeExist = 1
+	}
+	if snap.AfterExist {
+		afterExist = 1
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO file_snapshots (id, session_id, message_id, path, before_hash, before_exist, after_hash, after_exist, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		snap.ID, snap.SessionID, snap.MessageID, snap.Path,
+		snap.BeforeHash, beforeExist, snap.AfterHash, afterExist,
+		snap.CreatedAt.UTC().Format(time.RFC3339Nano),
+	)
+	return err
+}
+
+func (s *SQLiteStore) ListFileSnapshots(ctx context.Context, sessionID string) ([]protocol.FileSnapshot, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, session_id, message_id, path, before_hash, before_exist, after_hash, after_exist, created_at
+		 FROM file_snapshots WHERE session_id = ? ORDER BY created_at ASC`, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []protocol.FileSnapshot
+	for rows.Next() {
+		var snap protocol.FileSnapshot
+		var bExist, aExist int
+		var ts string
+		if err := rows.Scan(&snap.ID, &snap.SessionID, &snap.MessageID, &snap.Path, &snap.BeforeHash, &bExist, &snap.AfterHash, &aExist, &ts); err != nil {
+			return nil, err
+		}
+		snap.BeforeExist = bExist != 0
+		snap.AfterExist = aExist != 0
+		snap.CreatedAt, _ = time.Parse(time.RFC3339Nano, ts)
+		out = append(out, snap)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) SaveTrace(ctx context.Context, trace protocol.TurnTrace) error {
+	payload, err := json.Marshal(trace)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx,
+		`INSERT OR REPLACE INTO traces (turn_id, session_id, payload_json, started_at) VALUES (?, ?, ?, ?)`,
+		trace.TurnID, trace.SessionID, string(payload), trace.StartedAt.UTC().Format(time.RFC3339Nano),
+	)
+	return err
+}
+
+func (s *SQLiteStore) ListTraces(ctx context.Context, sessionID string, limit int) ([]protocol.TurnTrace, error) {
+	query := `SELECT payload_json FROM traces WHERE session_id = ? ORDER BY started_at DESC`
+	args := []any{sessionID}
+	if limit > 0 {
+		query += " LIMIT ?"
+		args = append(args, limit)
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []protocol.TurnTrace
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var t protocol.TurnTrace
+		if err := json.Unmarshal([]byte(raw), &t); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) AppendAudit(ctx context.Context, evt protocol.AuditEvent) error {
+	var details string
+	if len(evt.Details) > 0 {
+		b, err := json.Marshal(evt.Details)
+		if err != nil {
+			return err
+		}
+		details = string(b)
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO audit_events (id, timestamp, session_id, turn_id, category, action, outcome, risk_level, actor, target, sandbox_mode, details_json)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		evt.ID, evt.Timestamp.UTC().Format(time.RFC3339Nano), evt.SessionID, evt.TurnID,
+		evt.Category, evt.Action, evt.Outcome, evt.RiskLevel, evt.Actor, evt.Target, evt.SandboxMode, details,
+	)
+	return err
+}
+
+func (s *SQLiteStore) ListAudit(ctx context.Context, sessionID string, limit int) ([]protocol.AuditEvent, error) {
+	query := `SELECT id, timestamp, session_id, turn_id, category, action, outcome, risk_level, actor, target, sandbox_mode, details_json
+	          FROM audit_events`
+	var args []any
+	if sessionID != "" {
+		query += " WHERE session_id = ?"
+		args = append(args, sessionID)
+	}
+	query += " ORDER BY timestamp DESC"
+	if limit > 0 {
+		query += " LIMIT ?"
+		args = append(args, limit)
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []protocol.AuditEvent
+	for rows.Next() {
+		var evt protocol.AuditEvent
+		var ts, details string
+		if err := rows.Scan(&evt.ID, &ts, &evt.SessionID, &evt.TurnID, &evt.Category, &evt.Action, &evt.Outcome, &evt.RiskLevel, &evt.Actor, &evt.Target, &evt.SandboxMode, &details); err != nil {
+			return nil, err
+		}
+		evt.Timestamp, _ = time.Parse(time.RFC3339Nano, ts)
+		if details != "" {
+			_ = json.Unmarshal([]byte(details), &evt.Details)
+		}
+		out = append(out, evt)
+	}
+	return out, rows.Err()
+}
+
+type scanner interface {
+	Scan(dest ...any) error
+}
+
+func scanSession(row scanner) (protocol.Session, error) {
+	var sess protocol.Session
+	var created, updated string
+	err := row.Scan(
+		&sess.ID, &sess.Title, &sess.Workspace, &sess.Provider, &sess.Model,
+		&sess.HeadEventID, &sess.ParentSession, &sess.AgentProfile, &created, &updated,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return protocol.Session{}, ErrNotFound
+	}
+	if err != nil {
+		return protocol.Session{}, err
+	}
+	sess.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
+	sess.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updated)
+	return sess, nil
+}
+
+func scanMessage(row scanner) (protocol.Message, error) {
+	var msg protocol.Message
+	var role, imgJSON, tcJSON, trJSON, metaJSON, created string
+	err := row.Scan(
+		&msg.ID, &msg.ParentID, &msg.SessionID, &role, &msg.Content, &msg.Thinking,
+		&imgJSON, &tcJSON, &trJSON, &msg.Kind, &metaJSON, &created,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return protocol.Message{}, ErrNotFound
+	}
+	if err != nil {
+		return protocol.Message{}, err
+	}
+	msg.Role = protocol.Role(role)
+	msg.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
+	if imgJSON != "" {
+		_ = json.Unmarshal([]byte(imgJSON), &msg.Images)
+	}
+	if tcJSON != "" {
+		_ = json.Unmarshal([]byte(tcJSON), &msg.ToolCalls)
+	}
+	if trJSON != "" {
+		var tr protocol.ToolResult
+		if err := json.Unmarshal([]byte(trJSON), &tr); err == nil {
+			msg.ToolRes = &tr
+		}
+	}
+	if metaJSON != "" {
+		_ = json.Unmarshal([]byte(metaJSON), &msg.Metadata)
+	}
+	return msg, nil
+}

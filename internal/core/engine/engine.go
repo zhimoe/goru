@@ -1,0 +1,916 @@
+package engine
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+	"uuid"
+
+	"github.com/zhimoe/goru/internal/config"
+	"github.com/zhimoe/goru/internal/llm"
+	"github.com/zhimoe/goru/internal/plugins"
+	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/goru/internal/security"
+	"github.com/zhimoe/goru/internal/store"
+	"github.com/zhimoe/goru/internal/tools"
+)
+
+// TurnInput specifies a single turn executed by Engine.
+type TurnInput struct {
+	SessionID    string
+	Prompt       string
+	Images       []protocol.ImageAttachment
+	SystemExtra  string
+	ApprovalHook protocol.ApprovalHook
+	AskHook      protocol.AskHook
+	ReadOnly     bool
+	MaxTurns     int
+	Depth        int
+}
+
+// Engine is the transport-neutral Agent orchestrator shared by CLI TUI, headless,
+// HTTP+SSE/WS server, Web Terminal UI, JSON-RPC stdio, ACP, and Go/Python SDKs.
+type Engine struct {
+	mu           sync.RWMutex
+	cfg          config.Config
+	provider     llm.Provider
+	providerName string
+	model        string
+	systemPrompt string
+
+	store    store.Store
+	registry *tools.Registry
+	policy   *security.PolicyEngine
+	redactor *security.Redactor
+	auditor  *security.Auditor
+	plugins  *plugins.Manager
+
+	seq        atomic.Int64
+	activeMu   sync.Mutex
+	cancels    map[string]context.CancelFunc
+	steerQueue map[string][]string
+	curMsgMu   sync.RWMutex
+	curMsgID   map[string]string
+}
+
+// Dependencies bundles the subsystems wired into Engine.
+type Dependencies struct {
+	Config       config.Config
+	Provider     llm.Provider
+	ProviderName string
+	Model        string
+	SystemPrompt string
+	Store        store.Store
+	Registry     *tools.Registry
+	Policy       *security.PolicyEngine
+	Redactor     *security.Redactor
+	Auditor      *security.Auditor
+	Plugins      *plugins.Manager
+}
+
+func New(deps Dependencies) *Engine {
+	return &Engine{
+		cfg:          deps.Config,
+		provider:     deps.Provider,
+		providerName: deps.ProviderName,
+		model:        deps.Model,
+		systemPrompt: deps.SystemPrompt,
+		store:        deps.Store,
+		registry:     deps.Registry,
+		policy:       deps.Policy,
+		redactor:     deps.Redactor,
+		auditor:      deps.Auditor,
+		plugins:      deps.Plugins,
+		cancels:      make(map[string]context.CancelFunc),
+		steerQueue:   make(map[string][]string),
+		curMsgID:     make(map[string]string),
+	}
+}
+
+func (e *Engine) SetProvider(providerName, model string, p llm.Provider) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.providerName = providerName
+	e.model = model
+	e.provider = p
+}
+
+func (e *Engine) SetSystemPrompt(prompt string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.systemPrompt = prompt
+}
+
+func (e *Engine) ActiveModel() (providerName, model string) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.providerName, e.model
+}
+
+// Steer enqueues a mid-turn instruction that is injected at the next step boundary.
+func (e *Engine) Steer(sessionID, instruction string) {
+	e.activeMu.Lock()
+	defer e.activeMu.Unlock()
+	e.steerQueue[sessionID] = append(e.steerQueue[sessionID], instruction)
+}
+
+func (e *Engine) drainSteer(sessionID string) []string {
+	e.activeMu.Lock()
+	defer e.activeMu.Unlock()
+	q := e.steerQueue[sessionID]
+	delete(e.steerQueue, sessionID)
+	return q
+}
+
+// Cancel aborts an in-flight turn for sessionID.
+func (e *Engine) Cancel(sessionID string) bool {
+	e.activeMu.Lock()
+	cancel, ok := e.cancels[sessionID]
+	e.activeMu.Unlock()
+	if ok && cancel != nil {
+		cancel()
+		return true
+	}
+	return false
+}
+
+// RecordFileMutation persists a content-addressed before/after snapshot for rewind.
+func (e *Engine) RecordFileMutation(ctx context.Context, sessionID, absPath string, before []byte, beforeExist bool, after []byte, afterExist bool) {
+	if e.store == nil || sessionID == "" {
+		return
+	}
+	e.curMsgMu.RLock()
+	msgID := e.curMsgID[sessionID]
+	e.curMsgMu.RUnlock()
+
+	var bHash, aHash string
+	if beforeExist && len(before) <= 8*1024*1024 {
+		bHash, _ = e.store.PutBlob(ctx, before)
+	}
+	if afterExist && len(after) <= 8*1024*1024 {
+		aHash, _ = e.store.PutBlob(ctx, after)
+	}
+	_ = e.store.SaveFileSnapshot(ctx, protocol.FileSnapshot{
+		ID:          uuid.New().String(),
+		SessionID:   sessionID,
+		MessageID:   msgID,
+		Path:        absPath,
+		BeforeHash:  bHash,
+		BeforeExist: beforeExist,
+		AfterHash:   aHash,
+		AfterExist:  afterExist,
+		CreatedAt:   time.Now().UTC(),
+	})
+}
+
+// EnsureSession fetches an existing session or creates a new one.
+func (e *Engine) EnsureSession(ctx context.Context, sessionID, title, parentSession, agentProfile string) (protocol.Session, error) {
+	if sessionID != "" {
+		if s, err := e.store.GetSession(ctx, sessionID); err == nil {
+			return s, nil
+		}
+	}
+	if sessionID == "" {
+		sessionID = uuid.New().String()
+	}
+	provName, model := e.ActiveModel()
+	now := time.Now().UTC()
+	s := protocol.Session{
+		ID:            sessionID,
+		Title:         cmp.Or(title, "New Session"),
+		Workspace:     e.cfg.Workspace,
+		Provider:      provName,
+		Model:         model,
+		ParentSession: parentSession,
+		AgentProfile:  agentProfile,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	if err := e.store.CreateSession(ctx, s); err != nil {
+		return protocol.Session{}, err
+	}
+	return s, nil
+}
+
+// RunTurn executes a full streaming agent turn (LLM calls + tool execution + compaction + tracing).
+func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.Event)) (protocol.TurnTrace, error) {
+	e.mu.RLock()
+	prov := e.provider
+	provName := e.providerName
+	model := e.model
+	sysPrompt := e.systemPrompt
+	e.mu.RUnlock()
+
+	if prov == nil {
+		return protocol.TurnTrace{}, fmt.Errorf("no LLM provider configured (run `goru login` or set API key)")
+	}
+
+	title := in.Prompt
+	if len(title) > 60 {
+		title = title[:60] + "..."
+	}
+	sess, err := e.EnsureSession(ctx, in.SessionID, title, "", "")
+	if err != nil {
+		return protocol.TurnTrace{}, err
+	}
+
+	turnID := uuid.New().String()
+	started := time.Now().UTC()
+	trace := protocol.TurnTrace{
+		TurnID:    turnID,
+		SessionID: sess.ID,
+		Provider:  provName,
+		Model:     model,
+		UserInput: in.Prompt,
+		StartedAt: started,
+	}
+
+	send := func(evType protocol.EventType, payload map[string]any) {
+		if emit == nil {
+			return
+		}
+		if e.redactor != nil {
+			payload = e.redactor.RedactMap(payload)
+		}
+		emit(protocol.Event{
+			Seq:       e.seq.Add(1),
+			ID:        uuid.New().String(),
+			SessionID: sess.ID,
+			TurnID:    turnID,
+			Timestamp: time.Now().UTC(),
+			Type:      evType,
+			Payload:   payload,
+		})
+	}
+
+	// Register per-session cancel handle + turn wall-clock timeout.
+	timeoutSec := cmp.Or(e.cfg.Agent.TurnTimeoutSec, 600)
+	turnCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
+	defer cancel()
+	e.activeMu.Lock()
+	e.cancels[sess.ID] = cancel
+	e.activeMu.Unlock()
+	defer func() {
+		e.activeMu.Lock()
+		delete(e.cancels, sess.ID)
+		e.activeMu.Unlock()
+	}()
+
+	// Plugin user_prompt hook.
+	if e.plugins != nil {
+		if blocked, reason := e.plugins.RunHooks(turnCtx, "user_prompt", map[string]any{
+			"session_id": sess.ID,
+			"prompt":     in.Prompt,
+		}); blocked {
+			err := fmt.Errorf("prompt blocked by plugin: %s", reason)
+			send(protocol.EventError, map[string]any{"error": err.Error()})
+			return trace, err
+		}
+	}
+
+	send(protocol.EventTurnStart, map[string]any{
+		"provider": provName,
+		"model":    model,
+	})
+
+	// Append user message to session tree.
+	userMsg := protocol.Message{
+		ID:        uuid.New().String(),
+		ParentID:  sess.HeadEventID,
+		SessionID: sess.ID,
+		Role:      protocol.RoleUser,
+		Content:   in.Prompt,
+		Images:    in.Images,
+		CreatedAt: time.Now().UTC(),
+	}
+	if err := e.store.AppendMessage(turnCtx, userMsg); err != nil {
+		return trace, err
+	}
+	headID := userMsg.ID
+
+	if in.SystemExtra != "" {
+		sysPrompt = sysPrompt + "\n\n" + in.SystemExtra
+	}
+
+	maxTurns := cmp.Or(in.MaxTurns, e.cfg.Agent.MaxTurns, 50)
+	failStreak := make(map[string]int)
+
+	for step := 1; step <= maxTurns; step++ {
+		trace.Steps = step
+		if turnCtx.Err() != nil {
+			trace.StopReason = "cancelled"
+			trace.Error = turnCtx.Err().Error()
+			break
+		}
+
+		// Inject any queued mid-turn steer messages.
+		for _, steerText := range e.drainSteer(sess.ID) {
+			sm := protocol.Message{
+				ID:        uuid.New().String(),
+				ParentID:  headID,
+				SessionID: sess.ID,
+				Role:      protocol.RoleUser,
+				Content:   "[User Steer] " + steerText,
+				Kind:      "steer",
+				CreatedAt: time.Now().UTC(),
+			}
+			_ = e.store.AppendMessage(turnCtx, sm)
+			headID = sm.ID
+			send(protocol.EventSteerInjected, map[string]any{"text": steerText})
+		}
+
+		history, err := e.buildContextMessages(turnCtx, sess.ID, headID)
+		if err != nil {
+			return e.finishTurn(turnCtx, trace, send, err)
+		}
+
+		// Auto-compaction if estimated tokens exceed threshold.
+		if e.cfg.Agent.CompactThreshold > 0 && estimateTokens(history) > e.cfg.Agent.CompactThreshold {
+			if newHead, err := e.Compact(turnCtx, sess.ID, send); err == nil && newHead != "" {
+				headID = newHead
+				history, _ = e.buildContextMessages(turnCtx, sess.ID, headID)
+			}
+		}
+
+		req := llm.Request{
+			Model:    model,
+			System:   sysPrompt,
+			Messages: history,
+			Tools:    e.registry.Specs(),
+		}
+		if prof, ok := e.cfg.Profiles[provName]; ok {
+			req.MaxTokens = prof.MaxTokens
+			req.Temperature = prof.Temperature
+		}
+
+		resp, err := prov.Stream(turnCtx, req, func(d llm.Delta) {
+			if d.Thinking != "" {
+				txt := d.Thinking
+				if e.redactor != nil {
+					txt, _ = e.redactor.RedactString(txt)
+				}
+				send(protocol.EventThinkingDelta, map[string]any{"text": txt})
+			}
+			if d.Text != "" {
+				txt := d.Text
+				if e.redactor != nil {
+					txt, _ = e.redactor.RedactString(txt)
+				}
+				send(protocol.EventTextDelta, map[string]any{"text": txt})
+			}
+		})
+		if err != nil {
+			// On context overflow, attempt emergency compaction once and retry step.
+			if apiErr, ok := errors.AsType[*llm.APIError](err); ok && apiErr.Kind == llm.ErrKindContextOverflow {
+				if newHead, cErr := e.Compact(turnCtx, sess.ID, send); cErr == nil && newHead != "" {
+					headID = newHead
+					continue
+				}
+			}
+			return e.finishTurn(turnCtx, trace, send, err)
+		}
+
+		trace.Usage.Add(resp.Usage)
+		send(protocol.EventUsage, map[string]any{
+			"input_tokens":  resp.Usage.InputTokens,
+			"output_tokens": resp.Usage.OutputTokens,
+			"cost_usd":      resp.Usage.CostUSD,
+			"total_cost":    trace.Usage.CostUSD,
+		})
+
+		// Persist assistant message.
+		asstMsg := protocol.Message{
+			ID:        uuid.New().String(),
+			ParentID:  headID,
+			SessionID: sess.ID,
+			Role:      protocol.RoleAssistant,
+			Content:   resp.Text,
+			Thinking:  resp.Thinking,
+			ToolCalls: resp.ToolCalls,
+			CreatedAt: time.Now().UTC(),
+		}
+		if err := e.store.AppendMessage(turnCtx, asstMsg); err != nil {
+			return e.finishTurn(turnCtx, trace, send, err)
+		}
+		headID = asstMsg.ID
+
+		// Cost budget enforcement.
+		if e.cfg.Agent.MaxCostUSD > 0 && trace.Usage.CostUSD >= e.cfg.Agent.MaxCostUSD {
+			trace.StopReason = "cost_limit"
+			send(protocol.EventNotice, map[string]any{"message": fmt.Sprintf("Reached cost budget $%.4f", e.cfg.Agent.MaxCostUSD)})
+			break
+		}
+
+		if len(resp.ToolCalls) == 0 {
+			trace.StopReason = cmp.Or(resp.StopReason, "end_turn")
+			break
+		}
+
+		// Execute tool calls (batching parallel-safe read-only tools concurrently, mutating tools sequentially).
+		results, toolTraces := e.executeToolBatch(turnCtx, sess.ID, turnID, headID, resp.ToolCalls, in, send)
+		trace.Tools = append(trace.Tools, toolTraces...)
+
+		loopStopped := false
+		for _, tr := range results {
+			toolMsg := protocol.Message{
+				ID:        uuid.New().String(),
+				ParentID:  headID,
+				SessionID: sess.ID,
+				Role:      protocol.RoleTool,
+				ToolRes:   &tr,
+				CreatedAt: time.Now().UTC(),
+			}
+			if err := e.store.AppendMessage(turnCtx, toolMsg); err != nil {
+				return e.finishTurn(turnCtx, trace, send, err)
+			}
+			headID = toolMsg.ID
+
+			if tr.IsError {
+				sig := tr.Name + ":" + tr.Content[:min(120, len(tr.Content))]
+				failStreak[sig]++
+				if failStreak[sig] >= 4 {
+					loopStopped = true
+				}
+			}
+		}
+		if loopStopped {
+			trace.StopReason = "loop_detected"
+			send(protocol.EventNotice, map[string]any{"message": "Stopped turn due to repeated identical failing tool calls"})
+			break
+		}
+	}
+
+	if e.plugins != nil {
+		e.plugins.RunHooks(turnCtx, "stop", map[string]any{
+			"session_id":  sess.ID,
+			"stop_reason": trace.StopReason,
+		})
+	}
+	return e.finishTurn(turnCtx, trace, send, nil)
+}
+
+func (e *Engine) finishTurn(ctx context.Context, trace protocol.TurnTrace, send func(protocol.EventType, map[string]any), err error) (protocol.TurnTrace, error) {
+	trace.FinishedAt = time.Now().UTC()
+	trace.DurationMS = trace.FinishedAt.Sub(trace.StartedAt).Milliseconds()
+	if err != nil {
+		trace.Error = err.Error()
+		if trace.StopReason == "" {
+			trace.StopReason = "error"
+		}
+		send(protocol.EventError, map[string]any{"error": err.Error()})
+	}
+	_ = e.store.SaveTrace(ctx, trace)
+	send(protocol.EventDone, map[string]any{
+		"stop_reason": trace.StopReason,
+		"steps":       trace.Steps,
+		"duration_ms": trace.DurationMS,
+		"usage":       trace.Usage,
+	})
+	return trace, err
+}
+
+// ExecuteToolGate runs a single tool call through plugins, policy, approval, redaction, and audit.
+// Also used by codemode so inner script calls are subject to the exact same security gate.
+func (e *Engine) ExecuteToolGate(
+	ctx context.Context,
+	sessionID, turnID string,
+	tc protocol.ToolCall,
+	readOnly bool,
+	approvalHook protocol.ApprovalHook,
+	send func(protocol.EventType, map[string]any),
+) (protocol.ToolResult, protocol.ToolTrace) {
+	start := time.Now()
+	tTrace := protocol.ToolTrace{
+		CallID:   tc.ID,
+		ToolName: tc.Name,
+		Args:     maps.Clone(tc.Arguments),
+	}
+
+	tool, ok := e.registry.Get(tc.Name)
+	if !ok {
+		errMsg := fmt.Sprintf("unknown tool %q", tc.Name)
+		tTrace.Status = "error"
+		tTrace.Error = errMsg
+		tTrace.DurationMS = time.Since(start).Milliseconds()
+		return protocol.ToolResult{ToolCallID: tc.ID, Name: tc.Name, Content: errMsg, IsError: true, DurationMS: tTrace.DurationMS}, tTrace
+	}
+	tTrace.RiskLevel = tool.RiskLevel()
+
+	// 1. Plugin before_tool hook.
+	if e.plugins != nil {
+		if blocked, reason := e.plugins.RunHooks(ctx, "before_tool", map[string]any{
+			"session_id": sessionID,
+			"tool":       tc.Name,
+			"args":       tc.Arguments,
+		}); blocked {
+			e.recordAudit(ctx, sessionID, turnID, "plugin", tc.Name, "deny", tool.RiskLevel(), reason, tc.Arguments)
+			tTrace.Status = "denied"
+			tTrace.Error = reason
+			tTrace.DurationMS = time.Since(start).Milliseconds()
+			return protocol.ToolResult{ToolCallID: tc.ID, Name: tc.Name, Content: "Blocked by plugin: " + reason, IsError: true, DurationMS: tTrace.DurationMS}, tTrace
+		}
+	}
+
+	// 2. Policy & ReadOnly check.
+	if readOnly && tool.RiskLevel() != protocol.RiskRead {
+		reason := "read-only subagent cannot invoke mutating/exec tool"
+		e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "deny", tool.RiskLevel(), reason, tc.Arguments)
+		tTrace.Status = "denied"
+		tTrace.Error = reason
+		tTrace.DurationMS = time.Since(start).Milliseconds()
+		return protocol.ToolResult{ToolCallID: tc.ID, Name: tc.Name, Content: "Denied: " + reason, IsError: true, DurationMS: tTrace.DurationMS}, tTrace
+	}
+
+	decision, reason := e.policy.Evaluate(tc.Name, tool.RiskLevel(), tc.Arguments)
+	switch decision {
+	case security.DecisionDeny:
+		e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "deny", tool.RiskLevel(), reason, tc.Arguments)
+		tTrace.Status = "denied"
+		tTrace.Error = reason
+		tTrace.DurationMS = time.Since(start).Milliseconds()
+		return protocol.ToolResult{ToolCallID: tc.ID, Name: tc.Name, Content: "Permission denied: " + reason, IsError: true, DurationMS: tTrace.DurationMS}, tTrace
+
+	case security.DecisionAsk:
+		var diffStr string
+		if dp, ok := tool.(tools.DiffPreviewer); ok {
+			diffStr = dp.PreviewDiff(tc.Arguments)
+		}
+		req := protocol.ApprovalRequest{
+			ID:        uuid.New().String(),
+			SessionID: sessionID,
+			TurnID:    turnID,
+			ToolName:  tc.Name,
+			RiskLevel: tool.RiskLevel(),
+			Summary:   fmt.Sprintf("Allow %s (%s)?", tc.Name, tool.RiskLevel()),
+			Diff:      diffStr,
+			Args:      tc.Arguments,
+		}
+		if send != nil {
+			send(protocol.EventApprovalRequired, map[string]any{
+				"approval_id": req.ID,
+				"tool_name":   req.ToolName,
+				"risk_level":  req.RiskLevel,
+				"summary":     req.Summary,
+				"diff":        req.Diff,
+				"args":        req.Args,
+			})
+		}
+		if approvalHook == nil {
+			reason = "approval required but no interactive approval handler is attached"
+			e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "deny", tool.RiskLevel(), reason, tc.Arguments)
+			tTrace.Status = "denied"
+			tTrace.Error = reason
+			tTrace.DurationMS = time.Since(start).Milliseconds()
+			return protocol.ToolResult{ToolCallID: tc.ID, Name: tc.Name, Content: "Permission denied: " + reason, IsError: true, DurationMS: tTrace.DurationMS}, tTrace
+		}
+		dec, err := approvalHook.RequestApproval(ctx, req)
+		if send != nil {
+			send(protocol.EventApprovalResolved, map[string]any{
+				"approval_id": req.ID,
+				"approved":    dec.Approved && err == nil,
+				"always":      dec.AlwaysAllow,
+			})
+		}
+		if err != nil || !dec.Approved {
+			r := cmp.Or(dec.Reason, "user rejected tool execution")
+			if err != nil {
+				r = err.Error()
+			}
+			e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "prompt_deny", tool.RiskLevel(), r, tc.Arguments)
+			tTrace.Status = "denied"
+			tTrace.Error = r
+			tTrace.DurationMS = time.Since(start).Milliseconds()
+			return protocol.ToolResult{ToolCallID: tc.ID, Name: tc.Name, Content: "Denied by user: " + r, IsError: true, DurationMS: tTrace.DurationMS}, tTrace
+		}
+		if dec.AlwaysAllow {
+			e.policy.GrantSession(tc.Name)
+		}
+		e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "prompt_allow", tool.RiskLevel(), "approved by user", tc.Arguments)
+
+	case security.DecisionAllow:
+		e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "allow", tool.RiskLevel(), reason, tc.Arguments)
+	}
+
+	// 3. Execute tool.
+	if send != nil {
+		send(protocol.EventToolCallStart, map[string]any{
+			"call_id":    tc.ID,
+			"tool_name":  tc.Name,
+			"risk_level": tool.RiskLevel(),
+			"args":       tc.Arguments,
+		})
+	}
+
+	rawOut, execErr := tool.Execute(ctx, tc.Arguments)
+	dur := time.Since(start).Milliseconds()
+	tTrace.DurationMS = dur
+
+	res := protocol.ToolResult{
+		ToolCallID: tc.ID,
+		Name:       tc.Name,
+		Tainted:    tool.Tainted(),
+		DurationMS: dur,
+	}
+	if execErr != nil {
+		res.IsError = true
+		res.Content = execErr.Error()
+		tTrace.Status = "error"
+		tTrace.Error = execErr.Error()
+	} else {
+		tTrace.Status = "ok"
+		preview, spillPath := tools.SpillOutput(e.cfg.DataDir, sessionID, tc.ID, rawOut)
+		res.SpillPath = spillPath
+		res.Content = preview
+	}
+
+	// 4. Secret redaction + taint framing.
+	if e.redactor != nil {
+		var changed bool
+		res.Content, changed = e.redactor.RedactString(res.Content)
+		if changed {
+			e.recordAudit(ctx, sessionID, turnID, "redaction", tc.Name, "redacted", tool.RiskLevel(), "scrubbed secret from tool output", nil)
+		}
+	}
+	if res.Tainted && !res.IsError {
+		res.Content = security.FrameUntrusted(tc.Name, res.Content)
+	}
+
+	if e.plugins != nil {
+		e.plugins.RunHooks(ctx, "after_tool", map[string]any{
+			"session_id": sessionID,
+			"tool":       tc.Name,
+			"is_error":   res.IsError,
+			"duration":   dur,
+		})
+	}
+	e.recordAudit(ctx, sessionID, turnID, "tool", tc.Name, tTrace.Status, tool.RiskLevel(), tTrace.Error, tc.Arguments)
+
+	if send != nil {
+		send(protocol.EventToolCallResult, map[string]any{
+			"call_id":     tc.ID,
+			"tool_name":   tc.Name,
+			"is_error":    res.IsError,
+			"duration_ms": dur,
+			"content":     res.Content,
+			"spill_path":  res.SpillPath,
+		})
+	}
+	return res, tTrace
+}
+
+func (e *Engine) executeToolBatch(
+	ctx context.Context,
+	sessionID, turnID, msgID string,
+	calls []protocol.ToolCall,
+	in TurnInput,
+	send func(protocol.EventType, map[string]any),
+) ([]protocol.ToolResult, []protocol.ToolTrace) {
+	e.curMsgMu.Lock()
+	e.curMsgID[sessionID] = msgID
+	e.curMsgMu.Unlock()
+
+	results := make([]protocol.ToolResult, len(calls))
+	traces := make([]protocol.ToolTrace, len(calls))
+
+	maxPar := cmp.Or(e.cfg.Agent.MaxParallelTools, 4)
+	sem := make(chan struct{}, maxPar)
+
+	i := 0
+	for i < len(calls) {
+		// Group consecutive parallel-safe read-only tools.
+		if t, ok := e.registry.Get(calls[i].Name); ok && t.ParallelSafe() && t.RiskLevel() == protocol.RiskRead {
+			j := i
+			for j < len(calls) {
+				if tj, ok := e.registry.Get(calls[j].Name); ok && tj.ParallelSafe() && tj.RiskLevel() == protocol.RiskRead {
+					j++
+				} else {
+					break
+				}
+			}
+			var wg sync.WaitGroup
+			for k := i; k < j; k++ {
+				idx := k
+				wg.Go(func() {
+					sem <- struct{}{}
+					defer func() { <-sem }()
+					results[idx], traces[idx] = e.ExecuteToolGate(ctx, sessionID, turnID, calls[idx], in.ReadOnly, in.ApprovalHook, send)
+				})
+			}
+			wg.Wait()
+			i = j
+			continue
+		}
+		results[i], traces[i] = e.ExecuteToolGate(ctx, sessionID, turnID, calls[i], in.ReadOnly, in.ApprovalHook, send)
+		i++
+	}
+	return results, traces
+}
+
+func (e *Engine) recordAudit(ctx context.Context, sessionID, turnID, category, action, outcome, risk, reason string, args map[string]any) {
+	if e.auditor == nil {
+		return
+	}
+	details := map[string]any{}
+	if reason != "" {
+		details["reason"] = reason
+	}
+	if len(args) > 0 {
+		details["args"] = args
+	}
+	e.auditor.Record(ctx, protocol.AuditEvent{
+		SessionID: sessionID,
+		TurnID:    turnID,
+		Category:  category,
+		Action:    action,
+		Outcome:   outcome,
+		RiskLevel: risk,
+		Actor:     "agent",
+		Details:   details,
+	})
+}
+
+func (e *Engine) buildContextMessages(ctx context.Context, sessionID, headID string) ([]protocol.Message, error) {
+	branch, err := e.store.ListBranch(ctx, sessionID, headID)
+	if err != nil {
+		return nil, err
+	}
+	// If there is a compaction message, start from the latest compaction summary onward.
+	startIdx := 0
+	for i := len(branch) - 1; i >= 0; i-- {
+		if branch[i].Kind == "compaction" {
+			startIdx = i
+			break
+		}
+	}
+	return branch[startIdx:], nil
+}
+
+// Compact summarizes older conversation turns into a non-destructive compaction node.
+func (e *Engine) Compact(ctx context.Context, sessionID string, send func(protocol.EventType, map[string]any)) (string, error) {
+	sess, err := e.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return "", err
+	}
+	msgs, err := e.buildContextMessages(ctx, sessionID, sess.HeadEventID)
+	if err != nil || len(msgs) < 4 {
+		return sess.HeadEventID, nil
+	}
+	var transcript strings.Builder
+	for _, m := range msgs {
+		if m.Content != "" {
+			fmt.Fprintf(&transcript, "[%s]: %s\n", m.Role, m.Content[:min(600, len(m.Content))])
+		}
+	}
+
+	e.mu.RLock()
+	prov := e.provider
+	model := e.model
+	e.mu.RUnlock()
+
+	summary := "Compacted conversation summary:\n" + transcript.String()[:min(4000, transcript.Len())]
+	if prov != nil {
+		resp, err := prov.Stream(ctx, llm.Request{
+			Model:  model,
+			System: "Summarize the conversation so far concisely, preserving key decisions, files modified, pending tasks, and user requirements.",
+			Messages: []protocol.Message{{
+				Role:    protocol.RoleUser,
+				Content: transcript.String()[:min(24000, transcript.Len())],
+			}},
+			MaxTokens: 1024,
+		}, nil)
+		if err == nil && strings.TrimSpace(resp.Text) != "" {
+			summary = "[Compacted History Summary]\n" + resp.Text
+		}
+	}
+
+	compMsg := protocol.Message{
+		ID:        uuid.New().String(),
+		ParentID:  sess.HeadEventID,
+		SessionID: sessionID,
+		Role:      protocol.RoleUser,
+		Content:   summary,
+		Kind:      "compaction",
+		CreatedAt: time.Now().UTC(),
+	}
+	if err := e.store.AppendMessage(ctx, compMsg); err != nil {
+		return "", err
+	}
+	if send != nil {
+		send(protocol.EventCompaction, map[string]any{
+			"message_id": compMsg.ID,
+			"messages":   len(msgs),
+		})
+	}
+	return compMsg.ID, nil
+}
+
+// Rewind restores files modified after targetMsgID and resets session head to targetMsgID.
+func (e *Engine) Rewind(ctx context.Context, sessionID, targetMsgID string) (int, error) {
+	sess, err := e.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return 0, err
+	}
+	branch, err := e.store.ListBranch(ctx, sessionID, sess.HeadEventID)
+	if err != nil {
+		return 0, err
+	}
+	targetIdx := slices.IndexFunc(branch, func(m protocol.Message) bool { return m.ID == targetMsgID })
+	if targetIdx < 0 {
+		return 0, fmt.Errorf("message %q not found on current branch", targetMsgID)
+	}
+	undoMsgIDs := make(map[string]bool)
+	for _, m := range branch[targetIdx+1:] {
+		undoMsgIDs[m.ID] = true
+	}
+
+	snaps, err := e.store.ListFileSnapshots(ctx, sessionID)
+	if err != nil {
+		return 0, err
+	}
+	restored := 0
+	for i := len(snaps) - 1; i >= 0; i-- {
+		sn := snaps[i]
+		if !undoMsgIDs[sn.MessageID] {
+			continue
+		}
+		if !sn.BeforeExist {
+			_ = os.Remove(sn.Path)
+			restored++
+			continue
+		}
+		if sn.BeforeHash != "" {
+			if data, err := e.store.GetBlob(ctx, sn.BeforeHash); err == nil {
+				_ = os.MkdirAll(filepath.Dir(sn.Path), 0o755)
+				if err := os.WriteFile(sn.Path, data, 0o644); err == nil {
+					restored++
+				}
+			}
+		}
+	}
+
+	sess.HeadEventID = targetMsgID
+	sess.UpdatedAt = time.Now().UTC()
+	if err := e.store.UpdateSession(ctx, sess); err != nil {
+		return restored, err
+	}
+	return restored, nil
+}
+
+// Fork creates a new session branched from sessionID at atMsgID (or current head if empty).
+func (e *Engine) Fork(ctx context.Context, sessionID, atMsgID, title string) (protocol.Session, error) {
+	src, err := e.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return protocol.Session{}, err
+	}
+	msgs, err := e.store.ListBranch(ctx, sessionID, atMsgID)
+	if err != nil {
+		return protocol.Session{}, err
+	}
+	now := time.Now().UTC()
+	forked := protocol.Session{
+		ID:            uuid.New().String(),
+		Title:         cmp.Or(title, src.Title+" (fork)"),
+		Workspace:     src.Workspace,
+		Provider:      src.Provider,
+		Model:         src.Model,
+		ParentSession: src.ID,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	if err := e.store.CreateSession(ctx, forked); err != nil {
+		return protocol.Session{}, err
+	}
+	var parentID string
+	for _, m := range msgs {
+		nm := m
+		nm.ID = uuid.New().String()
+		nm.ParentID = parentID
+		nm.SessionID = forked.ID
+		if err := e.store.AppendMessage(ctx, nm); err != nil {
+			return protocol.Session{}, err
+		}
+		parentID = nm.ID
+	}
+	forked.HeadEventID = parentID
+	return forked, nil
+}
+
+func estimateTokens(msgs []protocol.Message) int {
+	chars := 0
+	for _, m := range msgs {
+		chars += len(m.Content) + len(m.Thinking)
+		if m.ToolRes != nil {
+			chars += len(m.ToolRes.Content)
+		}
+	}
+	return chars / 4
+}
