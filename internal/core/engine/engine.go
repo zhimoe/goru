@@ -24,6 +24,9 @@ import (
 	"github.com/zhimoe/goru/internal/tools"
 )
 
+// ErrSessionBusy is returned when a second turn is started concurrently on a session that is already running.
+var ErrSessionBusy = errors.New("session is already running a turn")
+
 // TurnInput specifies a single turn executed by Engine.
 type TurnInput struct {
 	SessionID    string
@@ -214,13 +217,36 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 		return protocol.TurnTrace{}, fmt.Errorf("no LLM provider configured (run `goru login` or set API key)")
 	}
 
+	// Atomically claim the session before reading branch state or appending messages.
+	sessID := strings.TrimSpace(in.SessionID)
+	if sessID == "" {
+		sessID = uuid.New().String()
+	}
+	timeoutSec := cmp.Or(e.cfg.Agent.TurnTimeoutSec, 600)
+	turnCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
+
+	e.activeMu.Lock()
+	if _, busy := e.cancels[sessID]; busy {
+		e.activeMu.Unlock()
+		cancel()
+		return protocol.TurnTrace{SessionID: sessID}, fmt.Errorf("%w: %s", ErrSessionBusy, sessID)
+	}
+	e.cancels[sessID] = cancel
+	e.activeMu.Unlock()
+	defer func() {
+		cancel()
+		e.activeMu.Lock()
+		delete(e.cancels, sessID)
+		e.activeMu.Unlock()
+	}()
+
 	title := in.Prompt
 	if len(title) > 60 {
 		title = title[:60] + "..."
 	}
-	sess, err := e.EnsureSession(ctx, in.SessionID, title, "", "")
+	sess, err := e.EnsureSession(turnCtx, sessID, title, "", "")
 	if err != nil {
-		return protocol.TurnTrace{}, err
+		return protocol.TurnTrace{SessionID: sessID}, err
 	}
 
 	turnID := uuid.New().String()
@@ -251,19 +277,6 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 			Payload:   payload,
 		})
 	}
-
-	// Register per-session cancel handle + turn wall-clock timeout.
-	timeoutSec := cmp.Or(e.cfg.Agent.TurnTimeoutSec, 600)
-	turnCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
-	defer cancel()
-	e.activeMu.Lock()
-	e.cancels[sess.ID] = cancel
-	e.activeMu.Unlock()
-	defer func() {
-		e.activeMu.Lock()
-		delete(e.cancels, sess.ID)
-		e.activeMu.Unlock()
-	}()
 
 	// Plugin user_prompt hook.
 	if e.plugins != nil {

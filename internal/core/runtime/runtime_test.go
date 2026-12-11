@@ -2,8 +2,11 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/zhimoe/goru/internal/core/engine"
@@ -106,5 +109,80 @@ func TestRuntimeTurnAuditAndRewind(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(ws, "hello.txt")); !os.IsNotExist(err) {
 		t.Fatalf("expected hello.txt removed after rewind")
+	}
+}
+
+type blockingProvider struct {
+	entered chan struct{}
+	release chan struct{}
+	calls   atomic.Int32
+}
+
+func (b *blockingProvider) Name() string { return "blocking" }
+func (b *blockingProvider) Stream(ctx context.Context, _ llm.Request, _ func(llm.Delta)) (llm.Response, error) {
+	if b.calls.Add(1) == 1 {
+		close(b.entered)
+		select {
+		case <-ctx.Done():
+			return llm.Response{}, ctx.Err()
+		case <-b.release:
+		}
+	}
+	return llm.Response{Text: "ok", StopReason: "end_turn"}, nil
+}
+
+func TestSameSessionMutualExclusion(t *testing.T) {
+	prov := &blockingProvider{
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	rt, err := New(t.Context(), Options{
+		Workspace:      t.TempDir(),
+		InMemoryStore:  true,
+		ApprovalMode:   "full-auto",
+		DisableMCP:     true,
+		CustomProvider: prov,
+	})
+	if err != nil {
+		t.Fatalf("runtime.New: %v", err)
+	}
+	defer rt.Close()
+
+	var wg sync.WaitGroup
+	var err1 error
+	wg.Go(func() {
+		_, err1 = rt.RunTurn(t.Context(), engine.TurnInput{
+			SessionID: "same-sess",
+			Prompt:    "first",
+		}, nil)
+	})
+
+	<-prov.entered
+
+	// Second concurrent turn on the same session must immediately fail with ErrSessionBusy.
+	_, err2 := rt.RunTurn(t.Context(), engine.TurnInput{
+		SessionID: "same-sess",
+		Prompt:    "second",
+	}, nil)
+	if !errors.Is(err2, engine.ErrSessionBusy) {
+		t.Fatalf("expected ErrSessionBusy, got %v", err2)
+	}
+
+	// Cancel the active turn and verify next turn succeeds.
+	rt.Engine.Cancel("same-sess")
+	wg.Wait()
+	if err1 == nil {
+		// Cancellation may finish cleanly with StopReason="cancelled" or context error.
+	}
+	if got := prov.calls.Load(); got != 1 {
+		t.Fatalf("expected only 1 call to provider during contention, got %d", got)
+	}
+
+	trace, err := rt.RunTurn(t.Context(), engine.TurnInput{
+		SessionID: "same-sess",
+		Prompt:    "third",
+	}, nil)
+	if err != nil || trace.StopReason != "end_turn" {
+		t.Fatalf("subsequent turn failed: trace=%+v err=%v", trace, err)
 	}
 }
