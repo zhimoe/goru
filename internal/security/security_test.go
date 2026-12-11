@@ -73,3 +73,28 @@ func TestPolicySessionGrantIsolation(t *testing.T) {
 		t.Fatalf("expected sess-b still ask, got %s", d)
 	}
 }
+
+func TestPolicyReadOnlyPrecedence(t *testing.T) {
+	pol := NewPolicyEngine(t.TempDir(), config.PermissionsConfig{
+		Mode:  "read-only",
+		Allow: []string{"write_file", "run_command"},
+		Ask:   []string{"edit_file"},
+		Deny:  []string{"read_file(secrets/**)"},
+	})
+
+	if d, _ := pol.Evaluate("s1", "write_file", protocol.RiskWrite, map[string]any{"path": "a.txt"}); d != DecisionDeny {
+		t.Fatalf("expected write_file denied in read-only mode even with allow rule, got %s", d)
+	}
+	if d, _ := pol.Evaluate("s1", "run_command", protocol.RiskExec, map[string]any{"command": "echo hi"}); d != DecisionDeny {
+		t.Fatalf("expected run_command denied in read-only mode even with allow rule, got %s", d)
+	}
+	if d, _ := pol.Evaluate("s1", "edit_file", protocol.RiskWrite, map[string]any{"path": "a.txt"}); d != DecisionDeny {
+		t.Fatalf("expected edit_file denied in read-only mode even with ask rule, got %s", d)
+	}
+	if d, _ := pol.Evaluate("s1", "read_file", protocol.RiskRead, map[string]any{"path": "secrets/k.txt"}); d != DecisionDeny {
+		t.Fatalf("expected explicit deny rule on read_file to still apply, got %s", d)
+	}
+	if d, _ := pol.Evaluate("s1", "read_file", protocol.RiskRead, map[string]any{"path": "a.txt"}); d != DecisionAllow {
+		t.Fatalf("expected normal read_file allowed in read-only mode, got %s", d)
+	}
+}

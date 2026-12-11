@@ -521,7 +521,7 @@ func (e *Engine) ExecuteToolGate(
 	}
 
 	// 2. Policy & ReadOnly check.
-	if readOnly && tool.RiskLevel() != protocol.RiskRead {
+	if readOnly && !security.IsReadOnlyAllowed(tool.RiskLevel()) {
 		reason := "read-only subagent cannot invoke mutating/exec tool"
 		e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "deny", tool.RiskLevel(), reason, tc.Arguments)
 		tTrace.Status = "denied"

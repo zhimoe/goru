@@ -98,6 +98,11 @@ func (p *PolicyEngine) hasSessionGrant(sessionID, toolName string) bool {
 	return p.sessionGrants[sessionID][toolName]
 }
 
+// IsReadOnlyAllowed reports whether a tool with the given risk level is permitted in read-only mode.
+func IsReadOnlyAllowed(riskLevel string) bool {
+	return riskLevel == protocol.RiskRead
+}
+
 // Evaluate determines whether a tool call is allowed, denied, or requires human approval.
 func (p *PolicyEngine) Evaluate(sessionID, toolName, riskLevel string, args map[string]any) (Decision, string) {
 	p.mu.RLock()
@@ -122,10 +127,17 @@ func (p *PolicyEngine) Evaluate(sessionID, toolName, riskLevel string, args map[
 		}
 	}
 
-	// 3. Explicit deny > ask > allow rules.
+	// 3. Explicit deny always wins.
 	if matchesAnyRule(p.denyRules, toolName, args) {
 		return DecisionDeny, "matched deny rule"
 	}
+
+	// 4. Hard read-only mode boundary overrides ask/allow rules for mutating/exec tools.
+	if p.mode == "read-only" && !IsReadOnlyAllowed(riskLevel) {
+		return DecisionDeny, "read-only mode blocks mutating/exec tools"
+	}
+
+	// 5. Explicit ask > allow rules.
 	if matchesAnyRule(p.askRules, toolName, args) {
 		return DecisionAsk, "matched ask rule"
 	}
@@ -144,7 +156,7 @@ func (p *PolicyEngine) Evaluate(sessionID, toolName, riskLevel string, args map[
 	case "full-auto", "yolo":
 		return DecisionAllow, "full-auto mode"
 	case "read-only":
-		if riskLevel == protocol.RiskRead {
+		if IsReadOnlyAllowed(riskLevel) {
 			return DecisionAllow, "read-only mode allows read tools"
 		}
 		return DecisionDeny, "read-only mode blocks mutating/exec tools"
