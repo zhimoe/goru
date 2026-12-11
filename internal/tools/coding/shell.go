@@ -38,24 +38,121 @@ func (e *CommandError) Error() string {
 
 func (e *CommandError) Unwrap() error { return e.Err }
 
-type bgJob struct {
-	id      string
-	cmd     *exec.Cmd
-	cancel  context.CancelFunc
-	mu      sync.Mutex
-	buf     bytes.Buffer
-	done    bool
-	exitErr error
+const (
+	defaultMaxShellOutputBytes = 256 * 1024
+	defaultMaxRetainedJobs     = 32
+)
+
+type boundedBuffer struct {
+	mu        sync.Mutex
+	maxBytes  int
+	buf       bytes.Buffer
+	truncated bool
+	total     int64
 }
 
-// ShellManager tracks background shell jobs.
+func newBoundedBuffer(maxBytes int) *boundedBuffer {
+	if maxBytes <= 0 {
+		maxBytes = defaultMaxShellOutputBytes
+	}
+	return &boundedBuffer{maxBytes: maxBytes}
+}
+
+func (b *boundedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.total += int64(len(p))
+	remain := b.maxBytes - b.buf.Len()
+	if remain > 0 {
+		if len(p) <= remain {
+			_, _ = b.buf.Write(p)
+		} else {
+			_, _ = b.buf.Write(p[:remain])
+			b.truncated = true
+		}
+	} else if len(p) > 0 {
+		b.truncated = true
+	}
+	return len(p), nil
+}
+
+func (b *boundedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.buf.String()
+	if b.truncated {
+		return fmt.Sprintf("%s\n[output truncated: %d bytes total, limit %d bytes]", s, b.total, b.maxBytes)
+	}
+	return s
+}
+
+func (b *boundedBuffer) Len() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Len()
+}
+
+type bgJob struct {
+	id         string
+	cmd        *exec.Cmd
+	cancel     context.CancelFunc
+	mu         sync.Mutex
+	buf        *boundedBuffer
+	done       bool
+	timedOut   bool
+	exitErr    error
+	finishedAt time.Time
+}
+
+// ShellManager tracks background shell jobs with bounded output and finished-job retention.
 type ShellManager struct {
-	mu   sync.Mutex
-	jobs map[string]*bgJob
+	mu             sync.Mutex
+	jobs           map[string]*bgJob
+	maxOutputBytes int
+	maxRetained    int
 }
 
 func NewShellManager() *ShellManager {
-	return &ShellManager{jobs: make(map[string]*bgJob)}
+	return &ShellManager{
+		jobs:           make(map[string]*bgJob),
+		maxOutputBytes: defaultMaxShellOutputBytes,
+		maxRetained:    defaultMaxRetainedJobs,
+	}
+}
+
+func (m *ShellManager) outputLimit() int {
+	if m == nil || m.maxOutputBytes <= 0 {
+		return defaultMaxShellOutputBytes
+	}
+	return m.maxOutputBytes
+}
+
+func (m *ShellManager) pruneCompletedLocked() {
+	limit := m.maxRetained
+	if limit <= 0 {
+		limit = defaultMaxRetainedJobs
+	}
+	for len(m.jobs) > limit {
+		var oldestID string
+		var oldestTime time.Time
+		for id, j := range m.jobs {
+			j.mu.Lock()
+			done := j.done
+			ft := j.finishedAt
+			j.mu.Unlock()
+			if !done {
+				continue
+			}
+			if oldestID == "" || ft.Before(oldestTime) {
+				oldestID = id
+				oldestTime = ft
+			}
+		}
+		if oldestID == "" {
+			break
+		}
+		delete(m.jobs, oldestID)
+	}
 }
 
 func (m *ShellManager) CloseAll() {
@@ -65,17 +162,7 @@ func (m *ShellManager) CloseAll() {
 		j.cancel()
 		_ = proc.KillGroup(j.cmd)
 	}
-}
-
-type lockedWriter struct {
-	mu  *sync.Mutex
-	buf *bytes.Buffer
-}
-
-func (w lockedWriter) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.buf.Write(p)
+	clear(m.jobs)
 }
 
 // RegisterShell registers run_command, bash_output, and kill_shell with OS sandbox support.
@@ -105,7 +192,11 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 				return "", fmt.Errorf("command is required")
 			}
 			cwd := resolvePath(workspace, stringArg(args, "cwd"))
-			timeout := time.Duration(intArg(args, "timeout_sec", 60)) * time.Second
+			timeoutSec := intArg(args, "timeout_sec", 60)
+			if timeoutSec <= 0 {
+				timeoutSec = 60
+			}
+			timeout := time.Duration(timeoutSec) * time.Second
 			bg, _ := args["background"].(bool)
 
 			shellBin, shellFlag := "sh", "-c"
@@ -114,7 +205,7 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 			}
 
 			if bg {
-				bgCtx, cancel := context.WithCancel(context.Background())
+				bgCtx, cancel := context.WithTimeout(context.Background(), timeout)
 				var cmd *exec.Cmd
 				var err error
 				if sb != nil {
@@ -128,23 +219,32 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 				}
 				cmd.Dir = cwd
 				proc.ConfigureGroup(cmd)
-				job := &bgJob{id: uuid.New().String()[:8], cmd: cmd, cancel: cancel}
-				w := lockedWriter{mu: &job.mu, buf: &job.buf}
-				cmd.Stdout = w
-				cmd.Stderr = w
+				outBuf := newBoundedBuffer(mgr.outputLimit())
+				job := &bgJob{id: uuid.New().String()[:8], cmd: cmd, cancel: cancel, buf: outBuf}
+				cmd.Stdout = outBuf
+				cmd.Stderr = outBuf
 				if err := cmd.Start(); err != nil {
 					cancel()
 					return "", err
 				}
 				mgr.mu.Lock()
 				mgr.jobs[job.id] = job
+				mgr.pruneCompletedLocked()
 				mgr.mu.Unlock()
 				go func() {
 					err := cmd.Wait()
+					timedOut := errors.Is(bgCtx.Err(), context.DeadlineExceeded)
+					cancel()
+					_ = proc.KillGroup(cmd)
 					job.mu.Lock()
 					job.done = true
+					job.timedOut = timedOut
 					job.exitErr = err
+					job.finishedAt = time.Now().UTC()
 					job.mu.Unlock()
+					mgr.mu.Lock()
+					mgr.pruneCompletedLocked()
+					mgr.mu.Unlock()
 				}()
 				return fmt.Sprintf("Started background job %s", job.id), nil
 			}
@@ -163,12 +263,16 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 			}
 			cmd.Dir = cwd
 			proc.ConfigureGroup(cmd)
-			out, err := cmd.CombinedOutput()
+			outBuf := newBoundedBuffer(mgr.outputLimit())
+			cmd.Stdout = outBuf
+			cmd.Stderr = outBuf
+			err = cmd.Run()
+			outStr := outBuf.String()
 			if err != nil {
 				cmdErr := &CommandError{
 					Status:   "error",
 					ExitCode: -1,
-					Output:   string(out),
+					Output:   outStr,
 					Err:      err,
 				}
 				if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
@@ -179,10 +283,10 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 				}
 				return "", cmdErr
 			}
-			if len(out) == 0 {
+			if outStr == "" {
 				return "(no output)", nil
 			}
-			return string(out), nil
+			return outStr, nil
 		},
 	})
 
@@ -210,7 +314,9 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 			defer job.mu.Unlock()
 			status := "running"
 			if job.done {
-				if job.exitErr != nil {
+				if job.timedOut {
+					status = "timed_out"
+				} else if job.exitErr != nil {
 					status = fmt.Sprintf("exited (%v)", job.exitErr)
 				} else {
 					status = "exited (0)"
