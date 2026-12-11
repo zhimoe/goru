@@ -35,13 +35,11 @@ jobs:
         shell: pwsh
         run: |
           $required = @(
-            'TestJobEchoAndCursor', 'TestJobKill', 'TestJobTimeout',
-            'TestJobManagerCloseKills', 'TestJobOutputTruncation',
-            'TestDefaultExecutor', 'TestHookBlocksTool', 'TestHookNoticeAndPromptContext',
-            'TestSessionStartContext', 'TestSessionEndHook', 'TestRunShellWithHooks',
-            'TestDiagnoseProcessFailures', 'TestInternalDependencies',
-            'TestRelativeWorkspaceAndDefaultPolicy', 'TestForceConfigWritePreservesOldFileOnFailure',
-            'TestReviewEntryWithStagedAndEmptyDiff'
+            'TestProcConfigureGroupExit',
+            'TestProcConfigureGroupTimeout',
+            'TestProcKillGroup',
+            'TestRuntimeTurnAuditAndRewind',
+            'TestHTTPAPISessionPromptWebUIAndAuth'
           )
           $passed = @{}
           go test -json ./... | ForEach-Object {

@@ -7,17 +7,13 @@ if errorlevel 1 (
   echo go was not found in PATH. Install Go 1.27.0 or later.
   exit /b 1
 )
-if not exist vendor\modules.txt (
-  echo vendor\modules.txt not found. Run: go mod vendor
-  exit /b 1
-)
 
 set CGO_ENABLED=0
 set GOOS=windows
 set GOARCH=amd64
 if not exist dist mkdir dist
 
-go build -mod=vendor -trimpath -o dist\goru-windows-amd64.exe .\cmd\goru
+go build -trimpath -o dist\goru-windows-amd64.exe .\cmd\goru
 if errorlevel 1 exit /b 1
 
 echo Built dist\goru-windows-amd64.exe
