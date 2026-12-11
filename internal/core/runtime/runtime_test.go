@@ -186,3 +186,125 @@ func TestSameSessionMutualExclusion(t *testing.T) {
 		t.Fatalf("subsequent turn failed: trace=%+v err=%v", trace, err)
 	}
 }
+
+type perPromptProvider struct {
+	mu    sync.Mutex
+	steps map[string]int
+}
+
+func (p *perPromptProvider) Name() string { return "per-prompt" }
+func (p *perPromptProvider) Stream(_ context.Context, req llm.Request, _ func(llm.Delta)) (llm.Response, error) {
+	var prompt string
+	for _, m := range req.Messages {
+		if m.Role == protocol.RoleUser {
+			prompt = m.Content
+		}
+	}
+	p.mu.Lock()
+	if p.steps == nil {
+		p.steps = make(map[string]int)
+	}
+	p.steps[prompt]++
+	step := p.steps[prompt]
+	p.mu.Unlock()
+
+	if step == 1 {
+		return llm.Response{
+			ToolCalls: []protocol.ToolCall{{
+				ID:        "ask-" + prompt,
+				Name:      "ask_question",
+				Arguments: map[string]any{"question": "q-" + prompt},
+			}},
+		}, nil
+	}
+	return llm.Response{Text: "done-" + prompt, StopReason: "end_turn"}, nil
+}
+
+func TestConcurrentCallbackIsolationAndEmptySessionRewind(t *testing.T) {
+	ws := t.TempDir()
+	rt, err := New(t.Context(), Options{
+		Workspace:      ws,
+		InMemoryStore:  true,
+		ApprovalMode:   "full-auto",
+		DisableMCP:     true,
+		CustomProvider: &perPromptProvider{},
+	})
+	if err != nil {
+		t.Fatalf("runtime.New: %v", err)
+	}
+	defer rt.Close()
+
+	// Synchronize both concurrent turns inside ask_question so they overlap.
+	aInAsk := make(chan struct{})
+	bInAsk := make(chan struct{})
+	var gotA, gotB string
+
+	var wg sync.WaitGroup
+	var errA, errB error
+	wg.Go(func() {
+		_, errA = rt.RunTurn(t.Context(), engine.TurnInput{
+			SessionID: "sess-A",
+			Prompt:    "A",
+			AskHook: protocol.AskHookFunc(func(_ context.Context, req protocol.AskRequest) (protocol.AskResponse, error) {
+				gotA = req.SessionID + ":" + req.Question
+				close(aInAsk)
+				<-bInAsk
+				return protocol.AskResponse{Answer: "ans-A"}, nil
+			}),
+		}, nil)
+	})
+	wg.Go(func() {
+		<-aInAsk
+		_, errB = rt.RunTurn(t.Context(), engine.TurnInput{
+			SessionID: "sess-B",
+			Prompt:    "B",
+			AskHook: protocol.AskHookFunc(func(_ context.Context, req protocol.AskRequest) (protocol.AskResponse, error) {
+				gotB = req.SessionID + ":" + req.Question
+				close(bInAsk)
+				return protocol.AskResponse{Answer: "ans-B"}, nil
+			}),
+		}, nil)
+	})
+	wg.Wait()
+	if errA != nil || errB != nil {
+		t.Fatalf("concurrent turns failed: errA=%v errB=%v", errA, errB)
+	}
+	if gotA != "sess-A:q-A" || gotB != "sess-B:q-B" {
+		t.Fatalf("callback cross-talk detected: gotA=%q gotB=%q", gotA, gotB)
+	}
+
+	// Empty session ID must still record file snapshots under the generated session ID so rewind works.
+	rt2, err := New(t.Context(), Options{
+		Workspace:      ws,
+		InMemoryStore:  true,
+		ApprovalMode:   "full-auto",
+		DisableMCP:     true,
+		CustomProvider: &scriptProvider{},
+	})
+	if err != nil {
+		t.Fatalf("runtime.New rt2: %v", err)
+	}
+	defer rt2.Close()
+
+	trace, err := rt2.RunTurn(t.Context(), engine.TurnInput{
+		SessionID: "",
+		Prompt:    "create hello.txt",
+	}, nil)
+	if err != nil {
+		t.Fatalf("RunTurn empty session: %v", err)
+	}
+	if trace.SessionID == "" {
+		t.Fatalf("expected generated session ID")
+	}
+	msgs, err := rt2.Store.ListBranch(t.Context(), trace.SessionID, "")
+	if err != nil || len(msgs) < 2 {
+		t.Fatalf("ListBranch: msgs=%d err=%v", len(msgs), err)
+	}
+	restored, err := rt2.Engine.Rewind(t.Context(), trace.SessionID, msgs[0].ID)
+	if err != nil || restored != 1 {
+		t.Fatalf("Rewind empty-ID session: restored=%d err=%v", restored, err)
+	}
+	if _, err := os.Stat(filepath.Join(ws, "hello.txt")); !os.IsNotExist(err) {
+		t.Fatalf("expected hello.txt removed after rewind on auto-generated session")
+	}
+}

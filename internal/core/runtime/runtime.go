@@ -82,16 +82,34 @@ type Runtime struct {
 	Skills        *skills.Manager
 	Commands      map[string]instructions.CustomCommand
 	Subagents     map[string]instructions.SubagentProfile
-	Engine        *engine.Engine
-	Trusted       bool
-	httpClient    *http.Client
-	onPlanUpdate  func(sessionID string, items []protocol.PlanItem)
-	askHook       protocol.AskHook
-	approvalHook  protocol.ApprovalHook
-	activeSession string
+	Engine      *engine.Engine
+	Trusted     bool
+	httpClient  *http.Client
 }
 
 type sessionCtxKey struct{}
+type turnCtxKey struct{}
+
+type turnContext struct {
+	sessionID    string
+	approvalHook protocol.ApprovalHook
+	askHook      protocol.AskHook
+	onPlanUpdate func(sessionID string, items []protocol.PlanItem)
+	readOnly     bool
+	depth        int
+}
+
+func withTurnContext(ctx context.Context, tc turnContext) context.Context {
+	ctx = context.WithValue(ctx, sessionCtxKey{}, tc.sessionID)
+	return context.WithValue(ctx, turnCtxKey{}, tc)
+}
+
+func turnContextFrom(ctx context.Context) turnContext {
+	if tc, ok := ctx.Value(turnCtxKey{}).(turnContext); ok {
+		return tc
+	}
+	return turnContext{sessionID: sessionIDFromCtx(ctx)}
+}
 
 // WithSessionID attaches the active session ID to context for tools like file snapshots and ask_question.
 func WithSessionID(ctx context.Context, sessionID string) context.Context {
@@ -99,6 +117,9 @@ func WithSessionID(ctx context.Context, sessionID string) context.Context {
 }
 
 func sessionIDFromCtx(ctx context.Context) string {
+	if tc, ok := ctx.Value(turnCtxKey{}).(turnContext); ok && tc.sessionID != "" {
+		return tc.sessionID
+	}
 	if v, ok := ctx.Value(sessionCtxKey{}).(string); ok {
 		return v
 	}
@@ -225,16 +246,13 @@ func (r *Runtime) registerBuiltinTools() {
 	codingOpts := coding.Options{
 		Workspace: r.Config.Workspace,
 		OnFileMutate: func(ctx context.Context, absPath string, before []byte, beforeExist bool, after []byte, afterExist bool) {
-			sid := cmp.Or(sessionIDFromCtx(ctx), r.getActiveSession())
+			sid := sessionIDFromCtx(ctx)
 			r.Engine.RecordFileMutation(ctx, sid, absPath, before, beforeExist, after, afterExist)
 		},
 		OnPlanUpdate: func(ctx context.Context, items []protocol.PlanItem) {
-			sid := cmp.Or(sessionIDFromCtx(ctx), r.getActiveSession())
-			r.mu.RLock()
-			cb := r.onPlanUpdate
-			r.mu.RUnlock()
-			if cb != nil {
-				cb(sid, items)
+			tc := turnContextFrom(ctx)
+			if tc.onPlanUpdate != nil {
+				tc.onPlanUpdate(tc.sessionID, items)
 			}
 		},
 	}
@@ -250,15 +268,12 @@ func (r *Runtime) registerBuiltinTools() {
 
 	// Register MoeJS codemode tool routed through Engine.ExecuteToolGate.
 	codemode.Register(r.Registry, func(ctx context.Context, toolName string, args map[string]any) (string, error) {
-		sid := cmp.Or(sessionIDFromCtx(ctx), r.getActiveSession())
-		r.mu.RLock()
-		ah := r.approvalHook
-		r.mu.RUnlock()
-		res, _ := r.Engine.ExecuteToolGate(ctx, sid, "codemode", protocol.ToolCall{
+		tc := turnContextFrom(ctx)
+		res, _ := r.Engine.ExecuteToolGate(ctx, tc.sessionID, "codemode", protocol.ToolCall{
 			ID:        uuid.New().String()[:8],
 			Name:      toolName,
 			Arguments: args,
-		}, false, ah, nil)
+		}, tc.readOnly, tc.approvalHook, nil)
 		if res.IsError {
 			return "", fmt.Errorf("%s", res.Content)
 		}
@@ -289,15 +304,13 @@ func (r *Runtime) registerBuiltinTools() {
 					}
 				}
 			}
-			r.mu.RLock()
-			hook := r.askHook
-			r.mu.RUnlock()
-			if hook == nil {
+			tc := turnContextFrom(ctx)
+			if tc.askHook == nil {
 				return "", fmt.Errorf("ask_question unavailable in non-interactive mode")
 			}
-			resp, err := hook.Ask(ctx, protocol.AskRequest{
+			resp, err := tc.askHook.Ask(ctx, protocol.AskRequest{
 				ID:        uuid.New().String(),
-				SessionID: cmp.Or(sessionIDFromCtx(ctx), r.getActiveSession()),
+				SessionID: tc.sessionID,
 				Question:  q,
 				Options:   opts,
 			})
@@ -332,19 +345,25 @@ func (r *Runtime) registerBuiltinTools() {
 			if !ok {
 				prof = r.Subagents["general"]
 			}
+			parentTC := turnContextFrom(ctx)
 			childID := "sub-" + uuid.New().String()[:8]
-			parentID := cmp.Or(sessionIDFromCtx(ctx), r.getActiveSession())
-			_, _ = r.Engine.EnsureSession(ctx, childID, "Subagent: "+prof.Name, parentID, prof.Name)
+			_, _ = r.Engine.EnsureSession(ctx, childID, "Subagent: "+prof.Name, parentTC.sessionID, prof.Name)
 
 			var finalBuf strings.Builder
-			r.mu.RLock()
-			ah := r.approvalHook
-			r.mu.RUnlock()
-			_, err := r.Engine.RunTurn(WithSessionID(ctx, childID), engine.TurnInput{
+			childCtx := withTurnContext(ctx, turnContext{
+				sessionID:    childID,
+				approvalHook: parentTC.approvalHook,
+				askHook:      parentTC.askHook,
+				onPlanUpdate: parentTC.onPlanUpdate,
+				readOnly:     prof.ReadOnly,
+				depth:        1,
+			})
+			_, err := r.Engine.RunTurn(childCtx, engine.TurnInput{
 				SessionID:    childID,
 				Prompt:       taskPrompt,
 				SystemExtra:  prof.SystemPrompt,
-				ApprovalHook: ah,
+				ApprovalHook: parentTC.approvalHook,
+				AskHook:      parentTC.askHook,
 				ReadOnly:     prof.ReadOnly,
 				MaxTurns:     15,
 				Depth:        1,
@@ -383,30 +402,34 @@ func (r *Runtime) buildSystemPrompt() string {
 	return b.String()
 }
 
-// RunTurn runs an agent turn on the Runtime, binding active hooks and session context.
+// RunTurn runs an agent turn on the Runtime, binding immutable per-turn callbacks and session identity into ctx.
 func (r *Runtime) RunTurn(ctx context.Context, in engine.TurnInput, emit func(protocol.Event)) (protocol.TurnTrace, error) {
-	r.mu.Lock()
-	r.activeSession = in.SessionID
-	r.approvalHook = in.ApprovalHook
-	r.askHook = in.AskHook
-	r.onPlanUpdate = func(sessionID string, items []protocol.PlanItem) {
-		if emit != nil {
+	sessionID := strings.TrimSpace(in.SessionID)
+	if sessionID == "" {
+		sessionID = uuid.New().String()
+	}
+	in.SessionID = sessionID
+
+	var onPlan func(string, []protocol.PlanItem)
+	if emit != nil {
+		onPlan = func(sid string, items []protocol.PlanItem) {
 			emit(protocol.Event{
-				SessionID: sessionID,
+				SessionID: sid,
 				Type:      protocol.EventPlanUpdated,
 				Payload:   map[string]any{"items": items},
 			})
 		}
 	}
-	r.mu.Unlock()
 
-	return r.Engine.RunTurn(WithSessionID(ctx, in.SessionID), in, emit)
-}
-
-func (r *Runtime) getActiveSession() string {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.activeSession
+	turnCtx := withTurnContext(ctx, turnContext{
+		sessionID:    sessionID,
+		approvalHook: in.ApprovalHook,
+		askHook:      in.AskHook,
+		onPlanUpdate: onPlan,
+		readOnly:     in.ReadOnly,
+		depth:        in.Depth,
+	})
+	return r.Engine.RunTurn(turnCtx, in, emit)
 }
 
 // SwitchModel switches the active provider and/or model at runtime.
