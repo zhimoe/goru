@@ -146,6 +146,8 @@ func (e *Engine) Cancel(sessionID string) bool {
 	return false
 }
 
+const maxSnapshotBlobBytes = 8 * 1024 * 1024
+
 // RecordFileMutation persists a content-addressed before/after snapshot for rewind.
 func (e *Engine) RecordFileMutation(ctx context.Context, sessionID, absPath string, before []byte, beforeExist bool, after []byte, afterExist bool) {
 	if e.store == nil || sessionID == "" {
@@ -156,13 +158,23 @@ func (e *Engine) RecordFileMutation(ctx context.Context, sessionID, absPath stri
 	e.curMsgMu.RUnlock()
 
 	var bHash, aHash string
-	if beforeExist && len(before) <= 8*1024*1024 {
-		bHash, _ = e.store.PutBlob(ctx, before)
+	if beforeExist && len(before) <= maxSnapshotBlobBytes {
+		h, err := e.store.PutBlob(ctx, before)
+		if err == nil {
+			bHash = h
+		} else {
+			e.recordAudit(ctx, sessionID, "", "tool", "snapshot_before", "error", protocol.RiskWrite, err.Error(), map[string]any{"path": absPath})
+		}
 	}
-	if afterExist && len(after) <= 8*1024*1024 {
-		aHash, _ = e.store.PutBlob(ctx, after)
+	if afterExist && len(after) <= maxSnapshotBlobBytes {
+		h, err := e.store.PutBlob(ctx, after)
+		if err == nil {
+			aHash = h
+		} else {
+			e.recordAudit(ctx, sessionID, "", "tool", "snapshot_after", "error", protocol.RiskWrite, err.Error(), map[string]any{"path": absPath})
+		}
 	}
-	_ = e.store.SaveFileSnapshot(ctx, protocol.FileSnapshot{
+	if err := e.store.SaveFileSnapshot(ctx, protocol.FileSnapshot{
 		ID:          uuid.New().String(),
 		SessionID:   sessionID,
 		MessageID:   msgID,
@@ -172,7 +184,9 @@ func (e *Engine) RecordFileMutation(ctx context.Context, sessionID, absPath stri
 		AfterHash:   aHash,
 		AfterExist:  afterExist,
 		CreatedAt:   time.Now().UTC(),
-	})
+	}); err != nil {
+		e.recordAudit(ctx, sessionID, "", "tool", "snapshot_save", "error", protocol.RiskWrite, err.Error(), map[string]any{"path": absPath})
+	}
 }
 
 // EnsureSession fetches an existing session or creates a new one.
@@ -832,7 +846,10 @@ func (e *Engine) Compact(ctx context.Context, sessionID string, send func(protoc
 	return compMsg.ID, nil
 }
 
-// Rewind restores files modified after targetMsgID and resets session head to targetMsgID.
+// Rewind restores files modified after targetMsgID using atomic per-file replacement,
+// and resets session head to targetMsgID only if every restoration succeeds.
+// On partial failure, it returns the number of files restored so far along with the error,
+// leaving the session head unchanged so the caller can diagnose and retry.
 func (e *Engine) Rewind(ctx context.Context, sessionID, targetMsgID string) (int, error) {
 	sess, err := e.store.GetSession(ctx, sessionID)
 	if err != nil {
@@ -855,25 +872,45 @@ func (e *Engine) Rewind(ctx context.Context, sessionID, targetMsgID string) (int
 	if err != nil {
 		return 0, err
 	}
-	restored := 0
+
+	type restoreStep struct {
+		snap protocol.FileSnapshot
+		data []byte
+	}
+	// Pre-flight check: verify every required before-image blob is present before mutating disk.
+	var steps []restoreStep
 	for i := len(snaps) - 1; i >= 0; i-- {
 		sn := snaps[i]
 		if !undoMsgIDs[sn.MessageID] {
 			continue
 		}
 		if !sn.BeforeExist {
-			_ = os.Remove(sn.Path)
+			steps = append(steps, restoreStep{snap: sn})
+			continue
+		}
+		if sn.BeforeHash == "" {
+			return 0, fmt.Errorf("cannot rewind %s: before-image snapshot unavailable (file exceeded limit or failed to store)", sn.Path)
+		}
+		data, err := e.store.GetBlob(ctx, sn.BeforeHash)
+		if err != nil {
+			return 0, fmt.Errorf("cannot rewind %s: missing snapshot blob %s: %w", sn.Path, sn.BeforeHash, err)
+		}
+		steps = append(steps, restoreStep{snap: sn, data: data})
+	}
+
+	restored := 0
+	for _, st := range steps {
+		if !st.snap.BeforeExist {
+			if err := os.Remove(st.snap.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return restored, fmt.Errorf("rewind remove %s: %w", st.snap.Path, err)
+			}
 			restored++
 			continue
 		}
-		if sn.BeforeHash != "" {
-			if data, err := e.store.GetBlob(ctx, sn.BeforeHash); err == nil {
-				_ = os.MkdirAll(filepath.Dir(sn.Path), 0o755)
-				if err := os.WriteFile(sn.Path, data, 0o644); err == nil {
-					restored++
-				}
-			}
+		if err := writeFileAtomic(st.snap.Path, st.data, 0o644); err != nil {
+			return restored, fmt.Errorf("rewind restore %s: %w", st.snap.Path, err)
 		}
+		restored++
 	}
 
 	sess.HeadEventID = targetMsgID
@@ -882,6 +919,43 @@ func (e *Engine) Rewind(ctx context.Context, sessionID, targetMsgID string) (int
 		return restored, err
 	}
 	return restored, nil
+}
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".goru-rewind-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
 }
 
 // Fork creates a new session branched from sessionID at atMsgID (or current head if empty).
