@@ -1,31 +1,198 @@
 package goru
 
 import (
+	"cmp"
 	"context"
+	"net/http"
 
 	"github.com/zhimoe/goru/internal/core/engine"
 	"github.com/zhimoe/goru/internal/core/runtime"
+	"github.com/zhimoe/goru/internal/llm"
 	"github.com/zhimoe/goru/internal/protocol"
 	"github.com/zhimoe/goru/internal/tools"
 )
 
-// Options configures an embedded Goru Agent instance.
-type Options = runtime.Options
+// Risk levels classify the side-effect level of a custom Tool.
+const (
+	RiskRead  = protocol.RiskRead
+	RiskWrite = protocol.RiskWrite
+	RiskExec  = protocol.RiskExec
+)
+
+// ErrSessionBusy is returned when a second turn starts concurrently on a busy session.
+var ErrSessionBusy = engine.ErrSessionBusy
 
 // Event is a streaming agent event.
 type Event = protocol.Event
 
+// EventType identifies a streaming event category.
+type EventType = protocol.EventType
+
 // TurnTrace captures metrics and tool executions for a turn.
 type TurnTrace = protocol.TurnTrace
 
+// ToolTrace captures metrics for a single tool invocation.
+type ToolTrace = protocol.ToolTrace
+
+// ToolCall represents a model-requested tool invocation.
+type ToolCall = protocol.ToolCall
+
+// ToolSpec describes a tool schema exposed to a model provider.
+type ToolSpec = protocol.ToolSpec
+
+// Message represents a conversation item in a session.
+type Message = protocol.Message
+
+// Role identifies a chat participant.
+type Role = protocol.Role
+
+// Usage tracks token and cost accounting.
+type Usage = protocol.Usage
+
 // ApprovalHook handles interactive or programmatic tool approval.
 type ApprovalHook = protocol.ApprovalHook
+
+// ApprovalHookFunc adapts a function to ApprovalHook.
+type ApprovalHookFunc = protocol.ApprovalHookFunc
 
 // ApprovalRequest describes a tool call awaiting approval.
 type ApprovalRequest = protocol.ApprovalRequest
 
 // ApprovalDecision is the outcome of an approval request.
 type ApprovalDecision = protocol.ApprovalDecision
+
+// ModelDelta represents a single streaming increment from a custom Provider.
+type ModelDelta struct {
+	Text     string
+	Thinking string
+}
+
+// ModelRequest is the normalized provider-agnostic LLM request passed to a custom Provider.
+type ModelRequest struct {
+	Model        string
+	System       string
+	Messages     []Message
+	Tools        []ToolSpec
+	MaxTokens    int
+	Temperature  *float64
+	ExtraHeaders map[string]string
+}
+
+// ModelResponse is the final assembled response returned by a custom Provider.
+type ModelResponse struct {
+	Text       string
+	Thinking   string
+	ToolCalls  []ToolCall
+	Usage      Usage
+	StopReason string
+}
+
+// Provider is the public streaming LLM provider contract for embedding custom models.
+type Provider interface {
+	Name() string
+	Stream(ctx context.Context, req ModelRequest, onDelta func(ModelDelta)) (ModelResponse, error)
+}
+
+// Tool is the public interface for custom Go tools registered on an embedded Agent.
+type Tool interface {
+	Name() string
+	Description() string
+	Parameters() map[string]any
+	RiskLevel() string
+	ParallelSafe() bool
+	Tainted() bool
+	Execute(ctx context.Context, args map[string]any) (string, error)
+}
+
+// FuncTool is a struct-based Tool helper for external Go SDK consumers.
+type FuncTool struct {
+	ToolName   string
+	ToolDesc   string
+	ToolParams map[string]any
+	Risk       string
+	Parallel   bool
+	IsTainted  bool
+	ExecuteFn  func(ctx context.Context, args map[string]any) (string, error)
+}
+
+func (f *FuncTool) Name() string               { return f.ToolName }
+func (f *FuncTool) Description() string        { return f.ToolDesc }
+func (f *FuncTool) Parameters() map[string]any { return f.ToolParams }
+func (f *FuncTool) RiskLevel() string          { return cmp.Or(f.Risk, RiskExec) }
+func (f *FuncTool) ParallelSafe() bool         { return f.Parallel }
+func (f *FuncTool) Tainted() bool              { return f.IsTainted }
+func (f *FuncTool) Execute(ctx context.Context, args map[string]any) (string, error) {
+	return f.ExecuteFn(ctx, args)
+}
+
+// Options configures an embedded Goru Agent instance using only public SDK types.
+type Options struct {
+	Workspace      string
+	ConfigPath     string
+	Provider       string
+	Model          string
+	APIKey         string
+	ApprovalMode   string
+	SandboxMode    string
+	NoNetwork      bool
+	InMemoryStore  bool
+	TrustProject   bool
+	DisableMCP     bool
+	DisableTools   bool
+	HTTPClient     *http.Client
+	CustomProvider Provider
+}
+
+type providerAdapter struct {
+	inner Provider
+}
+
+func (p providerAdapter) Name() string { return p.inner.Name() }
+
+func (p providerAdapter) Stream(ctx context.Context, req llm.Request, onDelta func(llm.Delta)) (llm.Response, error) {
+	pubReq := ModelRequest{
+		Model:        req.Model,
+		System:       req.System,
+		Messages:     req.Messages,
+		Tools:        req.Tools,
+		MaxTokens:    req.MaxTokens,
+		Temperature:  req.Temperature,
+		ExtraHeaders: req.ExtraHeaders,
+	}
+	var pubDelta func(ModelDelta)
+	if onDelta != nil {
+		pubDelta = func(d ModelDelta) {
+			onDelta(llm.Delta{Text: d.Text, Thinking: d.Thinking})
+		}
+	}
+	resp, err := p.inner.Stream(ctx, pubReq, pubDelta)
+	if err != nil {
+		return llm.Response{}, err
+	}
+	return llm.Response{
+		Text:       resp.Text,
+		Thinking:   resp.Thinking,
+		ToolCalls:  resp.ToolCalls,
+		Usage:      resp.Usage,
+		StopReason: resp.StopReason,
+	}, nil
+}
+
+type toolAdapter struct {
+	inner Tool
+}
+
+func (t toolAdapter) Name() string               { return t.inner.Name() }
+func (t toolAdapter) Description() string        { return t.inner.Description() }
+func (t toolAdapter) Parameters() map[string]any { return t.inner.Parameters() }
+func (t toolAdapter) RiskLevel() string          { return t.inner.RiskLevel() }
+func (t toolAdapter) ParallelSafe() bool         { return t.inner.ParallelSafe() }
+func (t toolAdapter) Tainted() bool              { return t.inner.Tainted() }
+func (t toolAdapter) Execute(ctx context.Context, args map[string]any) (string, error) {
+	return t.inner.Execute(ctx, args)
+}
+
+var _ tools.Tool = toolAdapter{}
 
 // Agent is the public Go SDK facade for embedding the Goru Agent kernel.
 type Agent struct {
@@ -34,7 +201,26 @@ type Agent struct {
 
 // New initializes a new embedded Goru Agent kernel.
 func New(ctx context.Context, opts Options) (*Agent, error) {
-	rt, err := runtime.New(ctx, opts)
+	var custom llm.Provider
+	if opts.CustomProvider != nil {
+		custom = providerAdapter{inner: opts.CustomProvider}
+	}
+	rt, err := runtime.New(ctx, runtime.Options{
+		Workspace:      opts.Workspace,
+		ConfigPath:     opts.ConfigPath,
+		Provider:       opts.Provider,
+		Model:          opts.Model,
+		APIKey:         opts.APIKey,
+		ApprovalMode:   opts.ApprovalMode,
+		SandboxMode:    opts.SandboxMode,
+		NoNetwork:      opts.NoNetwork,
+		InMemoryStore:  opts.InMemoryStore,
+		TrustProject:   opts.TrustProject,
+		DisableMCP:     opts.DisableMCP,
+		DisableTools:   opts.DisableTools,
+		HTTPClient:     opts.HTTPClient,
+		CustomProvider: custom,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -42,8 +228,11 @@ func New(ctx context.Context, opts Options) (*Agent, error) {
 }
 
 // RegisterTool adds a custom Go tool to the embedded agent.
-func (a *Agent) RegisterTool(t tools.Tool) {
-	a.rt.Registry.Register(t)
+func (a *Agent) RegisterTool(t Tool) {
+	if t == nil {
+		return
+	}
+	a.rt.Registry.Register(toolAdapter{inner: t})
 }
 
 // RunTurn executes a prompt in sessionID, streaming events to emit.
