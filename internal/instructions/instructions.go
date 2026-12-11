@@ -119,13 +119,13 @@ func LoadSubagentProfiles(workspace string, trusted bool) map[string]SubagentPro
 		"explore": {
 			Name:         "explore",
 			Description:  "Read-only codebase exploration and search subagent",
-			SystemPrompt: "You are a read-only exploration subagent. Inspect files, search patterns, and report exact findings with file paths and line numbers.",
+			SystemPrompt: "You are a codebase exploration subagent. Trace call paths, interpret evidence, and cite exact file paths and line numbers for your findings.",
 			ReadOnly:     true,
 		},
 		"reviewer": {
 			Name:         "reviewer",
 			Description:  "Read-only code & security review subagent",
-			SystemPrompt: "You are a strict code and security reviewer. Inspect diffs and files and report concrete bugs, security risks, and missing tests.",
+			SystemPrompt: "You are a code and security reviewer. Focus on impact analysis, concrete bugs, security boundaries, evidence interpretation, and targeted test selection.",
 			ReadOnly:     true,
 		},
 	}
