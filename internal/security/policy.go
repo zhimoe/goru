@@ -44,7 +44,11 @@ type PolicyEngine struct {
 }
 
 func NewPolicyEngine(workspace string, cfg config.PermissionsConfig) *PolicyEngine {
-	absWS, _ := filepath.Abs(workspace)
+	absWS := ""
+	if workspace != "" {
+		absWS, _ = filepath.Abs(workspace)
+		absWS = resolveCanonicalPath("", absWS)
+	}
 	mode := cfg.Mode
 	if mode == "" {
 		mode = "ask"
@@ -108,10 +112,12 @@ func (p *PolicyEngine) Evaluate(sessionID, toolName, riskLevel string, args map[
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 
-	// 1. Check protected paths on write/exec tools.
+	// 1. Check protected paths on write/exec tools across all affected path args.
 	if riskLevel == protocol.RiskWrite || riskLevel == protocol.RiskExec {
-		if target := extractPathArg(args); target != "" && p.isProtectedPath(target) {
-			return DecisionDeny, "target path is protected: " + target
+		for _, target := range extractPathArgs(args) {
+			if p.isProtectedPath(target) {
+				return DecisionDeny, "target path is protected: " + target
+			}
 		}
 	}
 
@@ -162,9 +168,13 @@ func (p *PolicyEngine) Evaluate(sessionID, toolName, riskLevel string, args map[
 		return DecisionDeny, "read-only mode blocks mutating/exec tools"
 	case "auto-edit":
 		if riskLevel == protocol.RiskRead || riskLevel == protocol.RiskWrite {
-			// Still ask if writing outside workspace.
-			if riskLevel == protocol.RiskWrite && !p.isInsideWorkspace(extractPathArg(args)) {
-				return DecisionAsk, "write target outside workspace"
+			// Still ask if any write target (source or destination) is outside workspace.
+			if riskLevel == protocol.RiskWrite {
+				for _, target := range extractPathArgs(args) {
+					if !p.isInsideWorkspace(target) {
+						return DecisionAsk, "write target outside workspace: " + target
+					}
+				}
 			}
 			return DecisionAllow, "auto-edit mode"
 		}
@@ -183,19 +193,58 @@ func (p *PolicyEngine) Evaluate(sessionID, toolName, riskLevel string, args map[
 	}
 }
 
-func (p *PolicyEngine) isProtectedPath(target string) bool {
-	abs := target
-	if !filepath.IsAbs(abs) && p.workspace != "" {
-		abs = filepath.Join(p.workspace, target)
+func resolveCanonicalPath(workspace, target string) string {
+	expanded := config.ExpandHome(target)
+	abs := expanded
+	if !filepath.IsAbs(abs) && workspace != "" {
+		abs = filepath.Join(workspace, abs)
 	}
-	abs = filepath.Clean(config.ExpandHome(abs))
-	for _, pat := range p.protected {
-		if ok, _ := doublestar.PathMatch(pat, abs); ok {
-			return true
+	abs = filepath.Clean(abs)
+
+	// Walk up to the deepest existing ancestor so symlinks on parent dirs are resolved
+	// even when the target file itself does not yet exist.
+	cur := abs
+	var tail []string
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := append([]string{resolved}, tail...)
+			return filepath.Clean(filepath.Join(parts...))
 		}
-		if rel, err := filepath.Rel(p.workspace, abs); err == nil {
-			if ok, _ := doublestar.PathMatch(pat, rel); ok {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return abs
+		}
+		tail = append([]string{filepath.Base(cur)}, tail...)
+		cur = parent
+	}
+}
+
+func (p *PolicyEngine) isProtectedPath(target string) bool {
+	if target == "" {
+		return false
+	}
+	lexical := config.ExpandHome(target)
+	if !filepath.IsAbs(lexical) && p.workspace != "" {
+		lexical = filepath.Join(p.workspace, lexical)
+	}
+	lexical = filepath.Clean(lexical)
+	canonical := resolveCanonicalPath(p.workspace, target)
+
+	candidates := []string{lexical}
+	if canonical != lexical {
+		candidates = append(candidates, canonical)
+	}
+	for _, abs := range candidates {
+		for _, pat := range p.protected {
+			if ok, _ := doublestar.PathMatch(pat, abs); ok {
 				return true
+			}
+			if p.workspace != "" {
+				if rel, err := filepath.Rel(p.workspace, abs); err == nil {
+					if ok, _ := doublestar.PathMatch(pat, rel); ok {
+						return true
+					}
+				}
 			}
 		}
 	}
@@ -206,25 +255,35 @@ func (p *PolicyEngine) isInsideWorkspace(target string) bool {
 	if target == "" || p.workspace == "" {
 		return true
 	}
-	abs := target
-	if !filepath.IsAbs(abs) {
-		abs = filepath.Join(p.workspace, target)
+	lexical := config.ExpandHome(target)
+	if !filepath.IsAbs(lexical) {
+		lexical = filepath.Join(p.workspace, lexical)
 	}
-	abs = filepath.Clean(abs)
-	rel, err := filepath.Rel(p.workspace, abs)
-	if err != nil {
-		return false
-	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
+	lexical = filepath.Clean(lexical)
+	canonical := resolveCanonicalPath(p.workspace, target)
 
-func extractPathArg(args map[string]any) string {
-	for _, k := range []string{"path", "file_path", "destination", "dst", "target"} {
-		if v, ok := args[k].(string); ok && v != "" {
-			return v
+	for _, abs := range []string{lexical, canonical} {
+		rel, err := filepath.Rel(p.workspace, abs)
+		if err != nil {
+			return false
+		}
+		if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return false
 		}
 	}
-	return ""
+	return true
+}
+
+func extractPathArgs(args map[string]any) []string {
+	var paths []string
+	for _, k := range []string{"path", "file_path", "source", "src", "destination", "dst", "target"} {
+		if v, ok := args[k].(string); ok && strings.TrimSpace(v) != "" {
+			if !slices.Contains(paths, v) {
+				paths = append(paths, v)
+			}
+		}
+	}
+	return paths
 }
 
 func matchesAnyRule(rules []string, toolName string, args map[string]any) bool {
@@ -248,9 +307,11 @@ func matchesAnyRule(rules []string, toolName string, args map[string]any) bool {
 				if matchCompoundShell(cmd, pat) {
 					return true
 				}
-			} else if target := extractPathArg(args); target != "" {
-				if ok, _ := doublestar.PathMatch(pat, target); ok {
-					return true
+			} else if targets := extractPathArgs(args); len(targets) > 0 {
+				for _, target := range targets {
+					if ok, _ := doublestar.PathMatch(pat, target); ok {
+						return true
+					}
 				}
 			} else if urlStr, _ := args["url"].(string); urlStr != "" {
 				if strings.Contains(urlStr, pat) {

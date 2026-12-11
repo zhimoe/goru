@@ -1,6 +1,8 @@
 package security
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -96,5 +98,72 @@ func TestPolicyReadOnlyPrecedence(t *testing.T) {
 	}
 	if d, _ := pol.Evaluate("s1", "read_file", protocol.RiskRead, map[string]any{"path": "a.txt"}); d != DecisionAllow {
 		t.Fatalf("expected normal read_file allowed in read-only mode, got %s", d)
+	}
+}
+
+func TestPolicyMoveAndSymlinkBoundaries(t *testing.T) {
+	ws := t.TempDir()
+	outside := t.TempDir()
+
+	// Create a protected directory inside workspace and a symlink to it.
+	hooksDir := filepath.Join(ws, ".git", "hooks")
+	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(hooksDir, filepath.Join(ws, "link_hooks")); err != nil {
+		t.Fatal(err)
+	}
+	// Create a symlink escaping the workspace.
+	if err := os.Symlink(outside, filepath.Join(ws, "link_outside")); err != nil {
+		t.Fatal(err)
+	}
+
+	pol := NewPolicyEngine(ws, config.PermissionsConfig{
+		Mode:           "auto-edit",
+		ProtectedPaths: []string{".git/hooks/**"},
+	})
+
+	// Protected source in move_file must be denied.
+	if d, _ := pol.Evaluate("s1", "move_file", protocol.RiskWrite, map[string]any{
+		"source":      ".git/hooks/pre-commit",
+		"destination": "safe.txt",
+	}); d != DecisionDeny {
+		t.Fatalf("expected move from protected source denied, got %s", d)
+	}
+
+	// Protected destination in move_file must be denied.
+	if d, _ := pol.Evaluate("s1", "move_file", protocol.RiskWrite, map[string]any{
+		"source":      "safe.txt",
+		"destination": ".git/hooks/pre-commit",
+	}); d != DecisionDeny {
+		t.Fatalf("expected move to protected destination denied, got %s", d)
+	}
+
+	// Symlink to protected path must be denied even for non-existent child.
+	if d, _ := pol.Evaluate("s1", "write_file", protocol.RiskWrite, map[string]any{
+		"path": "link_hooks/post-checkout",
+	}); d != DecisionDeny {
+		t.Fatalf("expected write through symlink to protected dir denied, got %s", d)
+	}
+
+	// Symlink escaping workspace must not be auto-allowed in auto-edit mode.
+	if d, _ := pol.Evaluate("s1", "write_file", protocol.RiskWrite, map[string]any{
+		"path": "link_outside/escape.txt",
+	}); d != DecisionAsk {
+		t.Fatalf("expected write through symlink outside workspace to ask, got %s", d)
+	}
+	if d, _ := pol.Evaluate("s1", "move_file", protocol.RiskWrite, map[string]any{
+		"source":      "link_outside/a.txt",
+		"destination": "inside.txt",
+	}); d != DecisionAsk {
+		t.Fatalf("expected move from symlink outside workspace to ask, got %s", d)
+	}
+
+	// Normal move inside workspace succeeds in auto-edit mode.
+	if d, _ := pol.Evaluate("s1", "move_file", protocol.RiskWrite, map[string]any{
+		"source":      "a.txt",
+		"destination": "sub/b.txt",
+	}); d != DecisionAllow {
+		t.Fatalf("expected normal workspace move allowed in auto-edit, got %s", d)
 	}
 }

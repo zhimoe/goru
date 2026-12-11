@@ -239,8 +239,11 @@ func RegisterFilesystem(reg *tools.Registry, opts Options) {
 		Risk:     protocol.RiskWrite,
 		Parallel: false,
 		ExecuteFn: func(ctx context.Context, args map[string]any) (string, error) {
-			src, _ := args["source"].(string)
-			dst, _ := args["destination"].(string)
+			src, okSrc := args["source"].(string)
+			dst, okDst := args["destination"].(string)
+			if !okSrc || strings.TrimSpace(src) == "" || !okDst || strings.TrimSpace(dst) == "" {
+				return "", fmt.Errorf("source and destination must be non-empty strings")
+			}
 			absSrc := resolvePath(ws, src)
 			absDst := resolvePath(ws, dst)
 			beforeSrc, _ := os.ReadFile(absSrc)
