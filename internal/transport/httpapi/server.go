@@ -23,41 +23,65 @@ import (
 //go:embed webui.html
 var webUIHTML []byte
 
-const ringBufferSize = 512
+const (
+	ringBufferSize = 512
+	subQueueSize   = 128
+)
 
 type sessionBroker struct {
-	mu   sync.Mutex
-	busy bool
-	ring []protocol.Event
-	subs map[chan protocol.Event]struct{}
+	mu         sync.Mutex
+	busy       bool
+	maxRing    int
+	subBufSize int
+	evictedSeq int64
+	ring       []protocol.Event
+	subs       map[chan protocol.Event]struct{}
 }
 
 func newSessionBroker() *sessionBroker {
-	return &sessionBroker{subs: make(map[chan protocol.Event]struct{})}
+	return &sessionBroker{
+		maxRing:    ringBufferSize,
+		subBufSize: subQueueSize,
+		subs:       make(map[chan protocol.Event]struct{}),
+	}
 }
 
 func (b *sessionBroker) publish(ev protocol.Event) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	limit := b.maxRing
+	if limit <= 0 {
+		limit = ringBufferSize
+	}
 	b.ring = append(b.ring, ev)
-	if len(b.ring) > ringBufferSize {
-		b.ring = b.ring[len(b.ring)-ringBufferSize:]
+	if len(b.ring) > limit {
+		evictCount := len(b.ring) - limit
+		if lastEvicted := b.ring[evictCount-1].Seq; lastEvicted > b.evictedSeq {
+			b.evictedSeq = lastEvicted
+		}
+		b.ring = b.ring[evictCount:]
 	}
 	for ch := range b.subs {
 		select {
 		case ch <- ev:
 		default:
-			// Slow subscriber: drop rather than block engine.
+			// Slow subscriber: disconnect explicitly so the client can reconnect with Last-Event-ID.
+			delete(b.subs, ch)
+			close(ch)
 		}
 	}
 }
 
 func (b *sessionBroker) subscribe(lastSeq int64) (ch chan protocol.Event, replay []protocol.Event, resync bool, unsub func()) {
-	ch = make(chan protocol.Event, 128)
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if lastSeq > 0 && len(b.ring) > 0 {
-		if b.ring[0].Seq > lastSeq+1 {
+	qSize := b.subBufSize
+	if qSize <= 0 {
+		qSize = subQueueSize
+	}
+	ch = make(chan protocol.Event, qSize)
+	if lastSeq > 0 {
+		if b.evictedSeq > 0 && lastSeq < b.evictedSeq {
 			resync = true
 		} else {
 			for _, ev := range b.ring {
@@ -530,7 +554,10 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 		case <-heartbeat.C:
 			fmt.Fprint(w, ": ping\n\n")
 			flusher.Flush()
-		case ev := <-ch:
+		case ev, ok := <-ch:
+			if !ok {
+				return
+			}
 			writeEvent(ev)
 		}
 	}
@@ -567,7 +594,11 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			select {
 			case <-ctx.Done():
 				return
-			case ev := <-ch:
+			case ev, ok := <-ch:
+				if !ok {
+					_ = conn.Close(websocket.StatusTryAgainLater, "slow consumer; reconnect to resume")
+					return
+				}
 				_ = sendJSON(ev)
 			}
 		}

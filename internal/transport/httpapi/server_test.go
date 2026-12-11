@@ -156,3 +156,74 @@ func TestHTTPAPISessionPromptWebUIAndAuth(t *testing.T) {
 		t.Fatalf("policy mode changed on invalid SetMode: got %q, want full-auto", rt.Policy.Mode())
 	}
 }
+
+func TestSessionBrokerSlowConsumerRecoveryAndWatermark(t *testing.T) {
+	// 1. Slow consumer is explicitly disconnected (channel closed) and can recover terminal EventDone from lastSeq.
+	b := newSessionBroker()
+	b.maxRing = 16
+	b.subBufSize = 2
+
+	ch, _, resync, unsub := b.subscribe(0)
+	defer unsub()
+	if resync {
+		t.Fatalf("unexpected resync on initial subscribe")
+	}
+
+	b.publish(protocol.Event{Seq: 1, Type: protocol.EventTextDelta})
+	b.publish(protocol.Event{Seq: 2, Type: protocol.EventTextDelta})
+	b.publish(protocol.Event{Seq: 3, Type: protocol.EventTextDelta}) // overflows queue size 2 -> closes ch
+	b.publish(protocol.Event{Seq: 4, Type: protocol.EventDone})
+
+	var lastReceived int64
+	closed := false
+	for range 10 {
+		ev, ok := <-ch
+		if !ok {
+			closed = true
+			break
+		}
+		lastReceived = ev.Seq
+	}
+	if !closed {
+		t.Fatalf("expected slow subscriber channel to be closed on overflow")
+	}
+	if lastReceived != 2 {
+		t.Fatalf("expected lastReceived=2 before disconnect, got %d", lastReceived)
+	}
+
+	// Reconnect from lastReceived=2 and recover events 3 and 4 (done) without resync.
+	_, replay, resync, unsub2 := b.subscribe(lastReceived)
+	defer unsub2()
+	if resync {
+		t.Fatalf("expected no resync when cursor is still within ring")
+	}
+	if len(replay) != 2 || replay[0].Seq != 3 || replay[1].Seq != 4 || replay[1].Type != protocol.EventDone {
+		t.Fatalf("unexpected replay after reconnect: %+v", replay)
+	}
+
+	// 2. Interleaved global sequence numbers across two sessions must NOT trigger spurious resync.
+	ba := newSessionBroker()
+	ba.maxRing = 4
+	ba.publish(protocol.Event{Seq: 10, SessionID: "A", Type: protocol.EventTextDelta})
+	// Suppose session B consumed seqs 11..99 globally.
+	ba.publish(protocol.Event{Seq: 100, SessionID: "A", Type: protocol.EventDone})
+	_, replayA, resyncA, unsubA := ba.subscribe(10)
+	defer unsubA()
+	if resyncA {
+		t.Fatalf("interleaved global sequence gap caused spurious resync")
+	}
+	if len(replayA) != 1 || replayA[0].Seq != 100 {
+		t.Fatalf("expected seq 100 replayed, got %+v", replayA)
+	}
+
+	// 3. Truly evicted cursor triggers resync.
+	ba.publish(protocol.Event{Seq: 101, SessionID: "A"})
+	ba.publish(protocol.Event{Seq: 102, SessionID: "A"})
+	ba.publish(protocol.Event{Seq: 103, SessionID: "A"})
+	ba.publish(protocol.Event{Seq: 104, SessionID: "A"}) // evicts 10 and 100 (evictedSeq=100)
+	_, _, resyncExpired, unsubExp := ba.subscribe(10)
+	defer unsubExp()
+	if !resyncExpired {
+		t.Fatalf("expected resync=true for evicted cursor 10 (evictedSeq=%d)", ba.evictedSeq)
+	}
+}
