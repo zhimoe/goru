@@ -193,8 +193,8 @@ func New(ctx context.Context, opts Options) (*Runtime, error) {
 	mcpMgr := mcp.NewManager(reg, sb, cfg.MCPServers)
 	plugMgr := plugins.NewManager(cfg.Plugins, reg, absWS, trusted, nil)
 	skillsMgr := skills.Discover(absWS, cfg.SkillsDirs)
-	cmds := instructions.LoadCustomCommands(absWS)
-	subagents := instructions.LoadSubagentProfiles(absWS)
+	cmds := instructions.LoadCustomCommands(absWS, trusted)
+	subagents := instructions.LoadSubagentProfiles(absWS, trusted)
 
 	rt := &Runtime{
 		Config:      cfg,
@@ -405,8 +405,10 @@ func (r *Runtime) buildSystemPrompt() string {
 			b.WriteString("\n" + strings.TrimSpace(string(data)) + "\n")
 		}
 	}
-	if proj := instructions.LoadProjectInstructions(r.Config.Workspace); proj != "" {
-		b.WriteString("\n# Project Instructions\n" + proj + "\n")
+	if r.Trusted {
+		if proj := instructions.LoadProjectInstructions(r.Config.Workspace); proj != "" {
+			b.WriteString("\n# Project Instructions\n" + proj + "\n")
+		}
 	}
 	if skillSummary := r.Skills.PromptSummary(); skillSummary != "" {
 		b.WriteString("\n" + skillSummary + "\n")
@@ -483,8 +485,8 @@ func (r *Runtime) Reload(ctx context.Context) error {
 	}
 	r.Skills = skills.Discover(r.Config.Workspace, r.Config.SkillsDirs)
 	r.Skills.RegisterTool(r.Registry)
-	r.Commands = instructions.LoadCustomCommands(r.Config.Workspace)
-	r.Subagents = instructions.LoadSubagentProfiles(r.Config.Workspace)
+	r.Commands = instructions.LoadCustomCommands(r.Config.Workspace, r.Trusted)
+	r.Subagents = instructions.LoadSubagentProfiles(r.Config.Workspace, r.Trusted)
 	if r.Config.Plugins.Enabled {
 		r.Plugins.Reload()
 	}

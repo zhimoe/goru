@@ -69,11 +69,11 @@ func LoadProjectInstructions(workspace string) string {
 	return strings.TrimSpace(b.String())
 }
 
-// LoadCustomCommands discovers Markdown commands from ~/.config/goru/commands and .goru/commands.
-func LoadCustomCommands(workspace string) map[string]CustomCommand {
+// LoadCustomCommands discovers Markdown commands from ~/.config/goru/commands and (when trusted) .goru/commands.
+func LoadCustomCommands(workspace string, trusted bool) map[string]CustomCommand {
 	out := make(map[string]CustomCommand)
 	dirs := []string{filepath.Join(config.ConfigDir(), "commands")}
-	if workspace != "" {
+	if trusted && workspace != "" {
 		dirs = append(dirs, filepath.Join(workspace, ".goru", "commands"))
 	}
 	for _, dir := range dirs {
@@ -107,8 +107,9 @@ func LoadCustomCommands(workspace string) map[string]CustomCommand {
 	return out
 }
 
-// LoadSubagentProfiles returns built-in profiles merged with ~/.config/goru/agents/*.md and .goru/agents/*.md.
-func LoadSubagentProfiles(workspace string) map[string]SubagentProfile {
+// LoadSubagentProfiles returns built-in profiles merged with ~/.config/goru/agents/*.md
+// and (when trusted) .goru/agents/*.md. Built-in read-only profiles cannot be downgraded to writable.
+func LoadSubagentProfiles(workspace string, trusted bool) map[string]SubagentProfile {
 	profiles := map[string]SubagentProfile{
 		"general": {
 			Name:         "general",
@@ -131,7 +132,7 @@ func LoadSubagentProfiles(workspace string) map[string]SubagentProfile {
 	}
 
 	dirs := []string{filepath.Join(config.ConfigDir(), "agents")}
-	if workspace != "" {
+	if trusted && workspace != "" {
 		dirs = append(dirs, filepath.Join(workspace, ".goru", "agents"))
 	}
 	for _, dir := range dirs {
@@ -152,6 +153,9 @@ func LoadSubagentProfiles(workspace string) map[string]SubagentProfile {
 			body := splitFM(string(data), &prof)
 			prof.Name = cmp.Or(strings.TrimSpace(prof.Name), strings.TrimSuffix(e.Name(), filepath.Ext(e.Name())))
 			prof.SystemPrompt = strings.TrimSpace(body)
+			if orig, exists := profiles[prof.Name]; exists && orig.ReadOnly {
+				prof.ReadOnly = true
+			}
 			profiles[prof.Name] = prof
 		}
 	}
