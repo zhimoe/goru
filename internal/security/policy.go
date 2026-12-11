@@ -40,7 +40,7 @@ type PolicyEngine struct {
 	askRules      []string
 	denyRules     []string
 	protected     []string
-	sessionGrants map[string]bool
+	sessionGrants map[string]map[string]bool
 }
 
 func NewPolicyEngine(workspace string, cfg config.PermissionsConfig) *PolicyEngine {
@@ -60,7 +60,7 @@ func NewPolicyEngine(workspace string, cfg config.PermissionsConfig) *PolicyEngi
 		askRules:      slices.Clone(cfg.Ask),
 		denyRules:     slices.Clone(cfg.Deny),
 		protected:     protected,
-		sessionGrants: make(map[string]bool),
+		sessionGrants: make(map[string]map[string]bool),
 	}
 }
 
@@ -76,14 +76,30 @@ func (p *PolicyEngine) SetMode(mode string) {
 	p.mode = mode
 }
 
-func (p *PolicyEngine) GrantSession(toolName string) {
+func (p *PolicyEngine) GrantSession(sessionID, toolName string) {
+	sessionID = strings.TrimSpace(sessionID)
+	toolName = strings.TrimSpace(toolName)
+	if sessionID == "" || toolName == "" {
+		return
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.sessionGrants[toolName] = true
+	if p.sessionGrants[sessionID] == nil {
+		p.sessionGrants[sessionID] = make(map[string]bool)
+	}
+	p.sessionGrants[sessionID][toolName] = true
+}
+
+func (p *PolicyEngine) hasSessionGrant(sessionID, toolName string) bool {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return false
+	}
+	return p.sessionGrants[sessionID][toolName]
 }
 
 // Evaluate determines whether a tool call is allowed, denied, or requires human approval.
-func (p *PolicyEngine) Evaluate(toolName, riskLevel string, args map[string]any) (Decision, string) {
+func (p *PolicyEngine) Evaluate(sessionID, toolName, riskLevel string, args map[string]any) (Decision, string) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 
@@ -140,7 +156,7 @@ func (p *PolicyEngine) Evaluate(toolName, riskLevel string, args map[string]any)
 			}
 			return DecisionAllow, "auto-edit mode"
 		}
-		if p.sessionGrants[toolName] {
+		if p.hasSessionGrant(sessionID, toolName) {
 			return DecisionAllow, "session grant"
 		}
 		return DecisionAsk, "exec requires approval in auto-edit mode"
@@ -148,7 +164,7 @@ func (p *PolicyEngine) Evaluate(toolName, riskLevel string, args map[string]any)
 		if riskLevel == protocol.RiskRead {
 			return DecisionAllow, "read-only tool"
 		}
-		if p.sessionGrants[toolName] {
+		if p.hasSessionGrant(sessionID, toolName) {
 			return DecisionAllow, "session grant"
 		}
 		return DecisionAsk, "approval required"

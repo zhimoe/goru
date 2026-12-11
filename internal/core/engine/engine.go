@@ -530,7 +530,7 @@ func (e *Engine) ExecuteToolGate(
 		return protocol.ToolResult{ToolCallID: tc.ID, Name: tc.Name, Content: "Denied: " + reason, IsError: true, DurationMS: tTrace.DurationMS}, tTrace
 	}
 
-	decision, reason := e.policy.Evaluate(tc.Name, tool.RiskLevel(), tc.Arguments)
+	decision, reason := e.policy.Evaluate(sessionID, tc.Name, tool.RiskLevel(), tc.Arguments)
 	switch decision {
 	case security.DecisionDeny:
 		e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "deny", tool.RiskLevel(), reason, tc.Arguments)
@@ -592,7 +592,7 @@ func (e *Engine) ExecuteToolGate(
 			return protocol.ToolResult{ToolCallID: tc.ID, Name: tc.Name, Content: "Denied by user: " + r, IsError: true, DurationMS: tTrace.DurationMS}, tTrace
 		}
 		if dec.AlwaysAllow {
-			e.policy.GrantSession(tc.Name)
+			e.policy.GrantSession(sessionID, tc.Name)
 		}
 		e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "prompt_allow", tool.RiskLevel(), "approved by user", tc.Arguments)
 

@@ -31,25 +31,45 @@ func TestPolicyEngine(t *testing.T) {
 		ProtectedPaths: []string{"~/.ssh/**", ".git/hooks/**"},
 	})
 
-	if d, _ := pol.Evaluate("read_file", protocol.RiskRead, map[string]any{"path": "a.go"}); d != DecisionAllow {
+	if d, _ := pol.Evaluate("s1", "read_file", protocol.RiskRead, map[string]any{"path": "a.go"}); d != DecisionAllow {
 		t.Fatalf("expected read_file allow, got %s", d)
 	}
-	if d, _ := pol.Evaluate("run_command", protocol.RiskExec, map[string]any{"command": "git status"}); d != DecisionAllow {
+	if d, _ := pol.Evaluate("s1", "run_command", protocol.RiskExec, map[string]any{"command": "git status"}); d != DecisionAllow {
 		t.Fatalf("expected git status allow, got %s", d)
 	}
-	if d, _ := pol.Evaluate("run_command", protocol.RiskExec, map[string]any{"command": "git status && rm -rf foo"}); d != DecisionAsk {
+	if d, _ := pol.Evaluate("s1", "run_command", protocol.RiskExec, map[string]any{"command": "git status && rm -rf foo"}); d != DecisionAsk {
 		t.Fatalf("expected compound command ask, got %s", d)
 	}
-	if d, _ := pol.Evaluate("run_command", protocol.RiskExec, map[string]any{"command": "git status $(whoami)"}); d != DecisionAsk {
+	if d, _ := pol.Evaluate("s1", "run_command", protocol.RiskExec, map[string]any{"command": "git status $(whoami)"}); d != DecisionAsk {
 		t.Fatalf("expected subshell ask, got %s", d)
 	}
-	if d, _ := pol.Evaluate("run_command", protocol.RiskExec, map[string]any{"command": "rm -rf /"}); d != DecisionDeny {
+	if d, _ := pol.Evaluate("s1", "run_command", protocol.RiskExec, map[string]any{"command": "rm -rf /"}); d != DecisionDeny {
 		t.Fatalf("expected dangerous command deny, got %s", d)
 	}
-	if d, _ := pol.Evaluate("write_file", protocol.RiskWrite, map[string]any{"path": "secrets/prod.env"}); d != DecisionDeny {
+	if d, _ := pol.Evaluate("s1", "write_file", protocol.RiskWrite, map[string]any{"path": "secrets/prod.env"}); d != DecisionDeny {
 		t.Fatalf("expected deny rule match, got %s", d)
 	}
-	if d, _ := pol.Evaluate("write_file", protocol.RiskWrite, map[string]any{"path": ".git/hooks/pre-commit"}); d != DecisionDeny {
+	if d, _ := pol.Evaluate("s1", "write_file", protocol.RiskWrite, map[string]any{"path": ".git/hooks/pre-commit"}); d != DecisionDeny {
 		t.Fatalf("expected protected path deny, got %s", d)
+	}
+}
+
+func TestPolicySessionGrantIsolation(t *testing.T) {
+	pol := NewPolicyEngine(t.TempDir(), config.PermissionsConfig{Mode: "ask"})
+
+	// Empty session ID must never be cached.
+	pol.GrantSession("", "write_file")
+	pol.GrantSession("   ", "write_file")
+	if d, _ := pol.Evaluate("", "write_file", protocol.RiskWrite, map[string]any{"path": "a.txt"}); d != DecisionAsk {
+		t.Fatalf("expected empty session not granted, got %s", d)
+	}
+
+	// Granting session A allows A, but session B still requires approval.
+	pol.GrantSession("sess-a", "write_file")
+	if d, _ := pol.Evaluate("sess-a", "write_file", protocol.RiskWrite, map[string]any{"path": "a.txt"}); d != DecisionAllow {
+		t.Fatalf("expected sess-a granted, got %s", d)
+	}
+	if d, _ := pol.Evaluate("sess-b", "write_file", protocol.RiskWrite, map[string]any{"path": "a.txt"}); d != DecisionAsk {
+		t.Fatalf("expected sess-b still ask, got %s", d)
 	}
 }
