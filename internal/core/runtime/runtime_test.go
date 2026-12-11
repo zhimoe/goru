@@ -400,3 +400,40 @@ func TestSubagentInheritsReadOnlyAndEnforcesDepth(t *testing.T) {
 		t.Fatalf("expected no new session created on depth rejection: before=%d after=%d", len(beforeSessions), len(afterSessions))
 	}
 }
+
+func TestConcurrentReloadDoctorAndSubagentLookup(t *testing.T) {
+	ws := t.TempDir()
+	rt, err := New(t.Context(), Options{
+		Workspace:     ws,
+		InMemoryStore: true,
+		DisableMCP:    true,
+	})
+	if err != nil {
+		t.Fatalf("runtime.New: %v", err)
+	}
+	defer rt.Close()
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range 20 {
+			_ = rt.Reload(t.Context())
+		}
+	})
+	wg.Go(func() {
+		for range 40 {
+			doc := rt.Doctor()
+			if doc.Workspace == "" {
+				t.Errorf("empty workspace in Doctor snapshot")
+			}
+		}
+	})
+	wg.Go(func() {
+		for range 40 {
+			p, ok := rt.SubagentProfile("reviewer")
+			if !ok || !p.ReadOnly {
+				t.Errorf("unexpected reviewer profile snapshot: %+v ok=%v", p, ok)
+			}
+		}
+	})
+	wg.Wait()
+}

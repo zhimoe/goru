@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"uuid"
@@ -395,6 +396,12 @@ func (r *Runtime) registerBuiltinTools() {
 }
 
 func (r *Runtime) buildSystemPrompt() string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.buildSystemPromptLocked()
+}
+
+func (r *Runtime) buildSystemPromptLocked() string {
 	var b strings.Builder
 	b.WriteString("You are Goru, a capable AI coding and business automation agent.\n")
 	b.WriteString("Workspace: " + r.Config.Workspace + "\n")
@@ -477,44 +484,74 @@ func (r *Runtime) SwitchModel(providerName, model string) error {
 
 // Reload hot-reloads credentials, skills, instructions, commands, plugins, and MCP servers.
 func (r *Runtime) Reload(ctx context.Context) error {
+	r.mu.RLock()
+	ws := r.Config.Workspace
+	skillsDirs := slices.Clone(r.Config.SkillsDirs)
+	trusted := r.Trusted
+	pluginsEnabled := r.Config.Plugins.Enabled
+	hasMCP := len(r.Config.MCPServers) > 0
+	r.mu.RUnlock()
+
+	newCreds, credsErr := config.LoadCredentials()
+	newSkills := skills.Discover(ws, skillsDirs)
+	newCmds := instructions.LoadCustomCommands(ws, trusted)
+	newSubagents := instructions.LoadSubagentProfiles(ws, trusted)
+
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if creds, err := config.LoadCredentials(); err == nil {
-		r.Credentials = creds
-		r.Redactor.AddSecrets(creds.AllSecretValues()...)
+	if credsErr == nil {
+		r.Credentials = newCreds
+		r.Redactor.AddSecrets(newCreds.AllSecretValues()...)
 	}
-	r.Skills = skills.Discover(r.Config.Workspace, r.Config.SkillsDirs)
-	r.Skills.RegisterTool(r.Registry)
-	r.Commands = instructions.LoadCustomCommands(r.Config.Workspace, r.Trusted)
-	r.Subagents = instructions.LoadSubagentProfiles(r.Config.Workspace, r.Trusted)
-	if r.Config.Plugins.Enabled {
+	r.Skills = newSkills
+	r.Commands = newCmds
+	r.Subagents = newSubagents
+	sysPrompt := r.buildSystemPromptLocked()
+	r.mu.Unlock()
+
+	newSkills.RegisterTool(r.Registry)
+	if pluginsEnabled {
 		r.Plugins.Reload()
 	}
-	if len(r.Config.MCPServers) > 0 {
+	if hasMCP {
 		r.MCP.Reload(ctx)
 	}
-	r.Engine.SetSystemPrompt(r.buildSystemPrompt())
+	r.Engine.SetSystemPrompt(sysPrompt)
 	return nil
+}
+
+// SubagentProfile returns a single subagent profile under a read lock.
+func (r *Runtime) SubagentProfile(name string) (instructions.SubagentProfile, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	p, ok := r.Subagents[name]
+	return p, ok
 }
 
 // Doctor returns comprehensive diagnostics across providers, sandbox, browser, tools, plugins, and MCP.
 func (r *Runtime) Doctor() DoctorReport {
+	r.mu.RLock()
+	cfg := r.Config
+	creds := r.Credentials
+	skillsMgr := r.Skills
+	trusted := r.Trusted
+	r.mu.RUnlock()
+
 	prov, model := r.Engine.ActiveModel()
 	active, deferred := r.Registry.ListNames()
-	bPath, bOK := browser.Available(r.Config.Web.BrowserBinary)
+	bPath, bOK := browser.Available(cfg.Web.BrowserBinary)
 	return DoctorReport{
-		Workspace:        r.Config.Workspace,
-		TrustedWorkspace: r.Trusted,
+		Workspace:        cfg.Workspace,
+		TrustedWorkspace: trusted,
 		Provider:         prov,
 		Model:            model,
-		APIKeyConfigured: r.Config.ResolveAPIKey(r.Credentials, prov) != "",
+		APIKeyConfigured: cfg.ResolveAPIKey(creds, prov) != "",
 		ApprovalMode:     r.Policy.Mode(),
 		Sandbox:          r.Sandbox.Detect(),
 		BrowserAvailable: bOK,
 		BrowserPath:      bPath,
 		ActiveTools:      len(active),
 		DeferredTools:    len(deferred),
-		SkillsCount:      len(r.Skills.List()),
+		SkillsCount:      len(skillsMgr.List()),
 		Plugins:          r.Plugins.List(),
 		MCPServers:       r.MCP.Status(),
 	}
