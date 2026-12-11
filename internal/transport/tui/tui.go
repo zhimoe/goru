@@ -363,8 +363,9 @@ func (m *model) handleSlash(line string) (quit bool) {
 	case "/mode":
 		if arg == "" {
 			m.appendSystem("Current mode: " + m.rt.Policy.Mode())
+		} else if err := m.rt.Policy.SetMode(arg); err != nil {
+			m.appendSystem("Invalid mode: " + err.Error())
 		} else {
-			m.rt.Policy.SetMode(arg)
 			m.appendSystem("Mode set to " + m.rt.Policy.Mode())
 		}
 	case "/model":

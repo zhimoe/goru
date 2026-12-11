@@ -745,7 +745,10 @@ func (e *Engine) executeToolBatch(
 	results := make([]protocol.ToolResult, len(calls))
 	traces := make([]protocol.ToolTrace, len(calls))
 
-	maxPar := cmp.Or(e.cfg.Agent.MaxParallelTools, 4)
+	maxPar := e.cfg.Agent.MaxParallelTools
+	if maxPar <= 0 {
+		maxPar = 4
+	}
 	sem := make(chan struct{}, maxPar)
 
 	i := 0

@@ -146,4 +146,13 @@ func TestHTTPAPISessionPromptWebUIAndAuth(t *testing.T) {
 	if promptResp.Trace.Steps != 1 {
 		t.Fatalf("POST %s trace.Steps = %d, want 1", promptPath, promptResp.Trace.Steps)
 	}
+
+	// 4. Invalid permission mode rejected with 400 and preserves previous mode.
+	res, out = doJSON(http.MethodPost, "/api/v1/mode", map[string]any{"mode": "bogus-mode"})
+	if res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("POST /api/v1/mode invalid expected 400, got %d body=%q", res.StatusCode, snippet(out))
+	}
+	if rt.Policy.Mode() != "full-auto" {
+		t.Fatalf("policy mode changed on invalid SetMode: got %q, want full-auto", rt.Policy.Mode())
+	}
 }

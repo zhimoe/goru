@@ -311,7 +311,47 @@ func Load(workspace string, configPath string, trustProject bool) (Config, *Cred
 
 	cfg.DataDir = ExpandHome(cfg.DataDir)
 	cfg.SessionDB = ExpandHome(cfg.SessionDB)
+	if err := cfg.Validate(); err != nil {
+		return cfg, nil, err
+	}
 	return cfg, creds, nil
+}
+
+// ParsePermissionMode validates and normalizes a permission mode string.
+// Empty defaults to "ask"; valid modes are ask, auto-edit, read-only, full-auto, and yolo.
+func ParsePermissionMode(raw string) (string, error) {
+	m := strings.ToLower(strings.TrimSpace(raw))
+	if m == "" {
+		return "ask", nil
+	}
+	switch m {
+	case "ask", "auto-edit", "read-only", "full-auto", "yolo":
+		return m, nil
+	default:
+		return "", fmt.Errorf("invalid permissions.mode %q (valid: ask, auto-edit, read-only, full-auto, yolo)", raw)
+	}
+}
+
+// Validate checks configuration bounds and normalizes enum fields.
+func (c *Config) Validate() error {
+	mode, err := ParsePermissionMode(c.Permissions.Mode)
+	if err != nil {
+		return err
+	}
+	c.Permissions.Mode = mode
+	if c.Agent.MaxParallelTools < 0 {
+		return fmt.Errorf("invalid agent.max_parallel_tools %d: must be >= 0", c.Agent.MaxParallelTools)
+	}
+	if c.Agent.MaxTurns < 0 {
+		return fmt.Errorf("invalid agent.max_turns %d: must be >= 0", c.Agent.MaxTurns)
+	}
+	if c.Agent.TurnTimeoutSec < 0 {
+		return fmt.Errorf("invalid agent.turn_timeout_sec %d: must be >= 0", c.Agent.TurnTimeoutSec)
+	}
+	if c.Agent.MaxSubagentDepth < 0 {
+		return fmt.Errorf("invalid agent.max_subagent_depth %d: must be >= 0", c.Agent.MaxSubagentDepth)
+	}
+	return nil
 }
 
 func mergeConfigFile(cfg *Config, path string) error {

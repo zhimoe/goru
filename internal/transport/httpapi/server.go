@@ -222,7 +222,10 @@ func (s *Server) handleSetMode(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	s.rt.Policy.SetMode(body.Mode)
+	if err := s.rt.Policy.SetMode(body.Mode); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "mode": s.rt.Policy.Mode()})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"mode": s.rt.Policy.Mode()})
 }
 

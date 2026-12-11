@@ -207,7 +207,10 @@ func (s *Server) handle(ctx context.Context, req rpcFrame) {
 	case "session/set_mode":
 		mode := cmp.Or(str("modeId"), str("mode"))
 		if mode != "" {
-			s.rt.Policy.SetMode(mode)
+			if err := s.rt.Policy.SetMode(mode); err != nil {
+				reply(nil, err)
+				return
+			}
 		}
 		reply(map[string]any{"modeId": s.rt.Policy.Mode()}, nil)
 

@@ -49,8 +49,8 @@ func NewPolicyEngine(workspace string, cfg config.PermissionsConfig) *PolicyEngi
 		absWS, _ = filepath.Abs(workspace)
 		absWS = resolveCanonicalPath("", absWS)
 	}
-	mode := cfg.Mode
-	if mode == "" {
+	mode, err := config.ParsePermissionMode(cfg.Mode)
+	if err != nil {
 		mode = "ask"
 	}
 	protected := make([]string, 0, len(cfg.ProtectedPaths))
@@ -74,10 +74,15 @@ func (p *PolicyEngine) Mode() string {
 	return p.mode
 }
 
-func (p *PolicyEngine) SetMode(mode string) {
+func (p *PolicyEngine) SetMode(mode string) error {
+	normalized, err := config.ParsePermissionMode(mode)
+	if err != nil {
+		return err
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.mode = mode
+	p.mode = normalized
+	return nil
 }
 
 func (p *PolicyEngine) GrantSession(sessionID, toolName string) {

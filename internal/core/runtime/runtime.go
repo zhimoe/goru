@@ -149,6 +149,9 @@ func New(ctx context.Context, opts Options) (*Runtime, error) {
 	if opts.NoNetwork {
 		cfg.Sandbox.NoNetwork = true
 	}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
 
 	var st store.Store
 	if opts.InMemoryStore {
