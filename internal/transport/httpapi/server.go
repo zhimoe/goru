@@ -25,10 +25,10 @@ var webUIHTML []byte
 const ringBufferSize = 512
 
 type sessionBroker struct {
-	mu      sync.Mutex
-	busy    bool
-	ring    []protocol.Event
-	subs    map[chan protocol.Event]struct{}
+	mu   sync.Mutex
+	busy bool
+	ring []protocol.Event
+	subs map[chan protocol.Event]struct{}
 }
 
 func newSessionBroker() *sessionBroker {

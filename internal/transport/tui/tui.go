@@ -54,13 +54,13 @@ type model struct {
 }
 
 var (
-	headerStyle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("39")).Padding(0, 1)
-	userStyle     = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("81"))
-	thinkStyle    = lipgloss.NewStyle().Italic(true).Foreground(lipgloss.Color("244"))
-	toolStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("214"))
-	errStyle      = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("196"))
-	statusStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("245")).Padding(0, 1)
-	modalStyle    = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("214")).Padding(1, 2)
+	headerStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("39")).Padding(0, 1)
+	userStyle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("81"))
+	thinkStyle  = lipgloss.NewStyle().Italic(true).Foreground(lipgloss.Color("244"))
+	toolStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("214"))
+	errStyle    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("196"))
+	statusStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("245")).Padding(0, 1)
+	modalStyle  = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("214")).Padding(1, 2)
 )
 
 // Run launches the interactive Bubble Tea v2 Terminal Coding TUI.

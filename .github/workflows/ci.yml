@@ -21,7 +21,7 @@ jobs:
       - name: Check Go formatting
         if: runner.os == 'Linux'
         run: |
-          files=$(gofmt -l cmd internal)
+          files=$(gofmt -l cmd internal pkg examples)
           if [ -n "$files" ]; then echo "$files"; exit 1; fi
       - name: Run configured linters
         if: runner.os == 'Linux'
@@ -52,6 +52,11 @@ jobs:
             if (!$passed.ContainsKey($name)) { throw "Missing passing Windows test: $name" }
           }
       - run: go vet ./...
+      - name: Run Python SDK tests
+        if: runner.os == 'Linux'
+        run: |
+          go build -o "${RUNNER_TEMP}/goru" ./cmd/goru
+          GORU_TEST_BIN="${RUNNER_TEMP}/goru" PYTHONPATH=sdk/python python3 -m unittest discover -s sdk/python/tests -v
 
   cross-build:
     strategy:

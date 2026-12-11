@@ -29,7 +29,9 @@ func RegisterGitAndPlan(reg *tools.Registry, opts Options) {
 		ToolParams: map[string]any{"type": "object", "properties": map[string]any{}},
 		Risk:       protocol.RiskRead,
 		Parallel:   true,
-		ExecuteFn:  func(ctx context.Context, _ map[string]any) (string, error) { return runGit(ctx, "status", "--short", "--branch") },
+		ExecuteFn: func(ctx context.Context, _ map[string]any) (string, error) {
+			return runGit(ctx, "status", "--short", "--branch")
+		},
 	})
 
 	reg.Register(&tools.FuncTool{

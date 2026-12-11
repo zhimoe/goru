@@ -31,22 +31,22 @@ type DiffPreviewer interface {
 
 // FuncTool is a convenient struct-based Tool implementation.
 type FuncTool struct {
-	ToolName     string
-	ToolDesc     string
-	ToolParams   map[string]any
-	Risk         string
-	Parallel     bool
-	IsTainted    bool
-	PreviewFn    func(args map[string]any) string
-	ExecuteFn    func(ctx context.Context, args map[string]any) (string, error)
+	ToolName   string
+	ToolDesc   string
+	ToolParams map[string]any
+	Risk       string
+	Parallel   bool
+	IsTainted  bool
+	PreviewFn  func(args map[string]any) string
+	ExecuteFn  func(ctx context.Context, args map[string]any) (string, error)
 }
 
-func (f *FuncTool) Name() string                                             { return f.ToolName }
-func (f *FuncTool) Description() string                                      { return f.ToolDesc }
-func (f *FuncTool) Parameters() map[string]any                               { return f.ToolParams }
-func (f *FuncTool) RiskLevel() string                                        { return cmp.Or(f.Risk, protocol.RiskExec) }
-func (f *FuncTool) ParallelSafe() bool                                       { return f.Parallel }
-func (f *FuncTool) Tainted() bool                                            { return f.IsTainted }
+func (f *FuncTool) Name() string               { return f.ToolName }
+func (f *FuncTool) Description() string        { return f.ToolDesc }
+func (f *FuncTool) Parameters() map[string]any { return f.ToolParams }
+func (f *FuncTool) RiskLevel() string          { return cmp.Or(f.Risk, protocol.RiskExec) }
+func (f *FuncTool) ParallelSafe() bool         { return f.Parallel }
+func (f *FuncTool) Tainted() bool              { return f.IsTainted }
 func (f *FuncTool) Execute(ctx context.Context, args map[string]any) (string, error) {
 	return f.ExecuteFn(ctx, args)
 }

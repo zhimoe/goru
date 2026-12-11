@@ -31,38 +31,38 @@ import (
 
 // Options configures Runtime creation.
 type Options struct {
-	Workspace     string
-	ConfigPath    string
-	Provider      string
-	Model         string
-	APIKey        string
-	ApprovalMode  string
-	SandboxMode   string
-	NoNetwork     bool
-	InMemoryStore bool
-	TrustProject  bool
-	DisableMCP    bool
-	DisableTools  bool
-	HTTPClient    *http.Client
+	Workspace      string
+	ConfigPath     string
+	Provider       string
+	Model          string
+	APIKey         string
+	ApprovalMode   string
+	SandboxMode    string
+	NoNetwork      bool
+	InMemoryStore  bool
+	TrustProject   bool
+	DisableMCP     bool
+	DisableTools   bool
+	HTTPClient     *http.Client
 	CustomProvider llm.Provider
 }
 
 // DoctorReport summarizes runtime health and capability checks.
 type DoctorReport struct {
-	Workspace        string              `json:"workspace"`
-	TrustedWorkspace bool                `json:"trusted_workspace"`
-	Provider         string              `json:"provider"`
-	Model            string              `json:"model"`
-	APIKeyConfigured bool                `json:"api_key_configured"`
-	ApprovalMode     string              `json:"approval_mode"`
-	Sandbox          sandbox.Status      `json:"sandbox"`
-	BrowserAvailable bool                `json:"browser_available"`
-	BrowserPath      string              `json:"browser_path,omitempty"`
-	ActiveTools      int                 `json:"active_tools"`
-	DeferredTools    int                 `json:"deferred_tools"`
-	SkillsCount      int                 `json:"skills_count"`
+	Workspace        string               `json:"workspace"`
+	TrustedWorkspace bool                 `json:"trusted_workspace"`
+	Provider         string               `json:"provider"`
+	Model            string               `json:"model"`
+	APIKeyConfigured bool                 `json:"api_key_configured"`
+	ApprovalMode     string               `json:"approval_mode"`
+	Sandbox          sandbox.Status       `json:"sandbox"`
+	BrowserAvailable bool                 `json:"browser_available"`
+	BrowserPath      string               `json:"browser_path,omitempty"`
+	ActiveTools      int                  `json:"active_tools"`
+	DeferredTools    int                  `json:"deferred_tools"`
+	SkillsCount      int                  `json:"skills_count"`
 	Plugins          []plugins.PluginInfo `json:"plugins,omitempty"`
-	MCPServers       []mcp.ServerStatus  `json:"mcp_servers,omitempty"`
+	MCPServers       []mcp.ServerStatus   `json:"mcp_servers,omitempty"`
 }
 
 // Runtime owns all wired Goru subsystems for a workspace/process.
