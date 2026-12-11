@@ -33,3 +33,47 @@ func TestSandboxDetectAndWorkspaceWrite(t *testing.T) {
 		t.Fatalf("expected %s to exist: %v", inside, err)
 	}
 }
+
+func TestSandboxNoNetworkEnforcement(t *testing.T) {
+	ws := t.TempDir()
+
+	// 1. mode=off + NoNetwork=true must fail with capability error.
+	sbOff := New(ws, config.SandboxConfig{Mode: "off", NoNetwork: true})
+	if _, err := sbOff.Command(t.Context(), "echo", "hi"); err == nil {
+		t.Fatalf("expected error when mode=off and NoNetwork=true")
+	}
+
+	// 2. Backend unavailable + NoNetwork=true (even when Require=false) must fail.
+	sbUnavailable := New(ws, config.SandboxConfig{Mode: "workspace-write", NoNetwork: true, Require: false})
+	sbUnavailable.detectFn = func() Status {
+		return Status{OS: "linux", Backend: "none", Available: false, Mode: "workspace-write"}
+	}
+	if _, err := sbUnavailable.Command(t.Context(), "echo", "hi"); err == nil {
+		t.Fatalf("expected error when backend unavailable and NoNetwork=true")
+	}
+
+	// 3. Backend unavailable + Require=false + NoNetwork=false degrades and reports backend=none.
+	sbDegrade := New(ws, config.SandboxConfig{Mode: "workspace-write", NoNetwork: false, Require: false})
+	sbDegrade.detectFn = func() Status {
+		return Status{OS: "linux", Backend: "none", Available: false, Mode: "workspace-write"}
+	}
+	if st := sbDegrade.Detect(); st.Backend != "none" || st.Available {
+		t.Fatalf("expected backend=none available=false, got %+v", st)
+	}
+	if _, err := sbDegrade.Command(t.Context(), "echo", "hi"); err != nil {
+		t.Fatalf("expected best-effort fallback without NoNetwork to succeed, got %v", err)
+	}
+
+	// 4. Backend available + NoNetwork=true returns wrapped sandbox command.
+	sbAvail := New(ws, config.SandboxConfig{Mode: "workspace-write", NoNetwork: true})
+	sbAvail.detectFn = func() Status {
+		return Status{OS: "linux", Backend: "bwrap", Available: true, Mode: "workspace-write"}
+	}
+	cmd, err := sbAvail.Command(t.Context(), "echo", "hi")
+	if err != nil {
+		t.Fatalf("expected wrapped command, got %v", err)
+	}
+	if filepath.Base(cmd.Path) != "bwrap" {
+		t.Fatalf("expected bwrap wrapper, got %q", cmd.Path)
+	}
+}

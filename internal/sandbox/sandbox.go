@@ -24,6 +24,7 @@ type Status struct {
 type Sandbox struct {
 	Cfg       config.SandboxConfig
 	Workspace string
+	detectFn  func() Status // optional override for testing
 }
 
 func New(workspace string, cfg config.SandboxConfig) *Sandbox {
@@ -33,6 +34,9 @@ func New(workspace string, cfg config.SandboxConfig) *Sandbox {
 
 // Detect returns the host sandbox backend availability.
 func (s *Sandbox) Detect() Status {
+	if s.detectFn != nil {
+		return s.detectFn()
+	}
 	st := Status{OS: runtime.GOOS, Mode: s.Cfg.Mode, Backend: "none"}
 	switch runtime.GOOS {
 	case "darwin":
@@ -53,11 +57,17 @@ func (s *Sandbox) Detect() Status {
 func (s *Sandbox) Command(ctx context.Context, name string, args ...string) (*exec.Cmd, error) {
 	mode := strings.TrimSpace(s.Cfg.Mode)
 	if mode == "" || mode == "off" {
+		if s.Cfg.NoNetwork {
+			return nil, fmt.Errorf("network isolation requested (no_network=true) but sandbox mode is off")
+		}
 		return exec.CommandContext(ctx, name, args...), nil
 	}
 
 	st := s.Detect()
 	if !st.Available {
+		if s.Cfg.NoNetwork {
+			return nil, fmt.Errorf("network isolation requested (no_network=true) but no OS sandbox backend is available on %s", runtime.GOOS)
+		}
 		if s.Cfg.Require {
 			return nil, fmt.Errorf("sandbox required (mode=%s) but no OS sandbox backend available on %s", mode, runtime.GOOS)
 		}
