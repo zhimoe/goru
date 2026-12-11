@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -497,15 +498,41 @@ func (e *Engine) finishTurn(ctx context.Context, trace protocol.TurnTrace, send 
 		if trace.StopReason == "" {
 			trace.StopReason = "error"
 		}
-		send(protocol.EventError, map[string]any{"error": err.Error()})
+		if send != nil {
+			send(protocol.EventError, map[string]any{"error": err.Error()})
+		}
 	}
-	_ = e.store.SaveTrace(ctx, trace)
-	send(protocol.EventDone, map[string]any{
-		"stop_reason": trace.StopReason,
-		"steps":       trace.Steps,
-		"duration_ms": trace.DurationMS,
-		"usage":       trace.Usage,
-	})
+	persisted := true
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if saveErr := e.store.SaveTrace(persistCtx, trace); saveErr != nil {
+		persisted = false
+		msg := saveErr.Error()
+		if e.redactor != nil {
+			msg, _ = e.redactor.RedactString(msg)
+		}
+		slog.Error("persist turn trace failed", "session_id", trace.SessionID, "turn_id", trace.TurnID, "operation", "save_trace", "error", msg)
+		if send != nil {
+			send(protocol.EventError, map[string]any{
+				"operation":  "save_trace",
+				"session_id": trace.SessionID,
+				"turn_id":    trace.TurnID,
+				"error":      msg,
+			})
+		}
+		if err == nil {
+			err = fmt.Errorf("persist turn trace: %s", msg)
+		}
+	}
+	if send != nil {
+		send(protocol.EventDone, map[string]any{
+			"stop_reason":     trace.StopReason,
+			"steps":           trace.Steps,
+			"duration_ms":     trace.DurationMS,
+			"usage":           trace.Usage,
+			"trace_persisted": persisted,
+		})
+	}
 	return trace, err
 }
 
@@ -763,7 +790,7 @@ func (e *Engine) recordAudit(ctx context.Context, sessionID, turnID, category, a
 	if len(args) > 0 {
 		details["args"] = args
 	}
-	e.auditor.Record(ctx, protocol.AuditEvent{
+	if err := e.auditor.Record(ctx, protocol.AuditEvent{
 		SessionID: sessionID,
 		TurnID:    turnID,
 		Category:  category,
@@ -772,7 +799,9 @@ func (e *Engine) recordAudit(ctx context.Context, sessionID, turnID, category, a
 		RiskLevel: risk,
 		Actor:     "agent",
 		Details:   details,
-	})
+	}); err != nil {
+		slog.Error("persist audit event failed", "session_id", sessionID, "turn_id", turnID, "operation", "append_audit", "action", action, "error", err.Error())
+	}
 }
 
 func (e *Engine) buildContextMessages(ctx context.Context, sessionID, headID string) ([]protocol.Message, error) {

@@ -465,7 +465,7 @@ func (r *Runtime) SwitchModel(providerName, model string) error {
 		return err
 	}
 	r.Engine.SetProvider(name, prof.Model, prov)
-	r.Auditor.Record(context.Background(), protocol.AuditEvent{
+	_ = r.Auditor.Record(context.Background(), protocol.AuditEvent{
 		Category: "auth",
 		Action:   "switch_model",
 		Outcome:  "ok",

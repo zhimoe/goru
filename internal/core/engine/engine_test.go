@@ -2,8 +2,10 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -247,4 +249,133 @@ func TestMaxTurnsTerminalStopReason(t *testing.T) {
 	if err != nil || len(traces) != 1 || traces[0].StopReason != "max_turns" {
 		t.Fatalf("stored trace mismatch: traces=%+v err=%v", traces, err)
 	}
+}
+
+type failingPersistStore struct {
+	store.Store
+	failTrace error
+	failAudit error
+}
+
+func (f *failingPersistStore) SaveTrace(ctx context.Context, trace protocol.TurnTrace) error {
+	if f.failTrace != nil {
+		return f.failTrace
+	}
+	return f.Store.SaveTrace(ctx, trace)
+}
+
+func (f *failingPersistStore) AppendAudit(ctx context.Context, evt protocol.AuditEvent) error {
+	if f.failAudit != nil {
+		return f.failAudit
+	}
+	return f.Store.AppendAudit(ctx, evt)
+}
+
+type okProvider struct{}
+
+func (okProvider) Name() string { return "ok" }
+func (okProvider) Stream(_ context.Context, _ llm.Request, _ func(llm.Delta)) (llm.Response, error) {
+	return llm.Response{Text: "hi", StopReason: "end_turn"}, nil
+}
+
+func TestAuditAndTracePersistenceUnderCancelAndFailure(t *testing.T) {
+	t.Run("cancelled_context_still_persists_audit_and_trace", func(t *testing.T) {
+		ws := t.TempDir()
+		eng, st := newTestEngineWithSQLite(t, ws)
+		eng.auditor = &security.Auditor{Store: st}
+
+		cancelledCtx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		if err := eng.auditor.Record(cancelledCtx, protocol.AuditEvent{
+			SessionID: "s-cancel",
+			TurnID:    "t1",
+			Category:  "tool",
+			Action:    "write_file",
+			Outcome:   "allow",
+		}); err != nil {
+			t.Fatalf("Auditor.Record under cancelled ctx failed: %v", err)
+		}
+		audits, err := st.ListAudit(t.Context(), "s-cancel", 10)
+		if err != nil || len(audits) != 1 {
+			t.Fatalf("expected persisted audit under cancelled ctx, got %+v err=%v", audits, err)
+		}
+
+		// finishTurn under cancelled ctx must still save trace.
+		_, err = eng.finishTurn(cancelledCtx, protocol.TurnTrace{
+			TurnID:     "t1",
+			SessionID:  "s-cancel",
+			StopReason: "cancelled",
+			StartedAt:  time.Now().UTC(),
+		}, nil, nil)
+		if err != nil {
+			t.Fatalf("finishTurn under cancelled ctx failed: %v", err)
+		}
+		traces, err := st.ListTraces(t.Context(), "s-cancel", 10)
+		if err != nil || len(traces) != 1 {
+			t.Fatalf("expected persisted trace under cancelled ctx, got %+v err=%v", traces, err)
+		}
+	})
+
+	t.Run("store_write_failure_surfaces_redacted_error_and_marks_unpersisted", func(t *testing.T) {
+		ws := t.TempDir()
+		base := store.NewMemory()
+		fs := &failingPersistStore{
+			Store:     base,
+			failTrace: errors.New("disk full for secret-token-999999"),
+			failAudit: errors.New("audit io fail for secret-token-999999"),
+		}
+		redactor := security.NewRedactor("secret-token-999999")
+		auditor := &security.Auditor{Store: fs, Redactor: redactor}
+
+		if err := auditor.Record(t.Context(), protocol.AuditEvent{
+			SessionID: "s-fail",
+			TurnID:    "t-fail",
+			Category:  "tool",
+			Action:    "write_file",
+			Outcome:   "allow",
+		}); err == nil || strings.Contains(err.Error(), "secret-token-999999") {
+			t.Fatalf("expected redacted audit error, got %v", err)
+		}
+
+		cfg := config.Default()
+		cfg.Workspace = ws
+		eng := New(Dependencies{
+			Config:       cfg,
+			Provider:     okProvider{},
+			ProviderName: "ok",
+			Model:        "m1",
+			Store:        fs,
+			Registry:     tools.NewRegistry(),
+			Policy:       security.NewPolicyEngine(ws, config.PermissionsConfig{Mode: "full-auto"}),
+			Redactor:     redactor,
+			Auditor:      auditor,
+		})
+
+		var errEvents []protocol.Event
+		var donePersisted any
+		_, err := eng.RunTurn(t.Context(), TurnInput{
+			SessionID: "s-fail",
+			Prompt:    "hello",
+		}, func(ev protocol.Event) {
+			if ev.Type == protocol.EventError {
+				errEvents = append(errEvents, ev)
+			}
+			if ev.Type == protocol.EventDone {
+				donePersisted = ev.Payload["trace_persisted"]
+			}
+		})
+		if err == nil {
+			t.Fatalf("expected persistence error returned from RunTurn")
+		}
+		if strings.Contains(err.Error(), "secret-token-999999") {
+			t.Fatalf("secret leaked in persistence error: %v", err)
+		}
+		if donePersisted != false {
+			t.Fatalf("expected EventDone trace_persisted=false, got %v", donePersisted)
+		}
+		if len(errEvents) == 0 || errEvents[0].Payload["operation"] != "save_trace" {
+			t.Fatalf("expected structured save_trace error event, got %+v", errEvents)
+		}
+	})
 }
