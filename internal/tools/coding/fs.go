@@ -2,6 +2,7 @@ package coding
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -110,11 +111,26 @@ func RegisterFilesystem(reg *tools.Registry, opts Options) {
 			return diff.Unified(p, string(oldBytes), content)
 		},
 		ExecuteFn: func(ctx context.Context, args map[string]any) (string, error) {
-			p, _ := args["path"].(string)
-			content, _ := args["content"].(string)
+			p, ok := args["path"].(string)
+			if !ok || strings.TrimSpace(p) == "" {
+				return "", fmt.Errorf("path must be a non-empty string")
+			}
+			rawContent, present := args["content"]
+			if !present {
+				return "", fmt.Errorf("content is required")
+			}
+			content, ok := rawContent.(string)
+			if !ok {
+				return "", fmt.Errorf("content must be a string")
+			}
 			abs := resolvePath(ws, p)
 			before, err := os.ReadFile(abs)
-			beforeExist := err == nil
+			beforeExist := false
+			if err == nil {
+				beforeExist = true
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return "", fmt.Errorf("read before-image %s: %w", p, err)
+			}
 			if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 				return "", err
 			}
@@ -211,10 +227,18 @@ func RegisterFilesystem(reg *tools.Registry, opts Options) {
 		Risk:     protocol.RiskWrite,
 		Parallel: false,
 		ExecuteFn: func(ctx context.Context, args map[string]any) (string, error) {
-			p, _ := args["path"].(string)
+			p, ok := args["path"].(string)
+			if !ok || strings.TrimSpace(p) == "" {
+				return "", fmt.Errorf("path must be a non-empty string")
+			}
 			abs := resolvePath(ws, p)
 			before, err := os.ReadFile(abs)
-			beforeExist := err == nil
+			beforeExist := false
+			if err == nil {
+				beforeExist = true
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return "", fmt.Errorf("read before-image %s: %w", p, err)
+			}
 			if err := os.Remove(abs); err != nil {
 				return "", err
 			}
@@ -246,8 +270,17 @@ func RegisterFilesystem(reg *tools.Registry, opts Options) {
 			}
 			absSrc := resolvePath(ws, src)
 			absDst := resolvePath(ws, dst)
-			beforeSrc, _ := os.ReadFile(absSrc)
+			beforeSrc, err := os.ReadFile(absSrc)
+			if err != nil {
+				return "", fmt.Errorf("read source %s: %w", src, err)
+			}
 			beforeDst, errDst := os.ReadFile(absDst)
+			dstExist := false
+			if errDst == nil {
+				dstExist = true
+			} else if !errors.Is(errDst, os.ErrNotExist) {
+				return "", fmt.Errorf("read destination %s: %w", dst, errDst)
+			}
 			if err := os.MkdirAll(filepath.Dir(absDst), 0o755); err != nil {
 				return "", err
 			}
@@ -256,7 +289,7 @@ func RegisterFilesystem(reg *tools.Registry, opts Options) {
 			}
 			if opts.OnFileMutate != nil {
 				opts.OnFileMutate(ctx, absSrc, beforeSrc, true, nil, false)
-				opts.OnFileMutate(ctx, absDst, beforeDst, errDst == nil, beforeSrc, true)
+				opts.OnFileMutate(ctx, absDst, beforeDst, dstExist, beforeSrc, true)
 			}
 			return fmt.Sprintf("Moved %s -> %s", src, dst), nil
 		},
