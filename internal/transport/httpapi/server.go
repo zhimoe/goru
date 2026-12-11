@@ -3,6 +3,7 @@ package httpapi
 import (
 	"cmp"
 	"context"
+	"crypto/subtle"
 	_ "embed"
 	"encoding/json/v2"
 	"fmt"
@@ -165,11 +166,11 @@ func securityHeaders(next http.Handler) http.Handler {
 func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.bearerToken != "" {
-			got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-			if got == "" {
+			got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if !ok || got == "" {
 				got = r.URL.Query().Get("token")
 			}
-			if got != s.bearerToken {
+			if subtle.ConstantTimeCompare([]byte(got), []byte(s.bearerToken)) != 1 {
 				writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
 				return
 			}

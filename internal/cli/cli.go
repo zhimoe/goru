@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -219,17 +220,16 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	}
 	defer rt.Close()
 
-	bindHost := cmp.Or(*host, rt.Config.Server.Host, "127.0.0.1")
+	bindHost := cmp.Or(strings.TrimSpace(*host), strings.TrimSpace(rt.Config.Server.Host), "127.0.0.1")
 	bindPort := cmp.Or(*port, rt.Config.Server.Port, 4096)
-	authToken := cmp.Or(*token, os.Getenv("GORU_SERVE_TOKEN"), rt.Config.Server.BearerToken)
-	if authToken == "" && bindHost != "127.0.0.1" && bindHost != "localhost" {
-		buf := make([]byte, 24)
-		_, _ = rand.Read(buf)
-		authToken = hex.EncodeToString(buf)
+	authToken, generated, err := resolveServeAuthToken(bindHost, *token, os.Getenv("GORU_SERVE_TOKEN"), rt.Config.Server.BearerToken)
+	if err != nil {
+		fmt.Fprintf(stderr, "serve auth error: %v\n", err)
+		return 1
 	}
 
 	apiSrv := httpapi.NewServer(rt, authToken, !*noWeb && rt.Config.Server.EnableWebUI)
-	addr := fmt.Sprintf("%s:%d", bindHost, bindPort)
+	addr := net.JoinHostPort(bindHost, fmt.Sprintf("%d", bindPort))
 	httpSrv := &http.Server{
 		Addr:              addr,
 		Handler:           apiSrv.Handler(),
@@ -243,19 +243,53 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		_ = httpSrv.Shutdown(shutCtx)
 	}()
 
-	urlStr := fmt.Sprintf("http://%s", addr)
-	if authToken != "" {
-		fmt.Fprintf(stdout, "Goru Agent Server listening on %s\n", urlStr)
-		fmt.Fprintf(stdout, "Web Terminal UI: %s/#token=%s\n", urlStr, authToken)
-	} else {
-		fmt.Fprintf(stdout, "Goru Agent Server + Web Terminal UI listening on %s\n", urlStr)
-	}
+	logServeStartup(stdout, fmt.Sprintf("http://%s", addr), authToken != "", generated)
 
 	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		fmt.Fprintf(stderr, "serve error: %v\n", err)
 		return 1
 	}
 	return 0
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.TrimSpace(strings.Trim(host, "[]"))
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
+}
+
+func resolveServeAuthToken(bindHost, flagToken, envToken, cfgToken string) (token string, generated bool, err error) {
+	token = cmp.Or(strings.TrimSpace(flagToken), strings.TrimSpace(envToken), strings.TrimSpace(cfgToken))
+	if token == "" && !isLoopbackHost(bindHost) {
+		buf := make([]byte, 24)
+		if _, err := rand.Read(buf); err != nil {
+			return "", false, fmt.Errorf("generate bearer token: %w", err)
+		}
+		token = hex.EncodeToString(buf)
+		generated = true
+	}
+	if !isLoopbackHost(bindHost) && strings.TrimSpace(token) == "" {
+		return "", false, fmt.Errorf("non-loopback bind %q requires a non-empty bearer token", bindHost)
+	}
+	return token, generated, nil
+}
+
+func logServeStartup(stdout io.Writer, urlStr string, authEnabled, generated bool) {
+	if authEnabled {
+		fmt.Fprintf(stdout, "Goru Agent Server listening on %s\n", urlStr)
+		if generated {
+			fmt.Fprintln(stdout, "Bearer authentication enabled (auto-generated ephemeral token; configure --token or GORU_SERVE_TOKEN for a fixed credential).")
+		} else {
+			fmt.Fprintln(stdout, "Bearer authentication enabled.")
+		}
+		return
+	}
+	fmt.Fprintf(stdout, "Goru Agent Server + Web Terminal UI listening on %s\n", urlStr)
 }
 
 func runRPC(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
