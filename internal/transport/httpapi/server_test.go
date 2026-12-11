@@ -12,6 +12,7 @@ import (
 
 	"github.com/zhimoe/goru/internal/core/runtime"
 	"github.com/zhimoe/goru/internal/llm"
+	"github.com/zhimoe/goru/internal/protocol"
 )
 
 type echoProvider struct{}
@@ -41,32 +42,56 @@ func TestHTTPAPISessionPromptWebUIAndAuth(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
+	snippet := func(b []byte) string {
+		const maxLen = 256
+		if len(b) > maxLen {
+			return string(b[:maxLen]) + "...(truncated)"
+		}
+		return string(b)
+	}
+
 	// 1. Embedded Web Terminal UI serves HTML at /.
 	resp, err := http.Get(ts.URL + "/")
 	if err != nil {
 		t.Fatalf("GET /: %v", err)
 	}
-	body, _ := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != 200 || !strings.Contains(string(body), "GORU // WEB TERMINAL") {
-		t.Fatalf("unexpected webui response: %d", resp.StatusCode)
+	if err != nil {
+		t.Fatalf("GET / read body: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "GORU // WEB TERMINAL") {
+		t.Fatalf("GET / unexpected response: status=%d body=%q", resp.StatusCode, snippet(body))
 	}
 
 	// 2. Unauthorized API request rejected.
-	resp, _ = http.Get(ts.URL + "/api/v1/doctor")
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("expected 401 without token, got %d", resp.StatusCode)
+	resp, err = http.Get(ts.URL + "/api/v1/doctor")
+	if err != nil {
+		t.Fatalf("GET /api/v1/doctor: %v", err)
 	}
+	unauthBody, err := io.ReadAll(resp.Body)
 	resp.Body.Close()
+	if err != nil {
+		t.Fatalf("GET /api/v1/doctor read body: %v", err)
+	}
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("GET /api/v1/doctor expected 401 without token, got status=%d body=%q", resp.StatusCode, snippet(unauthBody))
+	}
 
 	// 3. Create session & run synchronous prompt with Bearer token.
 	doJSON := func(method, path string, payload any) (*http.Response, []byte) {
 		var r io.Reader
 		if payload != nil {
-			b, _ := json.Marshal(payload)
+			b, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatalf("%s %s marshal payload: %v", method, path, err)
+			}
 			r = bytes.NewReader(b)
 		}
-		req, _ := http.NewRequestWithContext(t.Context(), method, ts.URL+path, r)
+		req, err := http.NewRequestWithContext(t.Context(), method, ts.URL+path, r)
+		if err != nil {
+			t.Fatalf("%s %s new request: %v", method, path, err)
+		}
 		req.Header.Set("Authorization", "Bearer secret-token")
 		req.Header.Set("Content-Type", "application/json")
 		res, err := ts.Client().Do(req)
@@ -74,23 +99,51 @@ func TestHTTPAPISessionPromptWebUIAndAuth(t *testing.T) {
 			t.Fatalf("%s %s: %v", method, path, err)
 		}
 		defer res.Body.Close()
-		out, _ := io.ReadAll(res.Body)
+		out, err := io.ReadAll(res.Body)
+		if err != nil {
+			t.Fatalf("%s %s read body: %v", method, path, err)
+		}
 		return res, out
 	}
 
 	res, out := doJSON(http.MethodPost, "/api/v1/sessions", map[string]any{"title": "biz-agent"})
 	if res.StatusCode != http.StatusCreated {
-		t.Fatalf("create session failed: %d %s", res.StatusCode, string(out))
+		t.Fatalf("POST /api/v1/sessions failed: status=%d body=%q", res.StatusCode, snippet(out))
 	}
 	var sess map[string]any
-	_ = json.Unmarshal(out, &sess)
-	sid := sess["id"].(string)
+	if err := json.Unmarshal(out, &sess); err != nil {
+		t.Fatalf("POST /api/v1/sessions decode JSON: %v (body=%q)", err, snippet(out))
+	}
+	sid, ok := sess["id"].(string)
+	if !ok || strings.TrimSpace(sid) == "" {
+		t.Fatalf("POST /api/v1/sessions missing string id in response: %q", snippet(out))
+	}
 
-	res, out = doJSON(http.MethodPost, "/api/v1/sessions/"+sid+"/prompt", map[string]any{
+	promptPath := "/api/v1/sessions/" + sid + "/prompt"
+	res, out = doJSON(http.MethodPost, promptPath, map[string]any{
 		"prompt": "hello",
 		"wait":   true,
 	})
-	if res.StatusCode != http.StatusOK || !strings.Contains(string(out), sid) {
-		t.Fatalf("prompt failed: %d %s", res.StatusCode, string(out))
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("POST %s failed: status=%d body=%q", promptPath, res.StatusCode, snippet(out))
+	}
+	var promptResp struct {
+		SessionID string             `json:"session_id"`
+		Trace     protocol.TurnTrace `json:"trace"`
+	}
+	if err := json.Unmarshal(out, &promptResp); err != nil {
+		t.Fatalf("POST %s decode response: %v (body=%q)", promptPath, err, snippet(out))
+	}
+	if promptResp.SessionID != sid || promptResp.Trace.SessionID != sid {
+		t.Fatalf("POST %s session_id mismatch: top=%q trace=%q want=%q", promptPath, promptResp.SessionID, promptResp.Trace.SessionID, sid)
+	}
+	if promptResp.Trace.StopReason != "end_turn" {
+		t.Fatalf("POST %s trace.StopReason = %q, want %q (error=%q)", promptPath, promptResp.Trace.StopReason, "end_turn", promptResp.Trace.Error)
+	}
+	if promptResp.Trace.Error != "" {
+		t.Fatalf("POST %s unexpected trace.Error = %q", promptPath, promptResp.Trace.Error)
+	}
+	if promptResp.Trace.Steps != 1 {
+		t.Fatalf("POST %s trace.Steps = %d, want 1", promptPath, promptResp.Trace.Steps)
 	}
 }

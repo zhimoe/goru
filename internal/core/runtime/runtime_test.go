@@ -68,19 +68,35 @@ func TestRuntimeTurnAuditAndRewind(t *testing.T) {
 	if trace.Steps != 2 || len(trace.Tools) != 1 || trace.Tools[0].ToolName != "write_file" {
 		t.Fatalf("unexpected trace: %+v", trace)
 	}
+	if trace.StopReason != "end_turn" || trace.Error != "" || trace.Tools[0].Status != "ok" {
+		t.Fatalf("unexpected trace outcome: stop=%q err=%q toolStatus=%q", trace.StopReason, trace.Error, trace.Tools[0].Status)
+	}
 	data, err := os.ReadFile(filepath.Join(ws, "hello.txt"))
 	if err != nil || string(data) != "v1" {
 		t.Fatalf("expected hello.txt=v1, got %q err=%v", string(data), err)
 	}
 
-	// Verify audit trail recorded.
+	// Verify audit trail recorded for s1 write_file with allow/ok decision.
 	audits, err := rt.Store.ListAudit(t.Context(), "s1", 20)
-	if err != nil || len(audits) == 0 {
-		t.Fatalf("expected audit events, got %+v err=%v", audits, err)
+	if err != nil {
+		t.Fatalf("ListAudit: %v", err)
+	}
+	var sawWriteAudit bool
+	for _, a := range audits {
+		if a.SessionID == "s1" && a.Action == "write_file" && (a.Outcome == "allow" || a.Outcome == "ok") {
+			sawWriteAudit = true
+			break
+		}
+	}
+	if !sawWriteAudit {
+		t.Fatalf("expected audit event for session=s1 action=write_file outcome=allow|ok, got %+v", audits)
 	}
 
 	// Verify rewind restores workspace by deleting hello.txt back to user message.
-	msgs, _ := rt.Store.ListBranch(t.Context(), "s1", "")
+	msgs, err := rt.Store.ListBranch(t.Context(), "s1", "")
+	if err != nil {
+		t.Fatalf("ListBranch: %v", err)
+	}
 	if len(msgs) < 2 {
 		t.Fatalf("expected >= 2 messages, got %d", len(msgs))
 	}
