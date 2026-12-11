@@ -1,12 +1,14 @@
 package engine
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/zhimoe/goru/internal/config"
+	"github.com/zhimoe/goru/internal/llm"
 	"github.com/zhimoe/goru/internal/protocol"
 	"github.com/zhimoe/goru/internal/security"
 	"github.com/zhimoe/goru/internal/store"
@@ -195,4 +197,54 @@ func TestRewindFailureSemanticsAndRetry(t *testing.T) {
 			t.Fatalf("unexpected restored contents: f1=%q f2=%q", string(got1), string(got2))
 		}
 	})
+}
+
+type alwaysToolProvider struct{}
+
+func (alwaysToolProvider) Name() string { return "always-tool" }
+func (alwaysToolProvider) Stream(_ context.Context, _ llm.Request, _ func(llm.Delta)) (llm.Response, error) {
+	return llm.Response{
+		ToolCalls: []protocol.ToolCall{{
+			ID:        "tc",
+			Name:      "noop",
+			Arguments: map[string]any{},
+		}},
+	}, nil
+}
+
+func TestMaxTurnsTerminalStopReason(t *testing.T) {
+	ws := t.TempDir()
+	eng, st := newTestEngineWithSQLite(t, ws)
+	eng.registry.Register(&tools.FuncTool{
+		ToolName: "noop",
+		Risk:     protocol.RiskRead,
+		ExecuteFn: func(_ context.Context, _ map[string]any) (string, error) {
+			return "ok", nil
+		},
+	})
+	eng.SetProvider("mock", "mock-model", alwaysToolProvider{})
+
+	var doneStopReason string
+	trace, err := eng.RunTurn(t.Context(), TurnInput{
+		SessionID: "s-maxturns",
+		Prompt:    "keep calling noop",
+		MaxTurns:  2,
+	}, func(ev protocol.Event) {
+		if ev.Type == protocol.EventDone {
+			doneStopReason, _ = ev.Payload["stop_reason"].(string)
+		}
+	})
+	if err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if trace.StopReason != "max_turns" {
+		t.Fatalf("trace.StopReason = %q, want max_turns", trace.StopReason)
+	}
+	if doneStopReason != "max_turns" {
+		t.Fatalf("EventDone stop_reason = %q, want max_turns", doneStopReason)
+	}
+	traces, err := st.ListTraces(t.Context(), "s-maxturns", 10)
+	if err != nil || len(traces) != 1 || traces[0].StopReason != "max_turns" {
+		t.Fatalf("stored trace mismatch: traces=%+v err=%v", traces, err)
+	}
 }

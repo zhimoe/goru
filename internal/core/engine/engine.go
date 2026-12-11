@@ -475,6 +475,10 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 			break
 		}
 	}
+	if trace.StopReason == "" {
+		trace.StopReason = "max_turns"
+		send(protocol.EventNotice, map[string]any{"message": fmt.Sprintf("Reached maximum turns (%d)", maxTurns)})
+	}
 
 	if e.plugins != nil {
 		e.plugins.RunHooks(turnCtx, "stop", map[string]any{
