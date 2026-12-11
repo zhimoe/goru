@@ -20,7 +20,7 @@ Goru 内置纯 Go 的 **MoeJS**（`github.com/MoeForge/moejs`）沙箱运行时�
 | **超时中断** | 每次初始化、工具调用、钩子回调均受 `context` 超时控制，默认 `30s`（`plugins.timeout_sec`），防死循环 |
 | **禁用动态代码** | `DisableDynamicCode: true`，禁止插件内使用 `eval()` 与 `new Function()` |
 | **最小权限** | 插件默认**没有**宿主机文件系统、环境变量或网络访问权限 |
-| **输出污点与脱敏** | 插件工具的返回值自动标记 `Tainted: true`（包裹 `<untrusted-data>` 防提示词注入），并经全局密钥脱敏器（Redactor）扫描 |
+| **输出污点与脱敏** | 插件工具的输出经过密钥脱敏，成功结果由 `<untrusted-data>` 标记为不受信任的数据 |
 | **工作区信任门控** | 项目级 `.goru/plugins/` 仅在用户显式执行 `goru trust` 或传入 `--trust` 后才会加载 |
 
 ---
@@ -29,7 +29,7 @@ Goru 内置纯 Go 的 **MoeJS**（`github.com/MoeForge/moejs`）沙箱运行时�
 
 Goru 会按顺序自动扫描以下目录中的 `.js` 与 `.ts` 文件：
 
-1. **全局插件目录**（始终生效）：`~/.config/goru/plugins/`（或 `$GORU_CONFIG_DIR/plugins/`）
+1. **全局插件目录**为 `~/.config/goru/plugins/`（或 `$GORU_CONFIG_DIR/plugins/`）。
 2. **项目插件目录**（需先信任工作区）：`<workspace>/.goru/plugins/`
 3. **自定义目录**：在 `config.json` 中通过 `plugins.dirs` 追加。
 
@@ -101,7 +101,7 @@ goru.registerTool({
 
 > **提示**：`riskLevel` 会直接参与 Goru 的权限策略引擎（`ask` / `auto-edit` / `read-only` / `full-auto`）：
 > - `"read"`：默认免审批放行，也可在只读模式下运行。
-> - `"write"` / `"exec"`：在 `ask` 模式下会弹出审批卡片/终端确认，并记录安全审计日志。
+> - `"write"` / `"exec"`：在 `ask` 模式下默认需要审批，在 `read-only` 模式下会被拒绝。审批结果会记入安全审计日志。
 
 ### 3.2 `goru.on(eventName, handler)`
 
@@ -155,10 +155,8 @@ goru.registerCommand({
 
 仓库中已内置两个可直接复制使用的示例插件：
 
-1. **JavaScript 示例**：[examples/plugins/git_guard.js](file:///Users/zhimoe/code/goru/examples/plugins/git_guard.js)
-   - 演示安全护栏钩子（拦截高危命令与敏感关键字）+ 业务估算工具 + 自定义斜杠命令。
-2. **TypeScript 示例**：[examples/plugins/release_helper.ts](file:///Users/zhimoe/code/goru/examples/plugins/release_helper.ts)
-   - 演示原生 `.ts` 插件（无需 `tsc` 预编译，MoeJS 自动剥离类型注解），提供版本号递增计算工具与发布检查清单命令。
+1. JavaScript 示例演示工具执行前的命令检查、估算工具与自定义斜杠命令。 [git_guard.js](../examples/plugins/git_guard.js)
+2. TypeScript 示例演示版本号递增工具和发布检查清单命令。MoeJS 直接加载 `.ts` 文件。 [release_helper.ts](../examples/plugins/release_helper.ts)
 
 ### 快速试用
 

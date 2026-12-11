@@ -8,15 +8,15 @@ Goru is a single-repo, pure-Go (`CGO_ENABLED=0`) Agent platform that powers two 
 ## Capabilities
 
 - **Providers & Easy Login**: First-class native streaming SSE adapters for **DeepSeek**, **OpenAI**, and **Anthropic** (plus any OpenAI-compatible endpoint) with classified exponential-backoff retry & `Retry-After` support. Run `goru login` to select a provider and enter your API key (saved atomically with `0600` permissions).
-- **Unified Agent Engine**: Streaming text & thinking, parallel read-only / sequential write tool scheduling, mid-turn steering (`Steer`), cancellation (`Cancel`), auto/manual context compaction, loop guard, cost/turn budgets, content-addressed file snapshots with atomic per-file `Rewind`, session `Fork`, `ask_question`, and `spawn_agent` subagents.
+- **Unified Agent Engine**: Streaming text & thinking, parallel read-only / sequential write tool scheduling, mid-turn steering (`Steer`), cancellation (`Cancel`), auto/manual context compaction, loop guard, cost/turn budgets, file snapshots and `Rewind`, session `Fork`, `ask_question`, and `spawn_agent` subagents.
 - **Built-in Tools & Agent-Browser**: Filesystem (`read_file`, `write_file`, `edit_file`, `delete_file`, `move_file`, `list_dir`), `glob`, `grep`, sandboxed `run_command` (+ `bash_output`, `kill_shell`), `git_*`, `update_plan`, SSRF-safe `web_fetch` & `web_search`, Vercel `agent-browser` (`browser` tool with snapshot + `@e1` refs), `tool_search`, and `codemode`.
 - **MCP**: Stdio (sandboxed + process-group managed) and Streamable HTTP MCP client manager with deferred `tool_search` indexing, per-tool disable, confirmation gating, and hot reload.
 - **Sandboxed JS/TS Plugins (MoeJS)**: Pure-Go `moejs` runtime supporting `.js` and `.ts` plugins (`goru.registerTool`, `goru.on`, `goru.registerCommand`, `goru.log`) with memory limits, context timeouts, and deterministic hot reload — plus the `codemode` tool.
-- **Skills & Instructions**: Agent Skills (`SKILL.md`) discovery + `load_skill`, project instructions (`GORU.md`, `AGENTS.md`, `CLAUDE.md`), and Markdown custom commands.
+- **Skills & Instructions**: Agent Skills (`SKILL.md`) discovery and `load_skill`, plus project instructions (`GORU.md`, `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`) and project Markdown commands in trusted workspaces.
 - **ACP**: Native Agent Client Protocol (`goru acp`) over stdio JSON-RPC 2.0 for Zed and ACP-compatible editors.
 - **Security, OS Sandbox & Audit**:
-  - Permission modes (`ask`, `auto-edit`, `read-only`, `full-auto`), fine-grained `deny > ask > allow` rules, compound shell parsing, and protected path blocking.
-  - OS-level process sandbox: macOS **Seatbelt** (`sandbox-exec`) and Linux **bubblewrap** (`bwrap`) with `workspace-write`, `read-only`, and `--no-net`.
+  - Permission modes (`ask`, `auto-edit`, `read-only`, `full-auto`) and `deny > ask > allow` rules. Always-allow grants are scoped to the current session. Read-only mode blocks write and exec tools before evaluating ask and allow rules.
+  - OS-level process sandbox on macOS with **Seatbelt** (`sandbox-exec`) and on Linux with **bubblewrap** (`bwrap`). Commands fail with a capability error when `--no-net` is requested and the sandbox is off or unavailable.
   - Project trust gating (`goru trust`), real-time secret redaction, `<untrusted-data>` taint framing, and an append-only SQLite **Security Audit Log** (`goru audit` / `GET /api/v1/audit`).
 - **Embedded Web Terminal Chat UI**: Served directly from `goru serve` via `go:embed` with live WebSocket streaming, diff approval cards, session sidebar, `/doctor`, `/audit`, and `/mode`.
 
@@ -48,10 +48,18 @@ go build -o bin/goru-server ./cmd/goru-server
 ./bin/goru audit
 ```
 
+`goru serve` binds to `127.0.0.1` by default. When binding to another interface, set `GORU_SERVE_TOKEN`, `server.bearer_token`, or `--token` to give clients a known bearer token. Without a configured token, the server generates an ephemeral one for non-loopback binds. Startup logs omit the token value.
+
+## File Rewind
+
+`goru sessions rewind <session_id> <message_id>` restores recorded changes made through the built-in file tools and moves the session head to the target message. Snapshot blobs have an 8 MiB limit per file version. Rewind checks the required snapshots before restoring files and updates the session head only after every restoration succeeds. If a later file fails, earlier file changes can already be on disk. Shell operations are outside snapshot coverage.
+
 ## Documentation & Examples
 
-- [JS/TS Plugin Development Guide (MoeJS)](docs/plugins.md) — plus runnable examples in `examples/plugins/git_guard.js` and `examples/plugins/release_helper.ts`
-- [Codemode Tutorial & Demo](docs/codemode.md) — run `go run ./examples/codemode` (zero API key required)
+- [JS/TS Plugin Development Guide (MoeJS)](docs/plugins.md) includes [JavaScript](examples/plugins/git_guard.js) and [TypeScript](examples/plugins/release_helper.ts) examples.
+- [Codemode Tutorial & Demo](docs/codemode.md) runs locally with `go run ./examples/codemode` and needs no API key.
+- [GUI Kernel Roadmap](docs/gui-kernel-plan.md) tracks desktop integration work.
+- [Engineering Audit](工程审计.md) tracks outstanding acceptance criteria and verification results.
 
 ## Python Web App Glue SDK
 

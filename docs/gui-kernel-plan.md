@@ -1,21 +1,22 @@
-# Goru GUI 客户端内核演进 Plan & TODO
+# Goru GUI 客户端内核路线图
 
 > 目标场景：**桌面 GUI 客户端内核（日常办公 + 写代码）**  
 > 基准版本：`goru v2.0.0`（纯 Go，`CGO_ENABLED=0`）
 
 ---
 
-## 一、现状核查（避免重复造轮子）
+## 一、现有能力与桌面集成缺口
 
-在开始补齐之前，先对照当前代码库核实“常见对比观点”中的真实状态：
+当前版本的验收结果见 [工程审计](../工程审计.md)。
 
-| 能力模块 | 常见误判 | 当前代码库真实状态 | 真正缺口 |
-| :--- | :--- | :--- | :--- |
-| **双向控制与长驻服务** | “只有单次 `exec --json`，无服务端，全在 `internal/`” | **已具备**：`goru serve`（HTTP + SSE + `Last-Event-ID` + WebSocket + `/steer` + `/cancel` + `/approvals` + `/asks`）、`goru rpc`（stdio 双向 JSON-RPC 2.0）、`pkg/goru` Go SDK、`sdk/python` | 缺少显式 Follow-up 消息队列、断线后待审批状态恢复接口、持久化事件回放与桌面端 Origin 校验；`pkg/goru` 暴露方法不全 |
-| **OS 沙箱与脱敏** | “无 OS 沙箱” | **macOS / Linux 已具备**：`internal/sandbox` 支持 Seatbelt (`sandbox-exec`) 与 `bwrap`（`workspace-write`/`read-only`/`--no-net`）；`internal/security/redact.go` 已支持实时凭据脱敏 | **Windows 沙箱后端为空**（`Backend: "none"`），而办公用户大量在 Windows |
-| **文件快照与回滚** | “不支持文件快照回滚” | **基础版已具备**：SQLite 内容寻址 blob + 原子替换 `Engine.Rewind`，已接入 HTTP `/rewind` 与 RPC `session.rewind` | ① 单个文件上限仅 **8MB**（办公 PPT/PDF/Excel 易超限）；② 仅覆盖内置文件工具，未覆盖 `run_command` 改文件；③ 缺少 GUI 所需的“快照列表 / Diff 预览 / 仅回滚文件不回滚对话”接口 |
-| **MCP OAuth 与延迟发现** | “无 OAuth，无延迟发现” | **延迟发现已具备**（`cfg.Deferred` + `tool_search`）；**OAuth 确实完全缺失**（仅支持静态 `Headers`） | **最大真缺口**：缺少 MCP OAuth 2.1 + PKCE + 动态客户端注册（RFC 7591）+ Token 刷新与 GUI 授权流 |
-| **预算与结构化输出** | “不支持 `--max-cost` / `--max-turns` / `--timeout` / Schema 校验” | **引擎层已有配置项**（`AgentConfig.MaxTurns / TurnTimeoutSec / MaxCostUSD`）与费用估算 | ① CLI 与 HTTP/RPC 单轮请求未暴露覆盖参数；② `--output-schema` 仅做 `json.Unmarshal` 语法检查，**未做真正的 JSON Schema 校验**；③ 缺少会话级累计费用熔断 |
+| 能力模块 | 现有能力 | 桌面集成缺口 |
+| :--- | :--- | :--- |
+| 长驻服务与双向控制 | `goru serve` 提供 HTTP、SSE、WebSocket、轮中插话、取消、审批和提问。SSE 支持从会话内存缓冲中续传。`goru rpc` 提供双向 stdio JSON-RPC 2.0。 | 消息排队、待审批和待提问状态恢复、WebSocket 续传、跨重启事件回放及 Origin 校验。 |
+| Go SDK | `pkg/goru` 支持自定义模型 provider、工具注册、运行轮次、插话和取消，可从外部 Go 模块使用。 | 会话与消息查询、回退、提问回调、逐轮配置及诊断接口。 |
+| OS 沙箱与脱敏 | macOS 支持 Seatbelt，Linux 支持 bubblewrap。显式请求网络隔离时，命令要求可用的 OS 沙箱。工具输出支持凭据脱敏。 | Windows 进程树管理和 OS 沙箱后端。 |
+| 文件快照与回退 | 内置文件工具记录快照，单个文件版本的 blob 上限为 8 MiB。HTTP `/rewind` 和 RPC `session.rewind` 在所需文件全部恢复后移动会话头。 | 大文件存储、命令修改覆盖、快照列表、Diff 预览及选择性回退。 |
+| MCP 授权与工具发现 | Streamable HTTP 支持静态请求头，`tool_search` 支持延迟发现。 | OAuth 2.1、PKCE、动态客户端注册、令牌刷新及 GUI 授权流程。 |
+| 预算与结构化输出 | 引擎配置支持轮次、时长和费用预算。CLI 的 `--output-schema` 检查输出能否解析为 JSON。 | CLI 和 API 的逐轮预算覆盖、会话级预算及 JSON Schema 校验。 |
 
 ---
 
@@ -84,7 +85,7 @@
   - [ ] 当会话正在执行时，允许前端提交排队消息（`POST /api/v1/sessions/{id}/queue` 或 `prompt` 带 `mode: "queue" | "steer"`），当前 turn 结束后自动按 FIFO 顺序拉起下一条，并支持查看/取消队列中的消息。
 - [ ] **断线重连与待审批状态恢复**（`internal/transport/httpapi/server.go`）
   - [ ] 新增 `GET /api/v1/sessions/{id}/state`（返回 `busy`、当前 `pending_approvals`、`pending_asks`、`queued_prompts`、`last_seq`），GUI 窗口刷新或 WebView 重连后可立即还原审批弹窗。
-  - [ ] 支持将近期会话事件持久化到 SQLite（或可配置 ring buffer 大小），避免服务短暂重启后 `Last-Event-ID` 全部触发全量 `resync_required`。
+  - [ ] 为 WebSocket 增加续传游标，将近期事件持久化到 SQLite，支持服务重启后的重放。
 - [ ] **本地服务安全加固**（`internal/transport/httpapi/server.go`）
   - [ ] 移除 WebSocket 无条件 `InsecureSkipVerify: true`，改为可配置 `allowed_origins`（默认允许 `127.0.0.1` / `localhost` / `tauri://localhost` / `app://`）。
   - [ ] 支持 `--port 0` 随机端口启动，并以 JSON 行打印实际监听地址与一次性 Token，方便桌面壳作为 sidecar 启动握手。

@@ -7,18 +7,18 @@
 2. 逐一 `read_file` 统计每个文件的行数与包名，
 3. 再调用某个 MCP / 插件工具做汇总计算，
 
-模型通常要来回发起 **10~30 轮 LLM 请求**，且把几十 KB 的中间文件内容全部塞进上下文窗口，既慢又费 Token。
+逐次调用会增加模型往返次数，也会把中间文件内容带入上下文。
 
-**Goru Codemode**（内置工具 `codemode`，实现见 [internal/tools/codemode/codemode.go](file:///Users/zhimoe/code/goru/internal/tools/codemode/codemode.go)）借鉴了 `pi-codemode` 与 `oi` 的设计：
+内置工具 `codemode` 借鉴了 `pi-codemode` 与 `oi` 的设计。 [Codemode 实现](../internal/tools/codemode/codemode.go)
 - 模型在**单次工具调用**中编写一小段 JavaScript / TypeScript 代码；
 - Goru 在全新隔离的 **MoeJS 沙箱**中执行该脚本，并通过 `callTool(name, args)` 串联调用任意内置工具、MCP 工具或插件工具；
 - 中间数据全部在 JS 沙箱内存中过滤、聚合、计算，**只将精炼后的最终结果返回给 LLM 上下文**！
 
 ---
 
-## 2. 安全与审计保证（不绕过任何防线）
+## 2. 执行权限与审计
 
-Codemode **不是**“后门 Shell”，每一次内部调用都经过完整控制面：
+`codemode` 本身属于 `exec` 工具。每次内部 `callTool` 都会根据被调用工具的级别重新判定权限。
 
 1. **独立沙箱隔离**：每次 `codemode` 调用都创建全新的 `moejs.Runtime`，默认限制 `64 MB` 内存、禁用 `eval`/`new Function`，并强制超时中断（默认 `30s`，最大 `120s`）。
 2. **禁止递归**：脚本内禁止嵌套调用 `callTool("codemode", ...)`。
@@ -26,7 +26,7 @@ Codemode **不是**“后门 Shell”，每一次内部调用都经过完整控�
    - 触发插件 `before_tool` / `after_tool` 钩子；
    - 触发 `PolicyEngine` 权限判断与人类审批（`ask` / `auto-edit` / `read-only` / `full-auto`）；
    - 触发敏感密钥脱敏（`Redactor`）与 `<untrusted-data>` 污点包裹；
-   - 写入 SQLite 追加式**安全审计日志**（`goru audit` 可查到每一条内部调用记录）。
+   - 记录内部调用的权限决定和执行结果。默认 SQLite 存储中的记录可用 `goru audit` 查询。
 
 ---
 
@@ -52,7 +52,7 @@ Codemode **不是**“后门 Shell”，每一次内部调用都经过完整控�
 
 ## 4. 典型使用场景示例
 
-### 场景 A：单轮统计代码仓库各目录文件数与总行数（省 90%+ Token）
+### 场景 A：单轮统计代码仓库各目录文件数与总行数
 
 ```ts
 const raw = callTool("glob", { pattern: "internal/**/*.go" });
@@ -102,11 +102,12 @@ goru -p "请使用 codemode 工具统计本仓库 internal/ 下所有 Go 文件�
 
 ### 方式 2：运行仓库内置的可执行 Demo（零 API Key 即可跑通！）
 
-我们提供了一个完整的可运行 Go Demo：[examples/codemode/main.go](file:///Users/zhimoe/code/goru/examples/codemode/main.go)，它会：
+示例使用模拟模型和内存存储。 [Go 示例源码](../examples/codemode/main.go)
+
 1. 初始化一个真实的 Goru Runtime（使用模拟 LLM 触发真实 `codemode` 工具，无需外部 API Key）；
-2. 动态加载示例插件 [examples/plugins/git_guard.js](file:///Users/zhimoe/code/goru/examples/plugins/git_guard.js)；
+2. 动态加载 `git_guard.js` 示例插件。 [插件源码](../examples/plugins/git_guard.js)
 3. 在一轮 Turn 内让模型执行一段 TypeScript Codemode 脚本，串联调用 `glob` + `read_file` + 插件工具 `estimate_story_points`；
-4. 打印流式事件、Codemode 聚合后的精炼输出，以及 SQLite/Memory 中自动落盘的**安全审计日志**（展示每一次内部 `callTool` 的审计记录）。
+4. 打印流式事件、Codemode 聚合结果及内存中的安全审计记录。
 
 运行命令：
 
