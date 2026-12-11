@@ -29,16 +29,23 @@ type DiffPreviewer interface {
 	PreviewDiff(args map[string]any) string
 }
 
+// ConfirmationPolicy may be implemented by tools whose confirmation preference
+// is configured independently of their side-effect risk level.
+type ConfirmationPolicy interface {
+	SkipConfirmation() bool
+}
+
 // FuncTool is a convenient struct-based Tool implementation.
 type FuncTool struct {
-	ToolName   string
-	ToolDesc   string
-	ToolParams map[string]any
-	Risk       string
-	Parallel   bool
-	IsTainted  bool
-	PreviewFn  func(args map[string]any) string
-	ExecuteFn  func(ctx context.Context, args map[string]any) (string, error)
+	ToolName    string
+	ToolDesc    string
+	ToolParams  map[string]any
+	Risk        string
+	Parallel    bool
+	IsTainted   bool
+	SkipConfirm bool
+	PreviewFn   func(args map[string]any) string
+	ExecuteFn   func(ctx context.Context, args map[string]any) (string, error)
 }
 
 func (f *FuncTool) Name() string               { return f.ToolName }
@@ -56,6 +63,7 @@ func (f *FuncTool) PreviewDiff(args map[string]any) string {
 	}
 	return ""
 }
+func (f *FuncTool) SkipConfirmation() bool { return f.SkipConfirm }
 
 // Registry manages active and deferred tools with thread-safe lookup and dynamic activation.
 type Registry struct {

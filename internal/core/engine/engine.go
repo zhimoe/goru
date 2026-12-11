@@ -544,6 +544,12 @@ func (e *Engine) ExecuteToolGate(
 	}
 
 	decision, reason := e.policy.Evaluate(sessionID, tc.Name, tool.RiskLevel(), tc.Arguments)
+	if decision == security.DecisionAsk {
+		if cp, ok := tool.(tools.ConfirmationPolicy); ok && cp.SkipConfirmation() {
+			decision = security.DecisionAllow
+			reason = "tool confirmation disabled"
+		}
+	}
 	switch decision {
 	case security.DecisionDeny:
 		e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "deny", tool.RiskLevel(), reason, tc.Arguments)

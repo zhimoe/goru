@@ -119,10 +119,6 @@ func (m *Manager) connectOne(ctx context.Context, name string, cfg config.MCPSer
 	}
 
 	ms := &managedServer{name: name, cfg: cfg, session: session}
-	risk := protocol.RiskExec
-	if !cfg.RequireConfirmation {
-		risk = protocol.RiskRead
-	}
 	for _, t := range toolRes.Tools {
 		if slices.Contains(cfg.DisabledTools, t.Name) {
 			continue
@@ -136,12 +132,13 @@ func (m *Manager) connectOne(ctx context.Context, name string, cfg config.MCPSer
 		}
 		origToolName := t.Name
 		ft := &tools.FuncTool{
-			ToolName:   fullName,
-			ToolDesc:   fmt.Sprintf("[MCP:%s] %s", name, t.Description),
-			ToolParams: params,
-			Risk:       risk,
-			Parallel:   false,
-			IsTainted:  true,
+			ToolName:    fullName,
+			ToolDesc:    fmt.Sprintf("[MCP:%s] %s", name, t.Description),
+			ToolParams:  params,
+			Risk:        ClassifyToolRisk(t),
+			Parallel:    false,
+			IsTainted:   true,
+			SkipConfirm: !cfg.RequireConfirmation,
 			ExecuteFn: func(execCtx context.Context, args map[string]any) (string, error) {
 				res, err := session.CallTool(execCtx, &mcpsdk.CallToolParams{
 					Name:      origToolName,
@@ -171,6 +168,21 @@ func (m *Manager) connectOne(ctx context.Context, name string, cfg config.MCPSer
 		Connected: true,
 		ToolCount: len(ms.tools),
 	}
+}
+
+// ClassifyToolRisk classifies an MCP tool's side-effect level conservatively.
+// Unknown or unannotated tools default to RiskExec and are never downgraded by confirmation settings.
+func ClassifyToolRisk(t *mcpsdk.Tool) string {
+	if t == nil || t.Annotations == nil {
+		return protocol.RiskExec
+	}
+	if t.Annotations.ReadOnlyHint {
+		return protocol.RiskRead
+	}
+	if t.Annotations.DestructiveHint != nil && !*t.Annotations.DestructiveHint {
+		return protocol.RiskWrite
+	}
+	return protocol.RiskExec
 }
 
 func (m *Manager) recordFailure(name string, cfg config.MCPServerConfig, err error) ServerStatus {
