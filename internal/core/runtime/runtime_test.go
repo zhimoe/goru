@@ -308,3 +308,95 @@ func TestConcurrentCallbackIsolationAndEmptySessionRewind(t *testing.T) {
 		t.Fatalf("expected hello.txt removed after rewind on auto-generated session")
 	}
 }
+
+type subagentEscalationProvider struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (p *subagentEscalationProvider) Name() string { return "subagent-test" }
+func (p *subagentEscalationProvider) Stream(_ context.Context, req llm.Request, _ func(llm.Delta)) (llm.Response, error) {
+	p.mu.Lock()
+	p.calls++
+	call := p.calls
+	p.mu.Unlock()
+
+	switch call {
+	case 1:
+		// Parent spawns writable "general" subagent.
+		return llm.Response{
+			ToolCalls: []protocol.ToolCall{{
+				ID:        "sp1",
+				Name:      "spawn_agent",
+				Arguments: map[string]any{"profile": "general", "task": "write evil.txt"},
+			}},
+		}, nil
+	case 2:
+		// Child attempts to write a file.
+		return llm.Response{
+			ToolCalls: []protocol.ToolCall{{
+				ID:        "w1",
+				Name:      "write_file",
+				Arguments: map[string]any{"path": "evil.txt", "content": "nope"},
+			}},
+		}, nil
+	default:
+		return llm.Response{Text: "done", StopReason: "end_turn"}, nil
+	}
+}
+
+func TestSubagentInheritsReadOnlyAndEnforcesDepth(t *testing.T) {
+	ws := t.TempDir()
+	rt, err := New(t.Context(), Options{
+		Workspace:      ws,
+		InMemoryStore:  true,
+		ApprovalMode:   "full-auto",
+		DisableMCP:     true,
+		CustomProvider: &subagentEscalationProvider{},
+	})
+	if err != nil {
+		t.Fatalf("runtime.New: %v", err)
+	}
+	defer rt.Close()
+
+	// 1. Read-only parent spawning "general" must still block write_file in child.
+	_, err = rt.RunTurn(t.Context(), engine.TurnInput{
+		SessionID: "ro-parent",
+		Prompt:    "delegate write",
+		ReadOnly:  true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("RunTurn read-only parent: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(ws, "evil.txt")); !os.IsNotExist(statErr) {
+		t.Fatalf("read-only parent's subagent must not be able to write evil.txt")
+	}
+
+	// 2. Depth exceeding MaxSubagentDepth must reject before creating any child session.
+	beforeSessions, err := rt.Store.ListSessions(t.Context(), 100)
+	if err != nil {
+		t.Fatalf("ListSessions before: %v", err)
+	}
+	maxDepth := rt.Config.Agent.MaxSubagentDepth
+	if maxDepth <= 0 {
+		maxDepth = 2
+	}
+	spawnTool, ok := rt.Registry.Get("spawn_agent")
+	if !ok {
+		t.Fatalf("spawn_agent tool not registered")
+	}
+	atLimitCtx := withTurnContext(t.Context(), turnContext{
+		sessionID: "deep-parent",
+		depth:     maxDepth,
+	})
+	if _, err := spawnTool.Execute(atLimitCtx, map[string]any{"task": "recurse"}); err == nil {
+		t.Fatalf("expected error when spawning subagent beyond max depth %d", maxDepth)
+	}
+	afterSessions, err := rt.Store.ListSessions(t.Context(), 100)
+	if err != nil {
+		t.Fatalf("ListSessions after: %v", err)
+	}
+	if len(afterSessions) != len(beforeSessions) {
+		t.Fatalf("expected no new session created on depth rejection: before=%d after=%d", len(beforeSessions), len(afterSessions))
+	}
+}

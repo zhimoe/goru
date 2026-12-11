@@ -341,13 +341,25 @@ func (r *Runtime) registerBuiltinTools() {
 			if strings.TrimSpace(taskPrompt) == "" {
 				return "", fmt.Errorf("task is required")
 			}
+			parentTC := turnContextFrom(ctx)
+			nextDepth := parentTC.depth + 1
+			maxDepth := cmp.Or(r.Config.Agent.MaxSubagentDepth, 2)
+			if nextDepth > maxDepth {
+				return "", fmt.Errorf("subagent max depth (%d) exceeded", maxDepth)
+			}
+
+			r.mu.RLock()
 			prof, ok := r.Subagents[cmp.Or(profName, "general")]
 			if !ok {
 				prof = r.Subagents["general"]
 			}
-			parentTC := turnContextFrom(ctx)
+			r.mu.RUnlock()
+
+			childReadOnly := parentTC.readOnly || prof.ReadOnly
 			childID := "sub-" + uuid.New().String()[:8]
-			_, _ = r.Engine.EnsureSession(ctx, childID, "Subagent: "+prof.Name, parentTC.sessionID, prof.Name)
+			if _, err := r.Engine.EnsureSession(ctx, childID, "Subagent: "+prof.Name, parentTC.sessionID, prof.Name); err != nil {
+				return "", err
+			}
 
 			var finalBuf strings.Builder
 			childCtx := withTurnContext(ctx, turnContext{
@@ -355,8 +367,8 @@ func (r *Runtime) registerBuiltinTools() {
 				approvalHook: parentTC.approvalHook,
 				askHook:      parentTC.askHook,
 				onPlanUpdate: parentTC.onPlanUpdate,
-				readOnly:     prof.ReadOnly,
-				depth:        1,
+				readOnly:     childReadOnly,
+				depth:        nextDepth,
 			})
 			_, err := r.Engine.RunTurn(childCtx, engine.TurnInput{
 				SessionID:    childID,
@@ -364,9 +376,9 @@ func (r *Runtime) registerBuiltinTools() {
 				SystemExtra:  prof.SystemPrompt,
 				ApprovalHook: parentTC.approvalHook,
 				AskHook:      parentTC.askHook,
-				ReadOnly:     prof.ReadOnly,
+				ReadOnly:     childReadOnly,
 				MaxTurns:     15,
-				Depth:        1,
+				Depth:        nextDepth,
 			}, func(ev protocol.Event) {
 				if ev.Type == protocol.EventTextDelta {
 					if s, ok := ev.Payload["text"].(string); ok {
