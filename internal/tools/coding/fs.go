@@ -14,7 +14,8 @@ import (
 	"github.com/zhimoe/goru/internal/tools"
 )
 
-// FileMutationHook is called before and after a file is mutated so the engine can record rewind snapshots.
+// FileMutationHook is invoked once after a file mutation succeeds, receiving the
+// pre-mutation snapshot (read before writing) and post-mutation content for rewind recording.
 type FileMutationHook func(ctx context.Context, absPath string, before []byte, beforeExist bool, after []byte, afterExist bool)
 
 // Options configures the built-in coding tools.

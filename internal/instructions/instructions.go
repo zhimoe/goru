@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/zhimoe/goru/internal/config"
@@ -160,16 +159,6 @@ func LoadSubagentProfiles(workspace string, trusted bool) map[string]SubagentPro
 		}
 	}
 	return profiles
-}
-
-// SortedProfiles returns profiles sorted by name.
-func SortedProfiles(m map[string]SubagentProfile) []SubagentProfile {
-	out := make([]SubagentProfile, 0, len(m))
-	for _, p := range m {
-		out = append(out, p)
-	}
-	slices.SortFunc(out, func(a, b SubagentProfile) int { return cmp.Compare(a.Name, b.Name) })
-	return out
 }
 
 func splitFM(content string, target any) string {

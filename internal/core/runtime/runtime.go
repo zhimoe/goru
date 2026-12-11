@@ -284,7 +284,6 @@ func (r *Runtime) registerBuiltinTools() {
 		return security.StripUntrustedFrame(res.Content), nil
 	}, r.Config.Plugins.MemoryLimitMB)
 
-	// Register ask_question tool.
 	r.Registry.Register(&tools.FuncTool{
 		ToolName: "ask_question",
 		ToolDesc: "Ask the user a clarifying question (optionally with multiple-choice options) and wait for their answer.",
@@ -325,7 +324,6 @@ func (r *Runtime) registerBuiltinTools() {
 		},
 	})
 
-	// Register spawn_agent (subagent) tool.
 	r.Registry.Register(&tools.FuncTool{
 		ToolName: "spawn_agent",
 		ToolDesc: "Delegate a focused subtask to a subagent profile (e.g., general, explore, reviewer) and return its final report.",
