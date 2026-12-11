@@ -171,8 +171,8 @@ func TestSameSessionMutualExclusion(t *testing.T) {
 	// Cancel the active turn and verify next turn succeeds.
 	rt.Engine.Cancel("same-sess")
 	wg.Wait()
-	if err1 == nil {
-		// Cancellation may finish cleanly with StopReason="cancelled" or context error.
+	if err1 != nil && !errors.Is(err1, context.Canceled) {
+		t.Fatalf("active turn returned unexpected error after cancel: %v", err1)
 	}
 	if got := prov.calls.Load(); got != 1 {
 		t.Fatalf("expected only 1 call to provider during contention, got %d", got)

@@ -114,13 +114,11 @@ func NewSQLite(dbPath string) (*SQLiteStore, error) {
 		"PRAGMA foreign_keys=ON;",
 	} {
 		if _, err := db.Exec(pragma); err != nil {
-			_ = db.Close()
-			return nil, fmt.Errorf("exec %s: %w", pragma, err)
+			return nil, errors.Join(fmt.Errorf("exec %s: %w", pragma, err), db.Close())
 		}
 	}
 	if _, err := db.Exec(sqliteSchema); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("migrate sqlite schema: %w", err)
+		return nil, errors.Join(fmt.Errorf("migrate sqlite schema: %w", err), db.Close())
 	}
 	return &SQLiteStore{db: db}, nil
 }
@@ -151,7 +149,7 @@ func (s *SQLiteStore) GetSession(ctx context.Context, id string) (protocol.Sessi
 	return scanSession(row)
 }
 
-func (s *SQLiteStore) ListSessions(ctx context.Context, limit int) ([]protocol.Session, error) {
+func (s *SQLiteStore) ListSessions(ctx context.Context, limit int) (out []protocol.Session, err error) {
 	query := `SELECT id, title, workspace, provider, model, head_event_id, parent_session, agent_profile, created_at, updated_at
 	          FROM sessions ORDER BY updated_at DESC`
 	var args []any
@@ -163,8 +161,11 @@ func (s *SQLiteStore) ListSessions(ctx context.Context, limit int) ([]protocol.S
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []protocol.Session
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && err == nil {
+			err = closeErr
+		}
+	}()
 	for rows.Next() {
 		sess, err := scanSession(rows)
 		if err != nil {
@@ -186,19 +187,26 @@ func (s *SQLiteStore) UpdateSession(ctx context.Context, sess protocol.Session) 
 	if err != nil {
 		return err
 	}
-	n, _ := res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
 	if n == 0 {
 		return ErrNotFound
 	}
 	return nil
 }
 
-func (s *SQLiteStore) DeleteSession(ctx context.Context, id string) error {
+func (s *SQLiteStore) DeleteSession(ctx context.Context, id string) (err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() {
+		if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
+			err = errors.Join(err, rbErr)
+		}
+	}()
 	for _, q := range []string{
 		`DELETE FROM messages WHERE session_id = ?`,
 		`DELETE FROM file_snapshots WHERE session_id = ?`,
@@ -212,7 +220,7 @@ func (s *SQLiteStore) DeleteSession(ctx context.Context, id string) error {
 	return tx.Commit()
 }
 
-func (s *SQLiteStore) AppendMessage(ctx context.Context, msg protocol.Message) error {
+func (s *SQLiteStore) AppendMessage(ctx context.Context, msg protocol.Message) (err error) {
 	var imgJSON, tcJSON, trJSON, metaJSON string
 	if len(msg.Images) > 0 {
 		b, err := json.Marshal(msg.Images)
@@ -247,7 +255,11 @@ func (s *SQLiteStore) AppendMessage(ctx context.Context, msg protocol.Message) e
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() {
+		if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
+			err = errors.Join(err, rbErr)
+		}
+	}()
 	_, err = tx.ExecContext(ctx,
 		`INSERT INTO messages (id, parent_id, session_id, role, content, thinking, images_json, tool_calls_json, tool_result_json, kind, metadata_json, created_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -274,15 +286,18 @@ func (s *SQLiteStore) GetMessage(ctx context.Context, id string) (protocol.Messa
 	return scanMessage(row)
 }
 
-func (s *SQLiteStore) ListMessages(ctx context.Context, sessionID string) ([]protocol.Message, error) {
+func (s *SQLiteStore) ListMessages(ctx context.Context, sessionID string) (out []protocol.Message, err error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, parent_id, session_id, role, content, thinking, images_json, tool_calls_json, tool_result_json, kind, metadata_json, created_at
 		 FROM messages WHERE session_id = ? ORDER BY created_at ASC`, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []protocol.Message
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && err == nil {
+			err = closeErr
+		}
+	}()
 	for rows.Next() {
 		msg, err := scanMessage(rows)
 		if err != nil {
@@ -358,15 +373,18 @@ func (s *SQLiteStore) SaveFileSnapshot(ctx context.Context, snap protocol.FileSn
 	return err
 }
 
-func (s *SQLiteStore) ListFileSnapshots(ctx context.Context, sessionID string) ([]protocol.FileSnapshot, error) {
+func (s *SQLiteStore) ListFileSnapshots(ctx context.Context, sessionID string) (out []protocol.FileSnapshot, err error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, session_id, message_id, path, before_hash, before_exist, after_hash, after_exist, created_at
 		 FROM file_snapshots WHERE session_id = ? ORDER BY created_at ASC`, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []protocol.FileSnapshot
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && err == nil {
+			err = closeErr
+		}
+	}()
 	for rows.Next() {
 		var snap protocol.FileSnapshot
 		var bExist, aExist int
@@ -376,7 +394,11 @@ func (s *SQLiteStore) ListFileSnapshots(ctx context.Context, sessionID string) (
 		}
 		snap.BeforeExist = bExist != 0
 		snap.AfterExist = aExist != 0
-		snap.CreatedAt, _ = time.Parse(time.RFC3339Nano, ts)
+		createdAt, err := time.Parse(time.RFC3339Nano, ts)
+		if err != nil {
+			return nil, fmt.Errorf("parse snapshot %s created_at: %w", snap.ID, err)
+		}
+		snap.CreatedAt = createdAt
 		out = append(out, snap)
 	}
 	return out, rows.Err()
@@ -394,7 +416,7 @@ func (s *SQLiteStore) SaveTrace(ctx context.Context, trace protocol.TurnTrace) e
 	return err
 }
 
-func (s *SQLiteStore) ListTraces(ctx context.Context, sessionID string, limit int) ([]protocol.TurnTrace, error) {
+func (s *SQLiteStore) ListTraces(ctx context.Context, sessionID string, limit int) (out []protocol.TurnTrace, err error) {
 	query := `SELECT payload_json FROM traces WHERE session_id = ? ORDER BY started_at DESC`
 	args := []any{sessionID}
 	if limit > 0 {
@@ -405,8 +427,11 @@ func (s *SQLiteStore) ListTraces(ctx context.Context, sessionID string, limit in
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []protocol.TurnTrace
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && err == nil {
+			err = closeErr
+		}
+	}()
 	for rows.Next() {
 		var raw string
 		if err := rows.Scan(&raw); err != nil {
@@ -439,7 +464,7 @@ func (s *SQLiteStore) AppendAudit(ctx context.Context, evt protocol.AuditEvent) 
 	return err
 }
 
-func (s *SQLiteStore) ListAudit(ctx context.Context, sessionID string, limit int) ([]protocol.AuditEvent, error) {
+func (s *SQLiteStore) ListAudit(ctx context.Context, sessionID string, limit int) (out []protocol.AuditEvent, err error) {
 	query := `SELECT id, timestamp, session_id, turn_id, category, action, outcome, risk_level, actor, target, sandbox_mode, details_json
 	          FROM audit_events`
 	var args []any
@@ -456,17 +481,25 @@ func (s *SQLiteStore) ListAudit(ctx context.Context, sessionID string, limit int
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []protocol.AuditEvent
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && err == nil {
+			err = closeErr
+		}
+	}()
 	for rows.Next() {
 		var evt protocol.AuditEvent
 		var ts, details string
 		if err := rows.Scan(&evt.ID, &ts, &evt.SessionID, &evt.TurnID, &evt.Category, &evt.Action, &evt.Outcome, &evt.RiskLevel, &evt.Actor, &evt.Target, &evt.SandboxMode, &details); err != nil {
 			return nil, err
 		}
-		evt.Timestamp, _ = time.Parse(time.RFC3339Nano, ts)
+		evt.Timestamp, err = time.Parse(time.RFC3339Nano, ts)
+		if err != nil {
+			return nil, fmt.Errorf("parse audit %s timestamp: %w", evt.ID, err)
+		}
 		if details != "" {
-			_ = json.Unmarshal([]byte(details), &evt.Details)
+			if err := json.Unmarshal([]byte(details), &evt.Details); err != nil {
+				return nil, fmt.Errorf("decode audit %s details: %w", evt.ID, err)
+			}
 		}
 		out = append(out, evt)
 	}
@@ -490,8 +523,14 @@ func scanSession(row scanner) (protocol.Session, error) {
 	if err != nil {
 		return protocol.Session{}, err
 	}
-	sess.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
-	sess.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updated)
+	sess.CreatedAt, err = time.Parse(time.RFC3339Nano, created)
+	if err != nil {
+		return protocol.Session{}, fmt.Errorf("parse session %s created_at: %w", sess.ID, err)
+	}
+	sess.UpdatedAt, err = time.Parse(time.RFC3339Nano, updated)
+	if err != nil {
+		return protocol.Session{}, fmt.Errorf("parse session %s updated_at: %w", sess.ID, err)
+	}
 	return sess, nil
 }
 
@@ -509,21 +548,31 @@ func scanMessage(row scanner) (protocol.Message, error) {
 		return protocol.Message{}, err
 	}
 	msg.Role = protocol.Role(role)
-	msg.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
+	msg.CreatedAt, err = time.Parse(time.RFC3339Nano, created)
+	if err != nil {
+		return protocol.Message{}, fmt.Errorf("parse message %s created_at: %w", msg.ID, err)
+	}
 	if imgJSON != "" {
-		_ = json.Unmarshal([]byte(imgJSON), &msg.Images)
+		if err := json.Unmarshal([]byte(imgJSON), &msg.Images); err != nil {
+			return protocol.Message{}, fmt.Errorf("decode message %s images: %w", msg.ID, err)
+		}
 	}
 	if tcJSON != "" {
-		_ = json.Unmarshal([]byte(tcJSON), &msg.ToolCalls)
+		if err := json.Unmarshal([]byte(tcJSON), &msg.ToolCalls); err != nil {
+			return protocol.Message{}, fmt.Errorf("decode message %s tool_calls: %w", msg.ID, err)
+		}
 	}
 	if trJSON != "" {
 		var tr protocol.ToolResult
-		if err := json.Unmarshal([]byte(trJSON), &tr); err == nil {
-			msg.ToolRes = &tr
+		if err := json.Unmarshal([]byte(trJSON), &tr); err != nil {
+			return protocol.Message{}, fmt.Errorf("decode message %s tool_result: %w", msg.ID, err)
 		}
+		msg.ToolRes = &tr
 	}
 	if metaJSON != "" {
-		_ = json.Unmarshal([]byte(metaJSON), &msg.Metadata)
+		if err := json.Unmarshal([]byte(metaJSON), &msg.Metadata); err != nil {
+			return protocol.Message{}, fmt.Errorf("decode message %s metadata: %w", msg.ID, err)
+		}
 	}
 	return msg, nil
 }

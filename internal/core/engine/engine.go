@@ -351,7 +351,9 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 				Kind:      "steer",
 				CreatedAt: time.Now().UTC(),
 			}
-			_ = e.store.AppendMessage(turnCtx, sm)
+			if err := e.store.AppendMessage(turnCtx, sm); err != nil {
+				return e.finishTurn(turnCtx, trace, send, err)
+			}
 			headID = sm.ID
 			send(protocol.EventSteerInjected, map[string]any{"text": steerText})
 		}
@@ -365,7 +367,10 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 		if e.cfg.Agent.CompactThreshold > 0 && estimateTokens(history) > e.cfg.Agent.CompactThreshold {
 			if newHead, err := e.Compact(turnCtx, sess.ID, send); err == nil && newHead != "" {
 				headID = newHead
-				history, _ = e.buildContextMessages(turnCtx, sess.ID, headID)
+				history, err = e.buildContextMessages(turnCtx, sess.ID, headID)
+				if err != nil {
+					return e.finishTurn(turnCtx, trace, send, err)
+				}
 			}
 		}
 
@@ -957,7 +962,7 @@ func (e *Engine) Rewind(ctx context.Context, sessionID, targetMsgID string) (int
 	return restored, nil
 }
 
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+func writeFileAtomic(path string, data []byte, perm os.FileMode) (err error) {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -967,28 +972,31 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 		return err
 	}
 	tmpName := tmp.Name()
-	cleanup := func() {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-	}
+	closed := false
+	defer func() {
+		if !closed {
+			if closeErr := tmp.Close(); err == nil {
+				err = closeErr
+			}
+		}
+		if removeErr := os.Remove(tmpName); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) && err == nil {
+			err = removeErr
+		}
+	}()
 	if _, err := tmp.Write(data); err != nil {
-		cleanup()
 		return err
 	}
 	if err := tmp.Chmod(perm); err != nil {
-		cleanup()
 		return err
 	}
 	if err := tmp.Sync(); err != nil {
-		cleanup()
 		return err
 	}
 	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
 		return err
 	}
+	closed = true
 	if err := os.Rename(tmpName, path); err != nil {
-		_ = os.Remove(tmpName)
 		return err
 	}
 	return nil

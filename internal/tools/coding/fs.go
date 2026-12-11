@@ -108,7 +108,10 @@ func RegisterFilesystem(reg *tools.Registry, opts Options) {
 		PreviewFn: func(args map[string]any) string {
 			p, _ := args["path"].(string)
 			content, _ := args["content"].(string)
-			oldBytes, _ := os.ReadFile(resolvePath(ws, p))
+			var oldBytes []byte
+			if b, err := os.ReadFile(resolvePath(ws, p)); err == nil {
+				oldBytes = b
+			}
 			return diff.Unified(p, string(oldBytes), content)
 		},
 		ExecuteFn: func(ctx context.Context, args map[string]any) (string, error) {

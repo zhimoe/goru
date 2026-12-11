@@ -272,7 +272,10 @@ func Load(workspace string, configPath string, trustProject bool) (Config, *Cred
 			cfg.Workspace = workspace
 		}
 	} else {
-		cwd, _ := os.Getwd()
+		cwd, err := os.Getwd()
+		if err != nil {
+			return cfg, nil, fmt.Errorf("determine working directory: %w", err)
+		}
 		cfg.Workspace = cwd
 	}
 
