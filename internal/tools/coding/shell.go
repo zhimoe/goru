@@ -3,6 +3,7 @@ package coding
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"runtime"
@@ -16,6 +17,26 @@ import (
 	"github.com/zhimoe/goru/internal/sandbox"
 	"github.com/zhimoe/goru/internal/tools"
 )
+
+// CommandError carries structured status, exit code, and bounded output for failed shell commands.
+type CommandError struct {
+	Status   string // "exit_error" | "timeout" | "error"
+	ExitCode int
+	Output   string
+	Err      error
+}
+
+func (e *CommandError) Error() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "command failed (status=%s exit_code=%d): %v", e.Status, e.ExitCode, e.Err)
+	if strings.TrimSpace(e.Output) != "" {
+		b.WriteByte('\n')
+		b.WriteString(e.Output)
+	}
+	return b.String()
+}
+
+func (e *CommandError) Unwrap() error { return e.Err }
 
 type bgJob struct {
 	id      string
@@ -144,7 +165,19 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 			proc.ConfigureGroup(cmd)
 			out, err := cmd.CombinedOutput()
 			if err != nil {
-				return fmt.Sprintf("Exit error: %v\n%s", err, string(out)), nil
+				cmdErr := &CommandError{
+					Status:   "error",
+					ExitCode: -1,
+					Output:   string(out),
+					Err:      err,
+				}
+				if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+					cmdErr.Status = "timeout"
+				} else if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+					cmdErr.Status = "exit_error"
+					cmdErr.ExitCode = exitErr.ExitCode()
+				}
+				return "", cmdErr
 			}
 			if len(out) == 0 {
 				return "(no output)", nil

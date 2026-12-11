@@ -379,3 +379,44 @@ func TestAuditAndTracePersistenceUnderCancelAndFailure(t *testing.T) {
 		}
 	})
 }
+
+type repeatFailToolProvider struct{}
+
+func (repeatFailToolProvider) Name() string { return "repeat-fail" }
+func (repeatFailToolProvider) Stream(_ context.Context, _ llm.Request, _ func(llm.Delta)) (llm.Response, error) {
+	return llm.Response{
+		ToolCalls: []protocol.ToolCall{{
+			ID:        "tc-fail",
+			Name:      "fail_cmd",
+			Arguments: map[string]any{},
+		}},
+	}, nil
+}
+
+func TestRepeatedToolErrorTriggersLoopDetected(t *testing.T) {
+	ws := t.TempDir()
+	eng, _ := newTestEngineWithSQLite(t, ws)
+	eng.registry.Register(&tools.FuncTool{
+		ToolName: "fail_cmd",
+		Risk:     protocol.RiskExec,
+		ExecuteFn: func(_ context.Context, _ map[string]any) (string, error) {
+			return "", errors.New("command failed (status=exit_error exit_code=1): exit status 1")
+		},
+	})
+	eng.SetProvider("mock", "mock-model", repeatFailToolProvider{})
+
+	trace, err := eng.RunTurn(t.Context(), TurnInput{
+		SessionID: "s-loop",
+		Prompt:    "run failing command",
+		MaxTurns:  10,
+	}, nil)
+	if err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if trace.StopReason != "loop_detected" {
+		t.Fatalf("trace.StopReason = %q, want loop_detected", trace.StopReason)
+	}
+	if trace.Steps != 4 {
+		t.Fatalf("expected loop stop after 4 failing steps, got %d", trace.Steps)
+	}
+}
