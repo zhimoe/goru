@@ -68,21 +68,21 @@ type DoctorReport struct {
 
 // Runtime owns all wired Goru subsystems for a workspace/process.
 type Runtime struct {
-	mu            sync.RWMutex
-	Config        config.Config
-	Credentials   *config.Credentials
-	Store         store.Store
-	Registry      *tools.Registry
-	Policy        *security.PolicyEngine
-	Redactor      *security.Redactor
-	Auditor       *security.Auditor
-	Sandbox       *sandbox.Sandbox
-	Shells        *coding.ShellManager
-	MCP           *mcp.Manager
-	Plugins       *plugins.Manager
-	Skills        *skills.Manager
-	Commands      map[string]instructions.CustomCommand
-	Subagents     map[string]instructions.SubagentProfile
+	mu          sync.RWMutex
+	Config      config.Config
+	Credentials *config.Credentials
+	Store       store.Store
+	Registry    *tools.Registry
+	Policy      *security.PolicyEngine
+	Redactor    *security.Redactor
+	Auditor     *security.Auditor
+	Sandbox     *sandbox.Sandbox
+	Shells      *coding.ShellManager
+	MCP         *mcp.Manager
+	Plugins     *plugins.Manager
+	Skills      *skills.Manager
+	Commands    map[string]instructions.CustomCommand
+	Subagents   map[string]instructions.SubagentProfile
 	Engine      *engine.Engine
 	Trusted     bool
 	httpClient  *http.Client
