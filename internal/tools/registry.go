@@ -88,32 +88,43 @@ func (r *Registry) Register(t Tool) {
 	delete(r.deferred, t.Name())
 }
 
-func (r *Registry) RegisterDeferred(t Tool) {
+// ReplaceExtensions checks the entire batch before publication. A stale owner
+// cannot remove another extension or an SDK replacement with the same name.
+func (r *Registry) ReplaceExtensions(old, next []*FuncTool, deferred bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.deferred[t.Name()] = t
-}
-
-func (r *Registry) Unregister(name string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	delete(r.active, name)
-	delete(r.deferred, name)
-}
-
-func (r *Registry) UnregisterPrefix(prefix string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for k := range r.active {
-		if strings.HasPrefix(k, prefix) {
-			delete(r.active, k)
+	owned := make(map[string]*FuncTool, len(old))
+	for _, tool := range old {
+		owned[tool.Name()] = tool
+	}
+	seen := make(map[string]bool, len(next))
+	for _, tool := range next {
+		name := tool.Name()
+		current := r.active[name]
+		if current == nil {
+			current = r.deferred[name]
+		}
+		if seen[name] || (current != nil && current != owned[name]) {
+			return fmt.Errorf("tool name already registered: %s", name)
+		}
+		seen[name] = true
+	}
+	for name, t := range owned {
+		if r.active[name] == t {
+			delete(r.active, name)
+		}
+		if r.deferred[name] == t {
+			delete(r.deferred, name)
 		}
 	}
-	for k := range r.deferred {
-		if strings.HasPrefix(k, prefix) {
-			delete(r.deferred, k)
-		}
+	dst := r.active
+	if deferred {
+		dst = r.deferred
 	}
+	for _, tool := range next {
+		dst[tool.Name()] = tool
+	}
+	return nil
 }
 
 func (r *Registry) Get(name string) (Tool, bool) {

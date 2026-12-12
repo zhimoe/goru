@@ -95,3 +95,10 @@ func TestClassifyToolRiskAndReadOnlyGate(t *testing.T) {
 		})
 	}
 }
+
+func TestMCPApplicationFailureIsNotSuccess(t *testing.T) {
+	r := &mcpsdk.CallToolResult{IsError: true, Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: "invalid amount"}}}
+	if _, err := renderCallResult(r); err == nil || err.Error() != "MCP tool failed: invalid amount" {
+		t.Fatal(err)
+	}
+}

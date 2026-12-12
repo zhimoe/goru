@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -34,7 +35,7 @@ type managedServer struct {
 	name    string
 	cfg     config.MCPServerConfig
 	session *mcpsdk.ClientSession
-	tools   []string
+	tools   []*tools.FuncTool
 	err     string
 }
 
@@ -63,7 +64,8 @@ func (m *Manager) ConnectAll(ctx context.Context) []ServerStatus {
 	m.mu.Unlock()
 
 	var statuses []ServerStatus
-	for name, cfg := range cfgs {
+	for _, name := range slices.Sorted(maps.Keys(cfgs)) {
+		cfg := cfgs[name]
 		if !cfg.Enabled {
 			continue
 		}
@@ -147,15 +149,14 @@ func (m *Manager) connectOne(ctx context.Context, name string, cfg config.MCPSer
 				if err != nil {
 					return "", err
 				}
-				return renderCallResult(res), nil
+				return renderCallResult(res)
 			},
 		}
-		if cfg.Deferred {
-			m.registry.RegisterDeferred(ft)
-		} else {
-			m.registry.Register(ft)
-		}
-		ms.tools = append(ms.tools, fullName)
+		ms.tools = append(ms.tools, ft)
+	}
+	if err := m.registry.ReplaceExtensions(nil, ms.tools, cfg.Deferred); err != nil {
+		_ = session.Close()
+		return m.recordFailure(name, cfg, err)
 	}
 
 	m.mu.Lock()
@@ -207,11 +208,11 @@ func (m *Manager) Reload(ctx context.Context) []ServerStatus {
 func (m *Manager) Close() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for name, ms := range m.servers {
+	for _, ms := range m.servers {
 		if ms.session != nil {
 			_ = ms.session.Close()
 		}
-		m.registry.UnregisterPrefix("mcp__" + sanitizeName(name) + "__")
+		_ = m.registry.ReplaceExtensions(ms.tools, nil, false)
 	}
 	clear(m.servers)
 }
@@ -234,9 +235,9 @@ func (m *Manager) Status() []ServerStatus {
 	return out
 }
 
-func renderCallResult(res *mcpsdk.CallToolResult) string {
+func renderCallResult(res *mcpsdk.CallToolResult) (string, error) {
 	if res == nil {
-		return ""
+		return "", fmt.Errorf("MCP returned no result")
 	}
 	var parts []string
 	for _, c := range res.Content {
@@ -246,7 +247,11 @@ func renderCallResult(res *mcpsdk.CallToolResult) string {
 			parts = append(parts, string(b))
 		}
 	}
-	return strings.Join(parts, "\n")
+	text := strings.Join(parts, "\n")
+	if res.IsError {
+		return "", fmt.Errorf("MCP tool failed: %s", text)
+	}
+	return text, nil
 }
 
 func sanitizeName(s string) string {
