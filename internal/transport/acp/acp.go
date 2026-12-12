@@ -86,6 +86,8 @@ func (s *Server) callClient(ctx context.Context, method string, params map[strin
 
 // Serve runs the ACP stdio loop.
 func (s *Server) Serve(ctx context.Context) error {
+	conn, cancel := context.WithCancel(ctx)
+	defer cancel()
 	sc := bufio.NewScanner(s.in)
 	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
 	var wg sync.WaitGroup
@@ -108,13 +110,17 @@ func (s *Server) Serve(ctx context.Context) error {
 			ch, ok := s.pending[key]
 			s.pendingMu.Unlock()
 			if ok {
-				ch <- f
+				select {
+				case ch <- f:
+				default:
+				}
 			}
 			continue
 		}
 		req := f
-		wg.Go(func() { s.handle(ctx, req) })
+		wg.Go(func() { s.handle(conn, req) })
 	}
+	cancel()
 	wg.Wait()
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -166,7 +172,7 @@ func (s *Server) handle(ctx context.Context, req rpcFrame) {
 		reply(map[string]any{
 			"sessionId": sess.ID,
 			"modes": map[string]any{
-				"currentModeId": s.rt.Policy.Mode(),
+				"currentModeId": s.rt.Policy.SessionMode(str("sessionId")),
 				"availableModes": []map[string]string{
 					{"id": "ask", "name": "Ask"},
 					{"id": "auto-edit", "name": "Auto Edit"},
@@ -202,23 +208,23 @@ func (s *Server) handle(ctx context.Context, req rpcFrame) {
 				})
 			}
 		}
-		reply(map[string]any{"sessionId": sess.ID, "mode": s.rt.Policy.Mode()}, nil)
+		reply(map[string]any{"sessionId": sess.ID, "mode": s.rt.Policy.SessionMode(str("sessionId"))}, nil)
 
 	case "session/set_mode":
 		mode := cmp.Or(str("modeId"), str("mode"))
 		if mode != "" {
-			if err := s.rt.Policy.SetMode(mode); err != nil {
+			if err := s.rt.Policy.SetSessionMode(str("sessionId"), mode); err != nil {
 				reply(nil, err)
 				return
 			}
 		}
-		reply(map[string]any{"modeId": s.rt.Policy.Mode()}, nil)
+		reply(map[string]any{"modeId": s.rt.Policy.SessionMode(str("sessionId"))}, nil)
 
 	case "session/set_config_option":
 		opt := str("configId")
 		val := str("value")
 		if opt == "model" && val != "" {
-			if err := s.rt.SwitchModel("", val); err != nil {
+			if err := s.rt.SwitchSessionModel(str("sessionId"), "", val); err != nil {
 				reply(nil, err)
 				return
 			}

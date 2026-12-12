@@ -307,3 +307,5 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 		},
 	})
 }
+
+func (e *CommandError) CommandStatus() (string, int) { return e.Status, e.ExitCode }

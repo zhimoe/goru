@@ -4,7 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"os/exec"
+
 	"strings"
 	"uuid"
 
@@ -47,6 +47,8 @@ type model struct {
 	busy      bool
 	usage     protocol.Usage
 
+	queue           []tea.Msg
+	shellCancel     context.CancelFunc
 	pendingApproval *approvalPromptMsg
 	pendingAsk      *askPromptMsg
 
@@ -65,6 +67,8 @@ var (
 
 // Run launches the interactive Bubble Tea v2 Terminal Coding TUI.
 func Run(ctx context.Context, rt *runtime.Runtime, sessionID string) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	if sessionID == "" {
 		sessionID = uuid.New().String()
 	}
@@ -92,12 +96,17 @@ func Run(ctx context.Context, rt *runtime.Runtime, sessionID string) error {
 }
 
 func (m *model) Init() tea.Cmd {
-	return tea.Batch(textinput.Blink, waitEvent(m.evCh))
+	return tea.Batch(textinput.Blink, waitEvent(m.ctx, m.evCh))
 }
 
-func waitEvent(ch <-chan tea.Msg) tea.Cmd {
+func waitEvent(ctx context.Context, ch <-chan tea.Msg) tea.Cmd {
 	return func() tea.Msg {
-		return <-ch
+		select {
+		case v := <-ch:
+			return v
+		case <-ctx.Done():
+			return nil
+		}
 	}
 }
 
@@ -139,17 +148,14 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.refreshViewport()
 		return m, nil
 
-	case approvalPromptMsg:
-		cp := msg
-		m.pendingApproval = &cp
-		return m, waitEvent(m.evCh)
-
-	case askPromptMsg:
-		cp := msg
-		m.pendingAsk = &cp
-		m.input.Placeholder = "Answer: " + cp.req.Question
-		return m, waitEvent(m.evCh)
-
+	case approvalPromptMsg, askPromptMsg:
+		m.queue = append(m.queue, msg)
+		m.nextPrompt()
+		return m, waitEvent(m.ctx, m.evCh)
+	case shellDone:
+		m.shellCancel = nil
+		m.appendLine(string(msg))
+		return m, nil
 	case eventMsg:
 		ev := protocol.Event(msg)
 		switch ev.Type {
@@ -190,31 +196,43 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.flushStream()
 			m.appendLine(errStyle.Render(fmt.Sprintf("Error: %v", ev.Payload["error"])))
 		}
-		return m, waitEvent(m.evCh)
+		return m, waitEvent(m.ctx, m.evCh)
 
 	case turnDoneMsg:
+		m.queue = nil
+		m.pendingAsk = nil
+		m.pendingApproval = nil
 		m.busy = false
 		m.flushStream()
 		if msg.err != nil {
 			m.appendLine(errStyle.Render("Turn failed: " + msg.err.Error()))
 		}
-		return m, waitEvent(m.evCh)
+		return m, waitEvent(m.ctx, m.evCh)
 
 	case tea.KeyPressMsg:
 		key := msg.String()
+		if m.shellCancel != nil {
+			if key == "ctrl+c" || key == "esc" {
+				m.shellCancel()
+			}
+			return m, nil
+		}
 		if m.pendingApproval != nil {
 			switch strings.ToLower(key) {
 			case "y":
 				m.pendingApproval.reply <- protocol.ApprovalDecision{Approved: true}
 				m.pendingApproval = nil
+				m.nextPrompt()
 				m.appendSystem("Approved tool execution")
 			case "a":
 				m.pendingApproval.reply <- protocol.ApprovalDecision{Approved: true, AlwaysAllow: true}
 				m.pendingApproval = nil
-				m.appendSystem("Approved (always for this session)")
+				m.nextPrompt()
+				m.appendSystem("Approved (identical arguments this session)")
 			case "n", "esc":
 				m.pendingApproval.reply <- protocol.ApprovalDecision{Approved: false, Reason: "denied in TUI"}
 				m.pendingApproval = nil
+				m.nextPrompt()
 				m.appendSystem("Denied tool execution")
 			}
 			return m, nil
@@ -248,6 +266,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.pendingAsk.reply <- protocol.AskResponse{Answer: text}
 				m.pendingAsk = nil
 				m.input.Placeholder = "Ask Goru to code, /help, /model, /mode, /audit, or !shell..."
+				m.nextPrompt()
 				m.appendLine(userStyle.Render("answer> " + text))
 				return m, nil
 			}
@@ -257,8 +276,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			if strings.HasPrefix(text, "!") {
-				m.runShellEscape(strings.TrimSpace(text[1:]))
-				return m, nil
+				return m, m.runShellEscape(strings.TrimSpace(text[1:]))
 			}
 			if strings.HasPrefix(text, "/") {
 				if m.handleSlash(text) {
@@ -331,19 +349,38 @@ func (m *model) startTurn(prompt string) {
 	}()
 }
 
-func (m *model) runShellEscape(cmdStr string) {
-	if cmdStr == "" {
+func (m *model) nextPrompt() {
+	if m.pendingApproval != nil || m.pendingAsk != nil || len(m.queue) == 0 {
 		return
 	}
-	m.appendLine(toolStyle.Render("$ " + cmdStr))
-	cmd := exec.CommandContext(m.ctx, "sh", "-c", cmdStr)
-	cmd.Dir = m.rt.Config.Workspace
-	out, err := cmd.CombinedOutput()
-	if len(out) > 0 {
-		m.appendLine(strings.TrimSpace(string(out)))
+	switch v := m.queue[0].(type) {
+	case approvalPromptMsg:
+		m.pendingApproval = &v
+	case askPromptMsg:
+		m.pendingAsk = &v
+		m.input.Placeholder = "Answer: " + v.req.Question
 	}
-	if err != nil {
-		m.appendLine(errStyle.Render(err.Error()))
+	m.queue = m.queue[1:]
+}
+
+type shellDone string
+
+func (m *model) runShellEscape(command string) tea.Cmd {
+	tool, ok := m.rt.Registry.Get("run_command")
+	if !ok {
+		m.appendSystem("Shell disabled")
+		return nil
+	}
+	m.appendLine(toolStyle.Render("$ " + command))
+	ctx, cancel := context.WithCancel(m.ctx)
+	m.shellCancel = cancel
+	return func() tea.Msg {
+		defer cancel()
+		out, err := tool.Execute(ctx, map[string]any{"command": command})
+		if err != nil {
+			return shellDone(errStyle.Render(err.Error()))
+		}
+		return shellDone(strings.TrimSpace(out))
 	}
 }
 
@@ -362,24 +399,24 @@ func (m *model) handleSlash(line string) (quit bool) {
 		m.appendSystem("Commands: /model [provider] <model>, /mode <ask|auto-edit|read-only|full-auto>, /compact, /fork, /skills, /plugins, /mcp, /audit, /doctor, /reload, /clear, /quit, !<shell>")
 	case "/mode":
 		if arg == "" {
-			m.appendSystem("Current mode: " + m.rt.Policy.Mode())
-		} else if err := m.rt.Policy.SetMode(arg); err != nil {
+			m.appendSystem("Current mode: " + m.rt.Policy.SessionMode(m.sessionID))
+		} else if err := m.rt.Policy.SetSessionMode(m.sessionID, arg); err != nil {
 			m.appendSystem("Invalid mode: " + err.Error())
 		} else {
-			m.appendSystem("Mode set to " + m.rt.Policy.Mode())
+			m.appendSystem("Mode set to " + m.rt.Policy.SessionMode(m.sessionID))
 		}
 	case "/model":
 		if len(fields) == 1 {
-			p, mod := m.rt.Engine.ActiveModel()
+			p, mod := m.rt.Engine.SessionModel(m.sessionID)
 			m.appendSystem(fmt.Sprintf("Active model: %s / %s", p, mod))
 		} else if len(fields) == 2 {
-			if err := m.rt.SwitchModel("", fields[1]); err != nil {
+			if err := m.rt.SwitchSessionModel(m.sessionID, "", fields[1]); err != nil {
 				m.appendLine(errStyle.Render(err.Error()))
 			} else {
 				m.appendSystem("Switched model to " + fields[1])
 			}
 		} else {
-			if err := m.rt.SwitchModel(fields[1], fields[2]); err != nil {
+			if err := m.rt.SwitchSessionModel(m.sessionID, fields[1], fields[2]); err != nil {
 				m.appendLine(errStyle.Render(err.Error()))
 			} else {
 				m.appendSystem("Switched to " + fields[1] + " / " + fields[2])
@@ -449,9 +486,9 @@ func (m *model) handleSlash(line string) (quit bool) {
 }
 
 func (m *model) View() tea.View {
-	prov, mod := m.rt.Engine.ActiveModel()
+	prov, mod := m.rt.Engine.SessionModel(m.sessionID)
 	hdr := headerStyle.Render(fmt.Sprintf("GORU v2  │  %s/%s  │  mode:%s  │  sandbox:%s  │  session:%s",
-		prov, mod, m.rt.Policy.Mode(), cmp.Or(m.rt.Config.Sandbox.Mode, "off"), m.sessionID[:min(8, len(m.sessionID))]))
+		prov, mod, m.rt.Policy.SessionMode(m.sessionID), cmp.Or(m.rt.Config.Sandbox.Mode, "off"), m.sessionID[:min(8, len(m.sessionID))]))
 
 	body := m.vp.View()
 	if m.pendingApproval != nil {
@@ -463,7 +500,7 @@ func (m *model) View() tea.View {
 		if len(detail) > 1200 {
 			detail = detail[:1200] + "\n..."
 		}
-		modal := modalStyle.Render(fmt.Sprintf("Approval Required: %s (%s)\n\n%s\n\n[y] Allow once   [a] Always allow   [n] Deny",
+		modal := modalStyle.Render(fmt.Sprintf("Approval Required: %s (%s)\n\n%s\n\n[y] Allow once   [a] Same arguments this session   [n] Deny",
 			req.ToolName, req.RiskLevel, detail))
 		body = modal
 	}

@@ -573,3 +573,28 @@ func TestLongTaskPreservesTaskAndToolExchange(t *testing.T) {
 		t.Fatalf("branch messages=%d err=%v", len(all), err)
 	}
 }
+
+func TestToolCancellationAndNoProgress(t *testing.T) {
+	for _, cancelTool := range []bool{true, false} {
+		e, st := newTestEngineWithSQLite(t, t.TempDir())
+		e.SetProvider("mock", "mock", alwaysToolProvider{})
+		e.registry.Register(&tools.FuncTool{ToolName: "noop", Risk: protocol.RiskRead, ExecuteFn: func(ctx context.Context, _ map[string]any) (string, error) {
+			if cancelTool {
+				e.Cancel("s")
+				return "", ctx.Err()
+			}
+			return "ok", nil
+		}})
+		tr, _ := e.RunTurn(t.Context(), TurnInput{SessionID: "s", Prompt: "test", MaxTurns: 8}, nil)
+		msgs, err := st.ListBranch(t.Context(), "s", "")
+		if err != nil || len(msgs) < 3 || msgs[len(msgs)-1].ToolRes == nil {
+			t.Errorf("missing result: %v %d", err, len(msgs))
+		}
+		if !cancelTool && tr.StopReason != "loop_detected" {
+			t.Errorf("no progress: %v", tr.StopReason)
+		}
+	}
+	if estimateTokens([]protocol.Message{{Images: []protocol.ImageAttachment{{Data: strings.Repeat("a", 1<<20)}}}}) == 0 {
+		t.Error("image ignored")
+	}
+}

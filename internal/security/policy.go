@@ -38,6 +38,7 @@ var dangerousShellSubstrings = []string{
 // PolicyEngine evaluates tool calls against permission modes, rules, protected paths, and session grants.
 type PolicyEngine struct {
 	mu            sync.RWMutex
+	modes         map[string]string
 	mode          string
 	workspace     string
 	allowRules    []string
@@ -62,7 +63,7 @@ func NewPolicyEngine(workspace string, cfg config.PermissionsConfig) *PolicyEngi
 		protected = append(protected, policyPath(config.ExpandHome(p)))
 	}
 	return &PolicyEngine{
-		mode:          mode,
+		modes: map[string]string{}, mode: mode,
 		workspace:     absWS,
 		allowRules:    slices.Clone(cfg.Allow),
 		askRules:      slices.Clone(cfg.Ask),
@@ -131,6 +132,33 @@ func (p *PolicyEngine) Evaluate(sessionID, toolName, riskLevel string, args map[
 
 // EvaluateTool allows MCP configuration to waive only the mode's default prompt.
 func (p *PolicyEngine) EvaluateTool(sessionID, toolName, riskLevel string, args map[string]any, skipDefault bool) (Decision, string) {
+	return p.EvaluateMode("", sessionID, toolName, riskLevel, args, skipDefault)
+}
+func (p *PolicyEngine) SetSessionMode(id, mode string) error {
+	if strings.TrimSpace(id) == "" {
+		return fmt.Errorf("session_id required")
+	}
+	normalized, err := config.ParsePermissionMode(mode)
+	if err != nil {
+		return err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.modes[id] = normalized
+	return nil
+}
+func (p *PolicyEngine) SessionMode(id string) string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if mode := p.modes[id]; mode != "" {
+		return mode
+	}
+	return p.mode
+}
+func (p *PolicyEngine) EvaluateMode(mode, sessionID, toolName, riskLevel string, args map[string]any, skipDefault bool) (Decision, string) {
+	if mode == "" {
+		mode = p.SessionMode(sessionID)
+	}
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 
@@ -161,7 +189,7 @@ func (p *PolicyEngine) EvaluateTool(sessionID, toolName, riskLevel string, args 
 	}
 
 	// 4. Hard read-only mode boundary overrides ask/allow rules for mutating/exec tools.
-	if p.mode == "read-only" && !IsReadOnlyAllowed(riskLevel) {
+	if mode == "read-only" && !IsReadOnlyAllowed(riskLevel) {
 		return DecisionDeny, "read-only mode blocks mutating/exec tools"
 	}
 
@@ -183,7 +211,7 @@ func (p *PolicyEngine) EvaluateTool(sessionID, toolName, riskLevel string, args 
 	}
 
 	// Mode-based evaluation.
-	switch p.mode {
+	switch mode {
 	case "full-auto", "yolo":
 		return DecisionAllow, "full-auto mode"
 	case "read-only":

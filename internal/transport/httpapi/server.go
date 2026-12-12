@@ -389,6 +389,7 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSwitchModel(w http.ResponseWriter, r *http.Request) {
 	var body struct {
+		Session  string `json:"session_id"`
 		Provider string `json:"provider"`
 		Model    string `json:"model"`
 	}
@@ -396,27 +397,28 @@ func (s *Server) handleSwitchModel(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	if err := s.rt.SwitchModel(body.Provider, body.Model); err != nil {
+	if err := s.rt.SwitchSessionModel(body.Session, body.Provider, body.Model); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	p, m := s.rt.Engine.ActiveModel()
+	p, m := s.rt.Engine.SessionModel(body.Session)
 	writeJSON(w, http.StatusOK, map[string]any{"provider": p, "model": m})
 }
 
 func (s *Server) handleSetMode(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Mode string `json:"mode"`
+		Session string `json:"session_id"`
+		Mode    string `json:"mode"`
 	}
 	if err := json.UnmarshalRead(r.Body, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	if err := s.rt.Policy.SetMode(body.Mode); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "mode": s.rt.Policy.Mode()})
+	if err := s.rt.Policy.SetSessionMode(body.Session, body.Mode); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "mode": s.rt.Policy.SessionMode(body.Session)})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"mode": s.rt.Policy.Mode()})
+	writeJSON(w, http.StatusOK, map[string]any{"mode": s.rt.Policy.SessionMode(body.Session)})
 }
 
 func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
@@ -619,13 +621,13 @@ func (s *Server) startTurn(ctx context.Context, sid, prompt string, wait bool) (
 			delete(s.asks, req.ID)
 			s.asksMu.Unlock()
 			broker.resolvePending(req.ID, protocol.Event{
-				SessionID: sid, Type: protocol.EventAskResolved, Payload: map[string]any{"ask_id": req.ID},
+				SessionID: sid, TurnID: turnID, Type: protocol.EventAskResolved, Payload: map[string]any{"ask_id": req.ID},
 			})
 		}()
 		broker.publishPending(req.ID, protocol.Event{
 			SessionID: sid,
-			Type:      protocol.EventAskRequired,
-			Payload:   s.rt.Redactor.RedactMap(map[string]any{"ask_id": req.ID, "question": req.Question, "options": req.Options}),
+			TurnID:    turnID, Type: protocol.EventAskRequired,
+			Payload: s.rt.Redactor.RedactMap(map[string]any{"ask_id": req.ID, "question": req.Question, "options": req.Options}),
 		})
 		select {
 		case <-aCtx.Done():

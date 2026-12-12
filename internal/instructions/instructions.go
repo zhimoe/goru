@@ -35,6 +35,8 @@ func (c CustomCommand) Expand(rawArgs string) string {
 
 // SubagentProfile defines a named subagent role and its tool/permission constraints.
 type SubagentProfile struct {
+	Model        string   `yaml:"model" json:"model,omitempty"`
+	MaxTurns     int      `yaml:"max_turns" json:"max_turns,omitzero"`
 	Name         string   `yaml:"name" json:"name"`
 	Description  string   `yaml:"description" json:"description"`
 	SystemPrompt string   `yaml:"-" json:"-"`

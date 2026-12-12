@@ -70,13 +70,17 @@ type ToolCall struct {
 
 // ToolResult represents the output returned to the model for a ToolCall.
 type ToolResult struct {
-	ToolCallID string `json:"tool_call_id"`
-	Name       string `json:"name"`
-	Content    string `json:"content"`
-	IsError    bool   `json:"is_error,omitzero"`
-	Tainted    bool   `json:"tainted,omitzero"`
-	SpillPath  string `json:"spill_path,omitempty"`
-	DurationMS int64  `json:"duration_ms,omitzero"`
+	Images     []ImageAttachment `json:"images,omitempty"`
+	Status     string            `json:"status,omitempty"`
+	ExitCode   *int              `json:"exit_code,omitempty"`
+	TimedOut   bool              `json:"timed_out,omitzero"`
+	ToolCallID string            `json:"tool_call_id"`
+	Name       string            `json:"name"`
+	Content    string            `json:"content"`
+	IsError    bool              `json:"is_error,omitzero"`
+	Tainted    bool              `json:"tainted,omitzero"`
+	SpillPath  string            `json:"spill_path,omitempty"`
+	DurationMS int64             `json:"duration_ms,omitzero"`
 }
 
 // Message is a single conversation item persisted in the session tree.
@@ -145,6 +149,8 @@ type FileSnapshot struct {
 
 // ToolTrace records execution metrics for a single tool call inside a TurnTrace.
 type ToolTrace struct {
+	ExitCode   *int           `json:"exit_code,omitempty"`
+	TimedOut   bool           `json:"timed_out,omitzero"`
 	CallID     string         `json:"call_id"`
 	ToolName   string         `json:"tool_name"`
 	RiskLevel  string         `json:"risk_level"`

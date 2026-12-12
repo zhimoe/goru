@@ -100,6 +100,7 @@ type sessionCtxKey struct{}
 type turnCtxKey struct{}
 
 type turnContext struct {
+	allowed      []string
 	sessionID    string
 	approvalHook protocol.ApprovalHook
 	askHook      protocol.AskHook
@@ -265,7 +266,9 @@ func (r *Runtime) registerBuiltinTools() {
 		},
 		OnPlanUpdate: func(ctx context.Context, items []protocol.PlanItem) {
 			tc := turnContextFrom(ctx)
-			if tc.onPlanUpdate != nil {
+			if state := engine.CurrentTurn(ctx); state != nil {
+				state.Send(protocol.EventPlanUpdated, map[string]any{"items": items})
+			} else if tc.onPlanUpdate != nil {
 				tc.onPlanUpdate(tc.sessionID, items)
 			}
 		},
@@ -289,11 +292,15 @@ func (r *Runtime) registerBuiltinTools() {
 	// Register MoeJS codemode tool routed through Engine.ExecuteToolGate.
 	codemode.Register(r.Registry, func(ctx context.Context, toolName string, args map[string]any) (string, error) {
 		tc := turnContextFrom(ctx)
-		res, _ := r.Engine.ExecuteToolGate(ctx, tc.sessionID, "codemode", protocol.ToolCall{
-			ID:        uuid.New().String()[:8],
+		state := engine.CurrentTurn(ctx)
+		if state == nil || state.Exhausted() {
+			return "", fmt.Errorf("no active turn with available budget")
+		}
+		res, _ := r.Engine.ExecuteToolGate(ctx, tc.sessionID, state.ID, protocol.ToolCall{
+			ID:        "codemode-" + uuid.New().String(),
 			Name:      toolName,
 			Arguments: args,
-		}, tc.readOnly, tc.approvalHook, nil)
+		}, tc.readOnly, tc.approvalHook, state.Send)
 		if res.IsError {
 			return "", fmt.Errorf("%s", res.Content)
 		}
@@ -361,18 +368,30 @@ func (r *Runtime) registerBuiltinTools() {
 			}
 			parentTC := turnContextFrom(ctx)
 			nextDepth := parentTC.depth + 1
-			maxDepth := cmp.Or(r.Config.Agent.MaxSubagentDepth, 2)
+			maxDepth := r.Config.Agent.MaxSubagentDepth
 			if nextDepth > maxDepth {
 				return "", fmt.Errorf("subagent max depth (%d) exceeded", maxDepth)
 			}
 
 			r.mu.RLock()
 			prof, ok := r.Subagents[cmp.Or(profName, "general")]
-			if !ok {
-				prof = r.Subagents["general"]
-			}
 			r.mu.RUnlock()
-
+			if !ok || prof.MaxTurns < 0 {
+				return "", fmt.Errorf("unknown or invalid subagent profile %q", profName)
+			}
+			parent := engine.CurrentTurn(ctx)
+			if parent == nil || parent.Exhausted() {
+				return "", fmt.Errorf("no active turn with available budget")
+			}
+			allowed := prof.AllowedTools
+			if parentTC.allowed != nil {
+				allowed = []string{}
+				for _, name := range parentTC.allowed {
+					if prof.AllowedTools == nil || slices.Contains(prof.AllowedTools, name) {
+						allowed = append(allowed, name)
+					}
+				}
+			}
 			childReadOnly := parentTC.readOnly || prof.ReadOnly
 			childID := "sub-" + uuid.New().String()[:8]
 			if _, err := r.Engine.EnsureSession(ctx, childID, "Subagent: "+prof.Name, parentTC.sessionID, prof.Name); err != nil {
@@ -381,29 +400,37 @@ func (r *Runtime) registerBuiltinTools() {
 
 			var finalBuf strings.Builder
 			childCtx := withTurnContext(ctx, turnContext{
-				sessionID:    childID,
+				sessionID: childID, allowed: allowed,
 				approvalHook: parentTC.approvalHook,
 				askHook:      parentTC.askHook,
 				onPlanUpdate: parentTC.onPlanUpdate,
 				readOnly:     childReadOnly,
 				depth:        nextDepth,
 			})
-			_, err := r.Engine.RunTurn(childCtx, engine.TurnInput{
+			child, err := r.Engine.RunTurn(childCtx, engine.TurnInput{
 				SessionID:    childID,
 				Prompt:       taskPrompt,
 				SystemExtra:  prof.SystemPrompt,
 				ApprovalHook: parentTC.approvalHook,
 				AskHook:      parentTC.askHook,
 				ReadOnly:     childReadOnly,
-				MaxTurns:     15,
-				Depth:        nextDepth,
+				MaxTurns:     cmp.Or(prof.MaxTurns, 15), Model: prof.Model, AllowedTools: allowed,
+				Depth: nextDepth,
 			}, func(ev protocol.Event) {
+				switch ev.Type {
+				case protocol.EventToolCallStart, protocol.EventToolCallResult, protocol.EventError, protocol.EventUsage, protocol.EventPlanUpdated, protocol.EventNotice:
+					ev.Payload["subagent_id"] = childID
+					ev.Payload["depth"] = nextDepth
+					ev.Payload["subagent_turn_id"] = ev.TurnID
+					parent.Send(ev.Type, ev.Payload)
+				}
 				if ev.Type == protocol.EventTextDelta {
 					if s, ok := ev.Payload["text"].(string); ok {
 						finalBuf.WriteString(s)
 					}
 				}
 			})
+			parent.Account(child.Usage)
 			if err != nil {
 				return "", err
 			}
@@ -460,7 +487,7 @@ func (r *Runtime) RunTurn(ctx context.Context, in engine.TurnInput, emit func(pr
 	}
 
 	turnCtx := withTurnContext(ctx, turnContext{
-		sessionID:    sessionID,
+		sessionID: sessionID, allowed: in.AllowedTools,
 		approvalHook: in.ApprovalHook,
 		askHook:      in.AskHook,
 		onPlanUpdate: onPlan,
@@ -472,9 +499,18 @@ func (r *Runtime) RunTurn(ctx context.Context, in engine.TurnInput, emit func(pr
 
 // SwitchModel switches the active provider and/or model at runtime.
 func (r *Runtime) SwitchModel(providerName, model string) error {
+	return r.switchModel("", providerName, model)
+}
+func (r *Runtime) SwitchSessionModel(id, providerName, model string) error {
+	if strings.TrimSpace(id) == "" {
+		return fmt.Errorf("session_id required")
+	}
+	return r.switchModel(id, providerName, model)
+}
+func (r *Runtime) switchModel(id, providerName, model string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	curProv, _ := r.Engine.ActiveModel()
+	curProv, _ := r.Engine.SessionModel(id)
 	targetProv := cmp.Or(providerName, curProv)
 	name, prof := r.Config.ActiveProfile(targetProv)
 	if model != "" {
@@ -489,7 +525,11 @@ func (r *Runtime) SwitchModel(providerName, model string) error {
 	if err != nil {
 		return err
 	}
-	r.Engine.SetProvider(name, prof.Model, prov)
+	if id == "" {
+		r.Engine.SetProvider(name, prof.Model, prov)
+	} else {
+		r.Engine.SetSessionModel(id, engine.ModelChoice{Name: name, Model: prof.Model, Provider: prov})
+	}
 	_ = r.Auditor.Record(context.Background(), protocol.AuditEvent{
 		Category: "auth",
 		Action:   "switch_model",

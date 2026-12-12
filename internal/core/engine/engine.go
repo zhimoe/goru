@@ -3,6 +3,8 @@ package engine
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -27,6 +29,7 @@ var ErrSessionBusy = errors.New("session is already running a turn")
 
 // TurnInput specifies a single turn executed by Engine.
 type TurnInput struct {
+	Model        string
 	AllowedTools []string
 	SessionID    string
 	TurnID       string
@@ -43,6 +46,7 @@ type TurnInput struct {
 // Engine is the transport-neutral Agent orchestrator shared by CLI TUI, headless,
 // HTTP+SSE/WS server, Web Terminal UI, JSON-RPC stdio, ACP, and Go/Python SDKs.
 type Engine struct {
+	sessions     map[string]ModelChoice
 	mu           sync.RWMutex
 	cfg          config.Config
 	provider     llm.Provider
@@ -184,6 +188,13 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 	prov := e.provider
 	provName := e.providerName
 	model := e.model
+	if c, ok := e.sessions[in.SessionID]; ok {
+		prov, provName, model = c.Provider, c.Name, c.Model
+	}
+	if parent := CurrentTurn(ctx); parent != nil {
+		prov, provName, model = parent.Provider, parent.Name, parent.Model
+	}
+	model = cmp.Or(in.Model, model)
 	sysPrompt := e.systemPrompt
 	e.mu.RUnlock()
 
@@ -255,6 +266,14 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 		})
 	}
 
+	state := &TurnState{ID: turnID, ModelChoice: ModelChoice{prov, provName, model}, Send: send, usage: &trace.Usage, limit: e.cfg.Agent.MaxCostUSD, Mode: e.policy.SessionMode(sessID)}
+	if parent := CurrentTurn(ctx); parent != nil {
+		state.Mode = parent.Mode
+		if parent.limit > 0 {
+			state.limit = parent.limit - parent.usage.CostUSD
+		}
+	}
+	turnCtx = context.WithValue(turnCtx, stateKey{}, state)
 	send(protocol.EventTurnStart, map[string]any{
 		"provider": provName,
 		"model":    model,
@@ -291,7 +310,8 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 	}
 
 	maxTurns := cmp.Or(in.MaxTurns, e.cfg.Agent.MaxTurns, 50)
-	failStreak := make(map[string]int)
+	var recent [][32]byte
+	var previousInput int
 
 	retriedOverflow := false
 	for step := 1; step <= maxTurns; step++ {
@@ -326,7 +346,9 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 		}
 
 		// Auto-compaction if estimated tokens exceed threshold.
-		if e.cfg.Agent.CompactThreshold > 0 && estimateTokens(history) > e.cfg.Agent.CompactThreshold {
+		specs := e.registry.SpecsFor(turnCtx)
+		estimate := estimateTokens(history) + (len(sysPrompt)+len(protocol.MarshalJSONString(specs)))/4
+		if e.cfg.Agent.CompactThreshold > 0 && max(estimate, previousInput) > e.cfg.Agent.CompactThreshold {
 			newHead, err := e.compact(turnCtx, sess.ID, send)
 			if err != nil {
 				return e.finishTurn(turnCtx, trace, send, err)
@@ -344,7 +366,7 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 			Model:    model,
 			System:   sysPrompt,
 			Messages: history,
-			Tools:    e.registry.SpecsFor(turnCtx),
+			Tools:    specs,
 		}
 		if prof, ok := e.cfg.Profiles[provName]; ok {
 			req.MaxTokens = prof.MaxTokens
@@ -373,12 +395,15 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 				retriedOverflow = true
 				if newHead, cErr := e.compact(turnCtx, sess.ID, send); cErr == nil && newHead != "" && newHead != headID {
 					headID = newHead
+					previousInput = 0
+					step--
 					continue
 				}
 			}
 			return e.finishTurn(turnCtx, trace, send, err)
 		}
 
+		previousInput = resp.Usage.InputTokens
 		trace.Usage.Add(resp.Usage)
 		send(protocol.EventUsage, map[string]any{
 			"input_tokens":  resp.Usage.InputTokens,
@@ -403,24 +428,17 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 		}
 		headID = asstMsg.ID
 
-		// Cost budget enforcement.
-		if e.cfg.Agent.MaxCostUSD > 0 && trace.Usage.CostUSD >= e.cfg.Agent.MaxCostUSD {
-			trace.StopReason = "cost_limit"
-			send(protocol.EventNotice, map[string]any{"message": fmt.Sprintf("Reached cost budget $%.4f", e.cfg.Agent.MaxCostUSD)})
-			break
-		}
-
 		if len(resp.ToolCalls) == 0 {
 			trace.StopReason = cmp.Or(resp.StopReason, "end_turn")
+			if state.Exhausted() {
+				trace.StopReason = "cost_limit"
+			}
 			break
 		}
-
-		// Execute tool calls (batching parallel-safe read-only tools concurrently, mutating tools sequentially).
 		results, toolTraces := e.executeToolBatch(turnCtx, sess.ID, turnID, headID, resp.ToolCalls, in, send)
 		trace.Tools = append(trace.Tools, toolTraces...)
-
 		loopStopped := false
-		for _, tr := range results {
+		for i, tr := range results {
 			toolMsg := protocol.Message{
 				ID:        uuid.New().String(),
 				ParentID:  headID,
@@ -429,22 +447,40 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 				ToolRes:   &tr,
 				CreatedAt: time.Now().UTC(),
 			}
-			if err := e.store.AppendMessage(turnCtx, toolMsg); err != nil {
+			persistCtx, stop := context.WithTimeout(context.WithoutCancel(turnCtx), 5*time.Second)
+			err := e.store.AppendMessage(persistCtx, toolMsg)
+			stop()
+			if err != nil {
 				return e.finishTurn(turnCtx, trace, send, err)
 			}
 			headID = toolMsg.ID
 
-			if tr.IsError {
-				sig := tr.Name + ":" + tr.Content[:min(120, len(tr.Content))]
-				failStreak[sig]++
-				if failStreak[sig] >= 4 {
-					loopStopped = true
+			raw, _ := json.Marshal([]any{tr.Name, resp.ToolCalls[i].Arguments, tr.IsError, tr.Content, tr.Images}, json.Deterministic(true))
+			sig := sha256.Sum256(raw)
+			recent = append(recent, sig)
+			if len(recent) > 12 {
+				recent = recent[1:]
+			}
+			repeats := 0
+			for _, prev := range recent {
+				if prev == sig {
+					repeats++
 				}
 			}
+			loopStopped = loopStopped || repeats >= 4
+		}
+		if state.Exhausted() {
+			trace.StopReason = "cost_limit"
+			send(protocol.EventNotice, map[string]any{"message": "Reached cost budget"})
+			break
+		}
+		if turnCtx.Err() != nil {
+			trace.StopReason = "cancelled"
+			break
 		}
 		if loopStopped {
 			trace.StopReason = "loop_detected"
-			send(protocol.EventNotice, map[string]any{"message": "Stopped turn due to repeated identical failing tool calls"})
+			send(protocol.EventNotice, map[string]any{"message": "Stopped turn due to repeated tool calls without progress"})
 			break
 		}
 	}
@@ -573,7 +609,11 @@ func (e *Engine) ExecuteToolGate(
 	}
 
 	cp, ok := tool.(tools.ConfirmationPolicy)
-	decision, reason := e.policy.EvaluateTool(sessionID, tc.Name, tool.RiskLevel(), tc.Arguments, ok && cp.SkipConfirmation())
+	mode := ""
+	if state := CurrentTurn(ctx); state != nil {
+		mode = state.Mode
+	}
+	decision, reason := e.policy.EvaluateMode(mode, sessionID, tc.Name, tool.RiskLevel(), tc.Arguments, ok && cp.SkipConfirmation())
 	switch decision {
 	case security.DecisionDeny:
 		e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "deny", tool.RiskLevel(), reason, tc.Arguments)
@@ -668,9 +708,26 @@ func (e *Engine) ExecuteToolGate(
 		res.Content = execErr.Error()
 		tTrace.Status = "error"
 		tTrace.Error = execErr.Error()
+		if ce, ok := errors.AsType[interface {
+			error
+			CommandStatus() (string, int)
+		}](execErr); ok {
+			status, code := ce.CommandStatus()
+			res.Status = status
+			res.ExitCode = new(code)
+			res.TimedOut = status == "timeout"
+			tTrace.Status = status
+			tTrace.ExitCode = res.ExitCode
+			tTrace.TimedOut = res.TimedOut
+		}
 	} else {
 		tTrace.Status = "ok"
 		res.Content = rawOut
+		if tc.Name == "run_command" {
+			res.Status = "ok"
+			res.ExitCode = new(0)
+			tTrace.ExitCode = res.ExitCode
+		}
 	}
 	if e.redactor != nil {
 		var changed bool
@@ -703,7 +760,7 @@ func (e *Engine) ExecuteToolGate(
 			"is_error":    res.IsError,
 			"duration_ms": dur,
 			"content":     res.Content,
-			"spill_path":  res.SpillPath,
+			"spill_path":  res.SpillPath, "status": tTrace.Status, "exit_code": res.ExitCode, "timed_out": res.TimedOut,
 		})
 	}
 	return res, tTrace
@@ -729,6 +786,16 @@ func (e *Engine) executeToolBatch(
 
 	i := 0
 	for i < len(calls) {
+		if ctx.Err() != nil || CurrentTurn(ctx).Exhausted() {
+			reason := "cost limit reached"
+			if ctx.Err() != nil {
+				reason = ctx.Err().Error()
+			}
+			results[i] = missingResult(calls[i], reason)
+			traces[i] = protocol.ToolTrace{CallID: calls[i].ID, ToolName: calls[i].Name, Status: "error", Error: reason}
+			i++
+			continue
+		}
 		// Group consecutive parallel-safe read-only tools.
 		if t, ok := e.registry.Get(calls[i].Name); ok && t.ParallelSafe() && t.RiskLevel() == protocol.RiskRead {
 			j := i
@@ -794,10 +861,10 @@ func (e *Engine) buildContextMessages(ctx context.Context, sessionID, headID str
 			// across summaries without duplicating messages or changing rewind ancestry.
 			history := []protocol.Message{branch[i]}
 			history = append(history, activeExchange(branch[:i])...)
-			return append(history, branch[i+1:]...), nil
+			return paired(append(history, branch[i+1:]...)), nil
 		}
 	}
-	return branch, nil
+	return paired(branch), nil
 }
 
 func activeExchange(branch []protocol.Message) []protocol.Message {
@@ -887,6 +954,12 @@ func (e *Engine) compact(ctx context.Context, sessionID string, send func(protoc
 	e.mu.RLock()
 	prov := e.provider
 	model := e.model
+	if c, ok := e.sessions[sessionID]; ok {
+		prov, model = c.Provider, c.Model
+	}
+	if st := CurrentTurn(ctx); st != nil {
+		prov, model = st.Provider, st.Model
+	}
 	e.mu.RUnlock()
 
 	summary := "Compacted conversation summary:\n" + transcriptTail(transcript.String(), 4000)
@@ -968,12 +1041,18 @@ func (e *Engine) Fork(ctx context.Context, sessionID, atMsgID, title string) (pr
 func estimateTokens(msgs []protocol.Message) int {
 	chars := 0
 	for _, m := range msgs {
+		for _, img := range m.Images {
+			chars += len(img.Data) + 512
+		}
 		chars += len(m.Content) + len(m.Thinking)
 		if len(m.ToolCalls) > 0 {
 			chars += len(protocol.MarshalJSONString(m.ToolCalls))
 		}
 		if m.ToolRes != nil {
 			chars += len(m.ToolRes.Content)
+			for _, img := range m.ToolRes.Images {
+				chars += len(img.Data) + 512
+			}
 		}
 	}
 	return chars / 4

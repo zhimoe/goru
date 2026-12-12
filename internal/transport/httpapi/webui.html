@@ -464,7 +464,7 @@ async function runSlash(cmd) {
     const a = await api(`/api/v1/audit?session_id=${currentSession || ''}&limit=20`);
     appendLine('tool-card', JSON.stringify(a.audit_events || [], null, 2));
   } else if (parts[0] === '/mode' && parts[1]) {
-    const r = await api('/api/v1/mode', { method: 'POST', body: JSON.stringify({ mode: parts[1] }) });
+    const r = await api('/api/v1/mode', { method: 'POST', body: JSON.stringify({ session_id:currentSession,mode: parts[1] }) });
     appendLine('msg-think', `Approval mode set to ${r.mode}`);
     refreshDoctor();
   } else if (parts[0] === '/clear') {

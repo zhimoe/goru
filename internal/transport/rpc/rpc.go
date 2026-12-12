@@ -88,6 +88,8 @@ func (s *Server) callClient(ctx context.Context, method string, params map[strin
 
 // Serve runs the stdio JSON-RPC 2.0 loop until EOF or context cancellation.
 func (s *Server) Serve(ctx context.Context) error {
+	conn, cancel := context.WithCancel(ctx)
+	defer cancel()
 	scanner := bufio.NewScanner(s.in)
 	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
 
@@ -112,14 +114,18 @@ func (s *Server) Serve(ctx context.Context) error {
 			ch, ok := s.pending[key]
 			s.pendingMu.Unlock()
 			if ok {
-				ch <- msg
+				select {
+				case ch <- msg:
+				default:
+				}
 			}
 			continue
 		}
 		// Handle client request concurrently so turn.run can receive approval responses & cancel/steer!
 		req := msg
-		wg.Go(func() { s.handleRequest(ctx, req) })
+		wg.Go(func() { s.handleRequest(conn, req) })
 	}
+	cancel()
 	wg.Wait()
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -244,7 +250,7 @@ func (s *Server) handleRequest(ctx context.Context, req jsonRPCMessage) {
 		reply(forked, err)
 
 	case "model.switch":
-		err := s.rt.SwitchModel(str("provider"), str("model"))
+		err := s.rt.SwitchSessionModel(str("session_id"), str("provider"), str("model"))
 		reply(map[string]any{"ok": err == nil}, err)
 
 	case "audit.list":

@@ -340,7 +340,7 @@ func (p *subagentEscalationProvider) Stream(_ context.Context, req llm.Request, 
 		}, nil
 	case 2:
 		// Child attempts to write a file.
-		return llm.Response{
+		return llm.Response{Usage: protocol.Usage{CostUSD: 5},
 			ToolCalls: []protocol.ToolCall{{
 				ID:        "w1",
 				Name:      "write_file",
@@ -367,11 +367,19 @@ func TestSubagentInheritsReadOnlyAndEnforcesDepth(t *testing.T) {
 	defer rt.Close()
 
 	// 1. Read-only parent spawning "general" must still block write_file in child.
-	_, err = rt.RunTurn(t.Context(), engine.TurnInput{
+	seen := false
+	trace, err := rt.RunTurn(t.Context(), engine.TurnInput{
 		SessionID: "ro-parent",
 		Prompt:    "delegate write",
 		ReadOnly:  true,
-	}, nil)
+	}, func(ev protocol.Event) {
+		if ev.Type == protocol.EventUsage && ev.Payload["subagent_id"] != nil {
+			seen = true
+		}
+	})
+	if !seen || trace.Usage.CostUSD != 5 {
+		t.Errorf("child missing: %v %+v", seen, trace.Usage)
+	}
 	if err != nil {
 		t.Fatalf("RunTurn read-only parent: %v", err)
 	}
