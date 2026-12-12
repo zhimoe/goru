@@ -10,7 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/zhimoe/goru/internal/core/engine"
 	"github.com/zhimoe/goru/internal/core/runtime"
 	"github.com/zhimoe/goru/internal/protocol"
@@ -47,6 +49,30 @@ func Run(ctx context.Context, rt *runtime.Runtime, opts Options) (protocol.TurnT
 	}
 	format := cmp.Or(strings.ToLower(opts.OutputFormat), "text")
 
+	if format != "text" && format != "json" && format != "stream-json" {
+		return protocol.TurnTrace{}, fmt.Errorf("invalid output format %q", format)
+	}
+	var schema *jsonschema.Resolved
+	if arg := strings.TrimSpace(opts.OutputSchema); arg != "" {
+		data := []byte(arg)
+		if !strings.HasPrefix(arg, "{") && arg != "true" && arg != "false" {
+			var err error
+			data, err = os.ReadFile(arg)
+			if err != nil {
+				return protocol.TurnTrace{}, fmt.Errorf("read output schema: %w", err)
+			}
+		}
+		var def jsonschema.Schema
+		if err := json.Unmarshal(data, &def); err != nil {
+			return protocol.TurnTrace{}, fmt.Errorf("parse output schema: %w", err)
+		}
+		resolved, err := def.Resolve(nil)
+		if err != nil {
+			return protocol.TurnTrace{}, fmt.Errorf("resolve output schema: %w", err)
+		}
+		schema = resolved
+	}
+
 	var approvalHook protocol.ApprovalHook
 	if f, ok := stdin.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
 		reader := bufio.NewReader(stdin)
@@ -72,12 +98,23 @@ func Run(ctx context.Context, rt *runtime.Runtime, opts Options) (protocol.TurnT
 	}
 
 	var finalText strings.Builder
+	var emitMu sync.Mutex
+	var emitErr error
 	emit := func(ev protocol.Event) {
+		emitMu.Lock()
+		defer emitMu.Unlock()
+		if ev.Type == protocol.EventTextDelta {
+			text, _ := ev.Payload["text"].(string)
+			finalText.WriteString(text)
+		}
 		switch format {
 		case "stream-json":
 			b, err := json.Marshal(ev)
 			if err == nil {
-				fmt.Fprintln(stdout, string(b))
+				_, err = fmt.Fprintln(stdout, string(b))
+			}
+			if emitErr == nil {
+				emitErr = err
 			}
 		case "text":
 			switch ev.Type {
@@ -90,18 +127,12 @@ func Run(ctx context.Context, rt *runtime.Runtime, opts Options) (protocol.TurnT
 			case protocol.EventTextDelta:
 				if s, ok := ev.Payload["text"].(string); ok {
 					fmt.Fprint(stdout, s)
-					finalText.WriteString(s)
+
 				}
 			case protocol.EventToolCallStart:
 				fmt.Fprintf(stderr, "\n[tool] %v\n", ev.Payload["tool_name"])
 			case protocol.EventError:
 				fmt.Fprintf(stderr, "\n[error] %v\n", ev.Payload["error"])
-			}
-		default: // "json"
-			if ev.Type == protocol.EventTextDelta {
-				if s, ok := ev.Payload["text"].(string); ok {
-					finalText.WriteString(s)
-				}
 			}
 		}
 	}
@@ -117,10 +148,16 @@ func Run(ctx context.Context, rt *runtime.Runtime, opts Options) (protocol.TurnT
 		fmt.Fprintln(stdout)
 	}
 
-	if opts.OutputSchema != "" && err == nil {
+	if err == nil && emitErr != nil {
+		return trace, fmt.Errorf("stream output: %w", emitErr)
+	}
+	if schema != nil && err == nil {
 		var parsed any
 		if jErr := json.Unmarshal([]byte(strings.TrimSpace(finalText.String())), &parsed); jErr != nil {
-			return trace, fmt.Errorf("output failed JSON schema validation: %w", jErr)
+			return trace, fmt.Errorf("invalid JSON output: %w", jErr)
+		}
+		if validateErr := schema.Validate(parsed); validateErr != nil {
+			return trace, fmt.Errorf("output failed JSON schema validation: %w", validateErr)
 		}
 	}
 
@@ -134,8 +171,13 @@ func Run(ctx context.Context, rt *runtime.Runtime, opts Options) (protocol.TurnT
 		if err != nil {
 			payload["error"] = err.Error()
 		}
-		b, _ := json.Marshal(payload)
-		fmt.Fprintln(stdout, string(b))
+		b, encodeErr := json.Marshal(payload)
+		if encodeErr != nil {
+			return trace, encodeErr
+		}
+		if _, writeErr := fmt.Fprintln(stdout, string(b)); writeErr != nil {
+			return trace, writeErr
+		}
 	}
 
 	if opts.OutputFile != "" && err == nil {
@@ -156,13 +198,12 @@ func atomicWriteFile(path string, data []byte) error {
 		return err
 	}
 	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
 		return err
 	}
 	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
 		return err
 	}
 	return os.Rename(tmpPath, path)
