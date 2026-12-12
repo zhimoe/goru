@@ -15,8 +15,10 @@ Goru is a single-repo, pure-Go (`CGO_ENABLED=0`) Agent platform that powers two 
 - **Skills & Instructions**: Load Agent Skills (`SKILL.md`) with `load_skill` and read bundled text with `read_skill_resource`. Project skills, instructions (`GORU.md`, `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`), and Markdown commands are available in trusted workspaces.
 - **ACP**: Native Agent Client Protocol (`goru acp`) over stdio JSON-RPC 2.0 for Zed and ACP-compatible editors.
 - **Security, OS Sandbox & Audit**:
-  - Permission modes (`ask`, `auto-edit`, `read-only`, `full-auto`) and `deny > ask > allow` rules. Always-allow grants are scoped to the current session. Read-only mode blocks write and exec tools before evaluating ask and allow rules.
-  - The process sandbox defaults to `off`. [Example configuration](config.example.json) requests `workspace-write`. Set `sandbox.require` to fail if the backend is unavailable. OS-level process sandbox on macOS with **Seatbelt** (`sandbox-exec`) and on Linux with **bubblewrap** (`bwrap`). Commands fail with a capability error when `--no-net` is requested and the sandbox is off or unavailable.
+  - Permission modes (`ask`, `auto-edit`, `read-only`, `full-auto`) and `deny > ask > allow` rules. Always-allow grants match identical tool arguments in the current session. Complex shell expressions and unrecognized commands require approval even in full-auto mode. Read-only mode blocks write and exec tools before evaluating ask and allow rules.
+  - Shell, Git, browser and stdio MCP default to `workspace-write` with `sandbox.require=true`. macOS uses Seatbelt. Linux needs bubblewrap and prlimit. Windows has no OS sandbox backend. Run `goru doctor` before deploying. Explicit `require=false` permits a logged fallback when no backend exists. Network isolation always requires a backend.
+  - Configure an external browser egress policy before setting `web.browser_egress_isolated=true`. The browser tool otherwise blocks actions by default. Enabling `permissions.allow_private_net` permits private network access. Child processes receive a minimal environment. Set additional MCP variables in that server's `env`.
+  - `git_commit` commits the existing index by default. Supply `paths` to stage and commit only those paths. Deferred tool activation ends with the turn.
   - Project trust gating (`goru trust`), best-effort redaction of event text and audit details, `<untrusted-data>` taint framing, and an append-only SQLite **Security Audit Log** (`goru audit` / `GET /api/v1/audit`).
 - **Embedded Web Terminal Chat UI**: Served directly from `goru serve` via `go:embed` with live WebSocket streaming, diff approval cards, session sidebar, `/doctor`, `/audit`, and `/mode`.
 
@@ -59,7 +61,7 @@ go build -o bin/goru-server ./cmd/goru-server
 
 `goru serve` binds to `127.0.0.1` by default. When binding to another interface, set `GORU_SERVE_TOKEN`, `server.bearer_token`, or `--token` to give clients a known bearer token. Without a configured token, the server generates an ephemeral one for non-loopback binds. Startup logs omit the token value.
 
-Web Terminal reconnects to running turns and restores pending approvals and questions. The HTTP API exposes run IDs, terminal status and reconnect cursors. The default SQLite store keeps run records across restarts. See the [Web runtime API and deployment boundary](docs/runtime-roadmap.md#web-运行时首批交付).
+Web Terminal reconnects to running turns and restores pending approvals and questions. The HTTP API exposes run IDs, terminal status and reconnect cursors. SQLite persists queued work, request keys and recent events. Use an `Idempotency-Key` header when retrying prompts. Started runs interrupted by a crash require a new decision to retry. Include `session_id` when changing the model or permission mode. See the [Web runtime API and deployment boundary](docs/runtime-roadmap.md#web-运行时首批交付).
 
 ## Optional Web files
 
@@ -77,8 +79,8 @@ See the [Office MCP example and file API](docs/runtime-roadmap.md#文件与月�
 - [Codemode Tutorial & Demo](docs/codemode.md) runs locally with `go run ./examples/codemode` and needs no API key.
 - [Cloud Web and Coding CLI Roadmap](docs/runtime-roadmap.md) tracks runtime, office, browser, MCP, and extension work.
 - [GUI Kernel Roadmap](docs/gui-kernel-plan.md) tracks desktop integration work.
-- [Coding and Cloud capabilities](双模agent架构与能力清单.md) tracks current features and acceptance scenarios.
-- [Engineering Audit](工程审计.md) tracks outstanding acceptance criteria and verification results.
+- [Coding and Cloud capabilities](docs/项目目标与架构.md) tracks current features and acceptance scenarios.
+- [Engineering TODO](TODO.md) tracks outstanding engineering findings, acceptance criteria, and verification results.
 
 ## Python Web App Glue SDK
 

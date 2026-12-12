@@ -2,18 +2,51 @@
 
 Cloud Web 面向远程工作区，Terminal TUI 面向开发者的本地仓库。两个入口共用模型、工具、权限和会话引擎。桌面 sidecar 的专有事项见 [GUI 客户端路线图](gui-kernel-plan.md)。
 
+本文只维护能力、交付顺序和接口契约；具体工程缺陷、复现证据和验收条件统一记录在 [工程 TODO](../TODO.md)。历史全盘审计和进度表已合并到该 TODO，不再单独维护。
+
 ## 当前能力和缺口
 
 | 能力 | 当前实现 | 主要缺口 |
 |---|---|---|
-| 云端执行 | `goru serve` 提供 HTTP、SSE、WebSocket 和内嵌 Web Terminal。同一实例共享工作目录、模型、权限配置、凭据和 SQLite。 | 租户身份与资源归属，按工作区隔离的 worker 和网络出口，配额、部署探针、进程重启后的作业恢复。当前部署边界是一个实例对应一个受信任工作区。 |
-| 会话与交互 | 会话持久化、流式事件、插话、取消、工具审批、提问和会话分叉。 | 可取消的消息队列、跨重启事件重放和请求幂等。 |
+| 云端执行 | `goru serve` 提供 HTTP、SSE、WebSocket 和内嵌 Web Terminal。同一实例共享工作目录、默认配置、凭据和 SQLite。 | 租户身份与资源归属，按工作区隔离的 worker 和网络出口，配额、部署探针、进程重启后的作业恢复。当前部署边界是一个实例对应一个受信任工作区。 |
+| 会话与交互 | 会话持久化、流式事件、插话、取消、工具审批、提问和会话分叉。 | 同一会话连续排队多条消息和跨进程路由。 |
 | Coding CLI | Bubble Tea TUI、非交互输出、ACP，以及文件编辑、搜索、Shell、Git、审计和回退。 | 可交互会话选择及恢复、计划和文件改动视图、工作区目录保护与回退可靠性、Windows 验收和编辑器诊断。 |
 | Office | 技能发现、上传、文本预览、产物发布与下载、CSV 月结 MCP 样例。 | Office 技能包、通用文档和表格读写、可视预览、更多样例文件回归。需要分别验证 DOCX、XLSX、PPTX 和 PDF 输出。 |
 | MCP | stdio、Streamable HTTP、静态请求头、延迟工具发现、工具开关及审批。 | OAuth 授权发现和续期、按工作区存储凭据、资源和 prompts、可操作的连接状态与配置界面。 |
 | 浏览器 | `browser` 调用外部 `agent-browser`，支持打开、可访问性快照、点击、表单、截图和 JavaScript。 | 已按实例和会话分配名称，仍需回收浏览器进程。`open` 的 URL 检查覆盖初始入口，云 worker 仍需要独立的出口策略。产品还需要截图/下载产物、交互审批和用户接管。 |
 | 用户扩展 | 本机及受信任项目目录里的 JS/TS 插件可注册工具、钩子和 TUI 命令。用户可配置额外技能目录。重名检查、重载失败保留原 JS/TS 插件已有回归。 | 插件清单、稳定 ID 与 API 版本、启停、权限声明、扩展安装历史和 MCP 失败恢复。 |
 | SDK 与可观测性 | Go SDK 可注册工具、注入模型并运行轮次。Python SDK 支持 HTTP 或 stdio RPC。可查询追踪和审计。 | Go SDK 补齐会话和回退，Web/RPC/SDK 统一轮次选项、结构化输出、预算、错误和遥测。 |
+| 模型与成本 | 缓存读写、推理签名、按模型适配参数、配置单价、子任务费用汇总 | 真实模型长任务和账单核对 |
+| 安全与沙箱 | macOS Seatbelt、Linux bwrap、子进程环境白名单、精确会话授权 | Windows 后端、容器总量配额与出口实测 |
+| 会话与资源 | 会话级模型与模式、轮次级工具发现、后台命令归属、SQLite 队列与事件重放 | 独立进程 Worker、多实例交互路由 |
+| 工程质量 | 依赖边界、race、格式、文档引用和 Python 类型检查已接入 CI。 | MCP/browser/web/transport 集成测试、协议枚举、事件 Payload 类型化、errcheck/staticcheck 扩围、千行文件拆分。 |
+
+### 当前边界
+
+- 一个服务实例对应一个受信任工作区；所有会话共享工作目录、SQLite 和默认配置。模型和审批模式可按会话覆盖。
+- SQLite 保存近期事件、排队工作、插话、消息、trace 与终态。审批、提问的回复通道只在原轮次存活期间有效。
+- 单个静态 Bearer Token，持有者可访问该实例全部会话和模式设置；没有租户、RBAC 或按工作区的资源归属。
+- 浏览器、MCP 和 shell 仍是外部进程；沙箱是否生效取决于平台后端和配置。
+
+### 配置与兼容性
+
+- `sandbox.mode` 默认为 `workspace-write`，`require` 默认为 true。Shell、Git、浏览器和 stdio MCP 共用执行层。Windows 没有 OS 后端。显式选择 off 会关闭隔离，require=false 只允许后端缺失时告警降级。no_network=true 时必须有后端。
+- Linux 需要 bwrap 和 prlimit。运行环境仅挂载系统运行目录、工作区和显式写目录，隔离 PID 与 IPC。单进程限制为 600 秒 CPU、512 MiB 文件、1024 个文件描述符。部署者另行设置容器内存和进程总量。
+- `web.browser_egress_isolated` 是部署者对外部网络隔离的声明。启用前应在浏览器所在网络阻断私网、回环和元数据访问，覆盖 DNS、重定向和页面脚本。未声明时默认仅允许关闭浏览器。显式设置 `permissions.allow_private_net=true` 会允许访问私网。截图仅写工作区内尚不存在的 PNG 文件。
+- profiles 中可用 `requires_api_key: false` 和显式 base_url 配置免密 OpenAI 兼容端点。Anthropic 的 `thinking_budget` 为零时不开启手动思考，启用时最少 1024 且小于 max_tokens。o 系列可设置 `reasoning_effort`。
+- `prices_per_million` 可覆盖 input、output、cache_read、cache_write 四项美元单价，配置时请完整填写。未配置的未知模型按 15、75、15、18.75 估算。内置估算沿用 c075e8b 价格表，不代表最新报价。
+- 子任务 front matter 可指定同一提供方的 `model`、`allowed_tools` 和 `max_turns`。省略白名单时继承父级，空数组禁用全部工具。默认 15 步，max_subagent_depth=0 禁用委派。
+
+### 产品能力缺口
+
+| 能力域 | 缺口 | 排期 |
+|---|---|---|
+| 代码理解与编辑 | LSP、Tree-sitter/AST、多文件原子 Patch/Unified Diff、Git worktree/PR | P1/P2 |
+| 终端与执行 | PTY、stdout/stderr 实时流、Windows 原生沙箱 | P1/P2 |
+| 记忆与检索 | 跨会话长期记忆、语义/混合索引、BM25 工具发现 | P1/P2 |
+| MCP 与扩展 | Resources/Prompts/Roots/Sampling/Elicitation、`tools/list_changed`、OAuth 2.1、插件 Manifest/权限/版本 | P1/P2 |
+| 多模态与业务闭环 | 通用资源内容块、内置 DOCX/XLSX/PPTX/PDF 解析、浏览器回收/接管、定时任务 | P1/P2 |
+| 模型与可观测性 | Gemini/Bedrock/Vertex、OTel/Prometheus、多租户/RBAC/审计导出、Go SDK 会话/回退/产物 | P2 |
 
 ## Manus 与 ChatGPT 能力对照
 
@@ -36,10 +69,16 @@ Cloud Web 面向远程工作区，Terminal TUI 面向开发者的本地仓库。
 | `GET /api/v1/sessions/{id}/state` | 返回 `busy`、`active_turn_id`、`last_seq`、待审批、待回答，以及最新运行记录和已持久化的轮次摘要。 |
 | `GET /api/v1/sessions/{id}/events` | SSE 使用 `Last-Event-ID` 续传。服务端按实际发布顺序分配每个会话的游标，覆盖提问和计划等事件。 |
 | `GET /api/v1/sessions/{id}/ws` | 同源连接可以传入 `last_seq`。服务先重放缓冲内事件，再发送 `session_state` 和实时事件。游标失效时收到 `resync_required`。嵌入式 Web Terminal 通过 `POST /api/v1/sessions/{id}/ws-ticket` 取得 30 秒内有效的单次连接凭证。 |
+| `DELETE /api/v1/sessions/{id}` | 空闲会话删除成功返回 204，运行中返回 409。不会删除工作区文件。 |
+| `POST /api/v1/model` 和 `POST /api/v1/mode` | JSON 中指定已有 session_id，分别配置 provider/model 或 mode。已开始的轮次保留原设置。 |
 
-实时重放缓冲和待审批状态属于当前进程。持久化的运行记录可用于查询终态。跨重启继续执行、持久化事件、队列、计划触发和重试策略是后续工作。SQLite 对应一个活跃的服务实例，租户数据和 worker 隔离仍待实现。
+prompt 可带 `Idempotency-Key`。同会话同键重试复用 turn_id，内容不同返回 409。每个会话只接受一个未完成任务，服务内有 8 个执行槽。SQLite 写入任务后才受理，Worker 领取后每 15 秒续租，租约 60 秒。重启后恢复未领取任务。已领取任务中断后不重放工具副作用，租约过期后清除占用。单个 SQLite 工作区只运行一个服务实例。
 
-这一批还让项目技能遵循工作区信任，CLI 和 TUI 显示技能来源。`read_skill_resource` 支持按需读取技能目录中不超过 128 KiB 的 UTF-8 文件。`agent-browser` 的默认会话和可选标签按运行时实例及 Goru 会话分配，已用本机 Chrome 和 `agent-browser` 0.45.0 验证同名标签下的 Cookie 隔离。托管浏览器后端、进程回收、网络出口和用户接管继续按 P1 验收。Windows 路径匹配和沙箱测试已修正，原生 Windows CI 仍待运行。
+SSE 与 WebSocket 先查 512 条内存记录，较早游标从持久日志恢复，每会话约 8192 条。历史快照返回 last_seq 和 draft。待审批、提问以 session_state 为准，重复或过期回复返回 409。JSON 上限 1 MiB，prompt 为 2 MiB。单实例每秒最多 128 次请求或命令，其中 prompt、reload 和 compact 合计 12 次。HTTP 超限返回 429。
+
+prompt、turn.run 和 session/prompt 可带 output_schema，Go SDK 提供 RunStructured，Python run_turn 支持 output_schema。CLI 仍支持内联 Schema 或文件。引擎在首次验证失败后带错误信息纠正一次，最终答案通过校验后才输出。
+
+这一批还让项目技能遵循工作区信任，CLI 和 TUI 显示技能来源。`read_skill_resource` 支持按需读取技能目录中不超过 128 KiB 的 UTF-8 文件。`agent-browser` 的默认会话和可选标签按运行时实例及 Goru 会话分配，已用本机 Chrome 和 `agent-browser` 0.45.0 验证同名标签下的 Cookie 隔离。托管浏览器后端、进程回收、网络出口和用户接管继续按 P1 验收。Windows 路径匹配和沙箱测试已修正，CI 已接入 `windows-latest` 测试任务；原生 Windows 打包和沙箱后端验收仍待完成（TODO T19）。
 
 ## 文件与月结报告
 
@@ -51,19 +90,19 @@ Cloud Web 面向远程工作区，Terminal TUI 面向开发者的本地仓库。
 | GET /api/v1/sessions/{id}/artifacts | 返回 artifacts 数组。输入和输出共享每会话 32 个记录限额，单个最多 8 MiB。重复发布生成新 ID。 |
 | GET /api/v1/sessions/{id}/artifacts/{artifact} | 按记录读取快照字节，ETag 为带引号的 SHA-256。Web 面板以纯文本预览前 64 KiB 的 md、txt、csv、json、log 文件。 |
 
-上传文件在工作区的独立 goru-upload- 目录下。publish_artifact 是写风险工具，可将工作区内已有普通文件复制成输出快照。所有会话共享工作区，因此只在同一信任域内使用。删除会话会清除数据库内的产物，磁盘上的输入和生成目录由部署方管理。快照、日志和 SQLite 均应按敏感数据管理。文件回退仅跟踪内置编辑工具。
+上传文件在工作区的独立 goru-upload- 目录下。publish_artifact 是写风险工具，可将工作区内已有普通文件复制成输出快照。所有会话共享工作区，因此只在同一信任域内使用。CLI 的 `goru sessions delete` 会清除数据库内的产物；HTTP DELETE 提供相同的数据库清理。磁盘上的输入和生成目录由部署方管理。快照、日志和 SQLite 均应按敏感数据管理。文件回退仅跟踪内置编辑工具。
 
 ### 可选 Office MCP
 
-运行 `python3.13 -m venv /opt/goru-office` 与 `/opt/goru-office/bin/python -m pip install -r examples/office/requirements.txt`。以下为用户配置片段，请将三个绝对路径替换为实际值。最后一个参数必须与服务工作区相同。只启用审核过的本地进程，MCP 子进程会继承宿主环境。
+运行 `python3.13 -m venv /usr/local/goru-office` 与 `/usr/local/goru-office/bin/python -m pip install -r examples/office/requirements.txt`。以下为用户配置片段，请将三个绝对路径替换为实际值。最后一个参数必须与服务工作区相同。只启用审核过的本地进程，MCP 子进程默认只继承基础变量，额外变量写在服务的 env 中。Linux 请将程序和依赖放在沙箱可见的系统目录或工作区内。
 
 ```json
 {
   "mcp_servers": {
     "office": {
       "enabled": true,
-      "command": "/opt/goru-office/bin/python",
-      "args": ["-I", "/opt/goru/examples/office/server.py", "/srv/work"],
+      "command": "/usr/local/goru-office/bin/python",
+      "args": ["-I", "/usr/local/goru/examples/office/server.py", "/srv/work"],
       "require_confirmation": true
     }
   }
@@ -74,8 +113,8 @@ Cloud Web 面向远程工作区，Terminal TUI 面向开发者的本地仓库。
 
 ## P0 上线基础
 
-1. **持久化任务控制。** 首批交付同源 WebSocket、审批安全渲染、内存重放、待交互恢复和运行终态查询。接下来增加持久化队列、创建请求幂等键、任务租约、跨重启事件和调度状态。验收覆盖进程退出、队列恢复、取消、重复提交和执行幂等。
-2. **执行与数据边界。** 先按工作区部署独立 worker，分离配置、密钥、SQLite、文件和浏览器资源。租户身份与会话、工具、产物授权随后接入。校验 worker 生命周期、限流、退出和配额。工作区路径与回退先关掉审计缺口，并补齐 Windows 原生 CI。 [工程审计](../工程审计.md)
+1. **持久化任务控制。** 首批交付同源 WebSocket、审批安全渲染、内存重放、待交互恢复和运行终态查询。当前已实现单实例队列、请求幂等键、任务租约和跨重启事件，下一步验证独立进程调度。验收覆盖进程退出、队列恢复、取消、重复提交和执行幂等。
+2. **执行与数据边界。** 先按工作区部署独立 worker，分离配置、密钥、SQLite、文件和浏览器资源。租户身份与会话、工具、产物授权随后接入。校验 worker 生命周期、限流、退出和配额。工作区路径与回退先关掉审计缺口，并补齐 Windows 原生打包/沙箱验收（测试任务已接入 CI）。 [工程 TODO](../TODO.md)
 3. **资源与产物。** 提供限额、任务截止时间、会话预算、上传清理和独立租户授权。办公和浏览器共用产物通道。验收覆盖流式大文件、并发上传、会话归属和清理。
 
 ## P1 办公、浏览器与 Coding CLI

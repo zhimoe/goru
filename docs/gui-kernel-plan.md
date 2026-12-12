@@ -7,16 +7,16 @@
 
 ## 一、现有能力与桌面集成缺口
 
-当前版本的验收结果见 [工程审计](../工程审计.md)。
+当前版本的验收结果和开放问题见 [工程 TODO](../TODO.md)。
 
 | 能力模块 | 现有能力 | 桌面集成缺口 |
 | :--- | :--- | :--- |
-| 长驻服务与双向控制 | `goru serve` 提供 HTTP、SSE、WebSocket、轮中插话、取消、审批和提问。SSE 和同源 WebSocket 支持续传，状态接口提供待处理交互。`goru rpc` 提供双向 stdio JSON-RPC 2.0。 | 消息排队、跨重启事件回放和桌面壳的 Origin 配置。 |
+| 长驻服务与双向控制 | `goru serve` 提供 HTTP、SSE、WebSocket、轮中插话、取消、审批和提问。SSE 和同源 WebSocket 支持续传，状态接口提供待处理交互。`goru rpc` 提供双向 stdio JSON-RPC 2.0。 | 会话内多消息排队、桌面壳的 Origin 配置。 |
 | Go SDK | `pkg/goru` 支持自定义模型 provider、工具注册、运行轮次、插话和取消，可从外部 Go 模块使用。 | 会话与消息查询、回退、提问回调、逐轮配置及诊断接口。 |
 | OS 沙箱与脱敏 | macOS 支持 Seatbelt，Linux 支持 bubblewrap。显式请求网络隔离时，命令要求可用的 OS 沙箱。工具输出支持凭据脱敏。 | Windows 进程树管理和 OS 沙箱后端。 |
 | 文件快照与回退 | 内置文件工具记录快照，单个文件版本的 blob 上限为 8 MiB。HTTP `/api/v1/sessions/{id}/rewind` 和 RPC `session.rewind` 在所需文件全部恢复后移动会话头。 | 大文件存储、命令修改覆盖、快照列表、Diff 预览及选择性回退。 |
 | MCP 授权与工具发现 | Streamable HTTP 支持静态请求头，`tool_search` 支持延迟发现。 | OAuth 2.1、PKCE、动态客户端注册、令牌刷新及 GUI 授权流程。 |
-| 预算与结构化输出 | 引擎配置支持轮次、时长和费用预算。CLI 的 `--output-schema` 校验内联或文件形式的 JSON Schema。 | CLI 和 API 的逐轮预算覆盖、会话级预算及 API 端的 JSON Schema 校验。 |
+| 预算与结构化输出 | 引擎配置支持轮次、时长和费用预算。CLI 的 `--output-schema` 校验内联或文件形式的 JSON Schema。 | CLI 和 API 的逐轮预算覆盖与会话级预算。 |
 
 ---
 
@@ -86,7 +86,7 @@
 - [ ] **断线重连与待审批状态恢复**（`internal/transport/httpapi/server.go`）
   - [x] `GET /api/v1/sessions/{id}/state` 返回 `busy`、`pending_approvals`、`pending_asks`、`last_seq` 和运行摘要。
   - [x] WebSocket 接受内存缓冲的续传游标。
-  - [ ] 持久化近期事件并支持服务重启后的重放，在状态接口展示排队的消息。
+  - [ ] 在状态接口展示排队的消息。近期事件已经持久化并支持跨重启重放。
 - [ ] **本地服务安全加固**（`internal/transport/httpapi/server.go`）
   - [x] WebSocket 默认校验 Origin。
   - [ ] 为桌面壳的可信自定义 Origin 提供配置。
@@ -102,7 +102,7 @@
   - [ ] 使用 Windows **Job Objects**（通过 `golang.org/x/sys/windows`，保持零 CGO）绑定子进程，确保 `Cancel` / 超时 / 父进程退出时彻底清理整个子进程树（防止孤儿进程锁死 Word/Excel 文件）。
 - [ ] **Windows 沙箱后端**（`internal/sandbox/sandbox_windows.go`）
   - [ ] 实现基础的 Windows 受限令牌（Restricted Token / Low Integrity Level）或 AppContainer 执行器，限制子进程对用户敏感目录（`~/.ssh`、`%APPDATA%` 凭据等）的写入与读取。
-  - [ ] 在 `goru doctor` 中准确报告 Windows 沙箱降级/可用状态。
+  - [x] 在 `goru doctor` 中准确报告 Windows 沙箱降级/可用状态。
 
 ---
 
