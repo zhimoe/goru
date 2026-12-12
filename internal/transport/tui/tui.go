@@ -63,6 +63,8 @@ var slashCommands = []slashCommand{
 	{"logout", "[provider]", "Remove a provider credential"},
 	{"plan", "[task|approve|off]", "Enter read-only plan mode or approve a plan"},
 	{"review", "[staged|path]", "Review the current diff in a read-only turn"},
+	{"tasks", "[list|log <id>|stop <id>]", "Manage background shell jobs"},
+	{"agents", "[list|report <id>|stop <id>]", "Manage child subagent sessions"},
 	{"model", "[provider] [model]", "Show or switch the active model"},
 	{"thinking", "[level]", "Set reasoning effort for this model"},
 	{"mode", "<ask|auto|plan|yolo>", "Switch the approval mode"},
@@ -1132,6 +1134,10 @@ func (m *model) handleSlash(line string) (quit bool) {
 		m.cmdPlan(arg)
 	case "/review":
 		m.cmdReview(arg)
+	case "/tasks":
+		m.cmdTasks(arg)
+	case "/agents":
+		m.cmdAgents(arg)
 	case "/login":
 		if m.busy || m.shellCancel != nil || m.pendingApproval != nil || m.pendingAsk != nil {
 			m.appendError("Finish or cancel the current turn before logging in")
@@ -1299,6 +1305,8 @@ func helpLines(width int) []string {
 			{"/trust [status|allow|deny]", "Show or update workspace trust"},
 			{"/plan [task|approve|off]", "Read-only planning and approval"},
 			{"/review [staged|path]", "Read-only diff review"},
+			{"/tasks [list|log|stop]", "Manage background shell jobs"},
+			{"/agents [list|report|stop]", "Manage child subagent sessions"},
 			{"/expand [last|all|collapse]", "Expand or collapse thinking and tool output"},
 			{"/skills · /plugins · /mcp", "Inspect extensions"},
 			{"/audit · /doctor", "Inspect audit events and runtime health"},

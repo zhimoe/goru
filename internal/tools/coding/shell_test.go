@@ -122,3 +122,39 @@ func TestShellBoundedOutputBgTimeoutAndRetention(t *testing.T) {
 		}
 	}
 }
+
+func TestShellJobListingAndOwnerScope(t *testing.T) {
+	mgr := NewShellManager()
+	defer mgr.CloseAll()
+	r := tools.NewRegistry()
+	RegisterShell(r, t.TempDir(), nil, mgr)
+	shell, _ := r.Get("run_command")
+	owner := tools.WithScope(t.Context(), "owner", nil)
+	res, err := shell.Execute(owner, map[string]any{"command": "echo hello", "background": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := strings.TrimPrefix(res, "Started background job ")
+	mgr.background.Wait()
+
+	jobs := mgr.ListJobs("owner")
+	if len(jobs) != 1 || jobs[0].ID != id || jobs[0].Command != "echo hello" {
+		t.Fatalf("jobs = %+v", jobs)
+	}
+	if len(mgr.ListJobs("other")) != 0 {
+		t.Fatal("owner filter leaked jobs")
+	}
+	out, info, err := mgr.JobOutput("owner", id)
+	if err != nil || !strings.Contains(out, "hello") || info.Status == "running" {
+		t.Fatalf("output = %q, info=%+v, err=%v", out, info, err)
+	}
+	if _, _, err := mgr.JobOutput("other", id); err == nil {
+		t.Fatal("cross-owner output allowed")
+	}
+	if err := mgr.KillJob("other", id); err == nil {
+		t.Fatal("cross-owner kill allowed")
+	}
+	if err := mgr.KillJob("owner", id); err != nil {
+		t.Fatal(err)
+	}
+}

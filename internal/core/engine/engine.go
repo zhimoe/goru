@@ -173,6 +173,14 @@ func (e *Engine) Cancel(sessionID string) bool {
 	return false
 }
 
+// Running reports whether a real turn (not a rewind/compact reservation) is active.
+func (e *Engine) Running(sessionID string) bool {
+	e.activeMu.Lock()
+	defer e.activeMu.Unlock()
+	cancel, ok := e.cancels[sessionID]
+	return ok && cancel != nil
+}
+
 // EnsureSession fetches an existing session or creates a new one.
 func (e *Engine) EnsureSession(ctx context.Context, sessionID, title, parentSession, agentProfile string) (protocol.Session, error) {
 	if sessionID != "" {

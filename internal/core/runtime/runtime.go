@@ -131,6 +131,18 @@ func (r *Runtime) DeleteSession(ctx context.Context, id string) error {
 	if err := r.Browsers.CloseSession(id); err != nil {
 		return err
 	}
+	// Close child-agent resources but keep their session records as history.
+	if sessions, err := r.Store.ListSessions(ctx, 0); err == nil {
+		for _, sess := range sessions {
+			if sess.ParentSession == id && strings.TrimSpace(sess.AgentProfile) != "" {
+				_ = r.Browsers.CloseSession(sess.ID)
+				r.Engine.ForgetSession(sess.ID)
+				if r.Shells != nil {
+					r.Shells.CloseSession(sess.ID)
+				}
+			}
+		}
+	}
 	if err := r.Store.DeleteSession(ctx, id); err != nil {
 		return err
 	}

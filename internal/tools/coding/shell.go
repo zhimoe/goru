@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -47,6 +48,7 @@ const (
 type bgJob struct {
 	owner      string
 	id         string
+	command    string
 	cmd        *exec.Cmd
 	cancel     context.CancelFunc
 	mu         sync.Mutex
@@ -54,6 +56,7 @@ type bgJob struct {
 	done       bool
 	timedOut   bool
 	exitErr    error
+	startedAt  time.Time
 	finishedAt time.Time
 }
 
@@ -184,7 +187,7 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 				cmd.Dir = cwd
 				proc.ConfigureGroup(cmd)
 				outBuf := proc.NewBoundedBuffer(mgr.outputLimit())
-				job := &bgJob{owner: tools.SessionID(ctx), id: uuid.New().String(), cmd: cmd, cancel: cancel, buf: outBuf}
+				job := &bgJob{owner: tools.SessionID(ctx), id: uuid.New().String(), command: command, cmd: cmd, cancel: cancel, buf: outBuf, startedAt: time.Now().UTC()}
 				cmd.Stdout = outBuf
 				cmd.Stderr = outBuf
 				if err := cmd.Start(); err != nil {
@@ -312,6 +315,97 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 }
 
 func (e *CommandError) CommandStatus() (string, int) { return e.Status, e.ExitCode }
+
+// JobInfo is a read-only snapshot of one background shell job.
+type JobInfo struct {
+	ID         string
+	Owner      string
+	Command    string
+	Status     string
+	ExitErr    string
+	StartedAt  time.Time
+	FinishedAt time.Time
+}
+
+func (m *ShellManager) jobInfoLocked(j *bgJob) JobInfo {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	status := "running"
+	if j.done {
+		switch {
+		case j.timedOut:
+			status = "timed_out"
+		case j.exitErr != nil:
+			status = "failed"
+		default:
+			status = "done"
+		}
+	}
+	exitErr := ""
+	if j.exitErr != nil {
+		exitErr = j.exitErr.Error()
+	}
+	return JobInfo{
+		ID: j.id, Owner: j.owner, Command: j.command, Status: status,
+		ExitErr: exitErr, StartedAt: j.startedAt, FinishedAt: j.finishedAt,
+	}
+}
+
+// ListJobs returns background jobs owned by the given session, newest first.
+func (m *ShellManager) ListJobs(owner string) []JobInfo {
+	if m == nil || strings.TrimSpace(owner) == "" {
+		return nil
+	}
+	m.mu.Lock()
+	jobs := make([]*bgJob, 0, len(m.jobs))
+	for _, j := range m.jobs {
+		if j.owner == owner {
+			jobs = append(jobs, j)
+		}
+	}
+	m.mu.Unlock()
+	out := make([]JobInfo, 0, len(jobs))
+	for _, j := range jobs {
+		out = append(out, m.jobInfoLocked(j))
+	}
+	slices.SortFunc(out, func(a, b JobInfo) int {
+		return b.StartedAt.Compare(a.StartedAt)
+	})
+	return out
+}
+
+// JobOutput returns the bounded output tail and current status for an owned job.
+func (m *ShellManager) JobOutput(owner, id string) (string, JobInfo, error) {
+	if m == nil {
+		return "", JobInfo{}, errors.New("no shell manager")
+	}
+	m.mu.Lock()
+	job, ok := m.jobs[id]
+	m.mu.Unlock()
+	if !ok || job.owner != owner {
+		return "", JobInfo{}, fmt.Errorf("unknown job_id %q", id)
+	}
+	job.mu.Lock()
+	out := job.buf.String()
+	job.mu.Unlock()
+	return out, m.jobInfoLocked(job), nil
+}
+
+// KillJob terminates an owned background job.
+func (m *ShellManager) KillJob(owner, id string) error {
+	if m == nil {
+		return errors.New("no shell manager")
+	}
+	m.mu.Lock()
+	job, ok := m.jobs[id]
+	m.mu.Unlock()
+	if !ok || job.owner != owner {
+		return fmt.Errorf("unknown job_id %q", id)
+	}
+	job.cancel()
+	_ = proc.KillGroup(job.cmd)
+	return nil
+}
 
 func (m *ShellManager) CloseSession(id string) {
 	if m == nil {

@@ -108,6 +108,18 @@ func TestCmdCopyCodeAndTools(t *testing.T) {
 	}
 }
 
+func TestTasksAndAgentsEmptyState(t *testing.T) {
+	m, _ := newTestModel(t, "fixture-key")
+	m.cmdTasks("")
+	if len(m.entries) == 0 || !strings.Contains(m.entries[len(m.entries)-1].text, "No background jobs") {
+		t.Fatalf("tasks notice missing: %+v", m.entries)
+	}
+	m.cmdAgents("")
+	if len(m.entries) == 0 || !strings.Contains(m.entries[len(m.entries)-1].text, "No child agents") {
+		t.Fatalf("agents notice missing: %+v", m.entries)
+	}
+}
+
 func TestPickerFilterAndTrustStatus(t *testing.T) {
 	m, _ := newTestModel(t, "fixture-key")
 	m.openPicker("test", []pickerItem{

@@ -41,6 +41,51 @@ func TestSessionHelpers(t *testing.T) {
 	}
 }
 
+func TestAgentListingAndAuthorization(t *testing.T) {
+	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
+	rt, err := New(t.Context(), Options{
+		Workspace: t.TempDir(), InMemoryStore: true, DisableMCP: true,
+		ApprovalMode: "ask", CustomProvider: &capturingProvider{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+
+	parent, err := rt.NewSession(t.Context(), "parent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := rt.Engine.EnsureSession(t.Context(), "child", "Subagent", parent.ID, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fork, err := rt.Engine.Fork(t.Context(), parent.ID, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agents, err := rt.ListAgents(t.Context(), parent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(agents) != 1 || agents[0].ID != child.ID {
+		t.Fatalf("agents = %+v", agents)
+	}
+	if _, _, err := rt.AgentReport(t.Context(), parent.ID, child.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := rt.AgentReport(t.Context(), parent.ID, fork.ID); err == nil {
+		t.Fatal("fork was accepted as an agent")
+	}
+	if _, err := rt.StopAgent(t.Context(), "wrong-parent", child.ID); err == nil {
+		t.Fatal("cross-parent stop allowed")
+	}
+	stopped, err := rt.StopAgent(t.Context(), parent.ID, child.ID)
+	if err != nil || stopped {
+		t.Fatalf("idle stop = %v, %v", stopped, err)
+	}
+}
+
 func TestLogoutProviderSwitchesSession(t *testing.T) {
 	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
 	t.Setenv("DEEPSEEK_API_KEY", "")
