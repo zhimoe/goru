@@ -60,7 +60,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runTUI(ctx, args[1:], stderr)
 	case "run", "exec":
 		return runHeadless(ctx, args[1:], stdin, stdout, stderr)
-	case "-p", "--prompt":
+	case "-p", "--print", "-print":
 		return runHeadless(ctx, args, stdin, stdout, stderr)
 	case "serve":
 		return runServe(ctx, args[1:], stdout, stderr)
@@ -95,7 +95,11 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 				}
 				key, _, _ := strings.Cut(arg, "=")
 				switch key {
-				case "-p", "--p", "-prompt", "--prompt", "-output-format", "--output-format", "-output-file", "--output-file", "-output-schema", "--output-schema":
+				case "-p", "--print", "-print",
+					"--prompt", "-prompt",
+					"--output-format", "-output-format",
+					"--output-file", "-output-file",
+					"--output-schema", "-output-schema":
 					return runHeadless(ctx, args, stdin, stdout, stderr)
 				}
 			}
@@ -125,7 +129,7 @@ func bindCommonFlags(fs *flag.FlagSet) *commonFlags {
 	fs.StringVar(&c.configPath, "config", "", "Config file path")
 	fs.StringVar(&c.provider, "provider", "", "Provider override (deepseek|openai|anthropic)")
 	fs.StringVar(&c.model, "model", "", "Model override")
-	fs.StringVar(&c.approval, "approval", "", "Approval mode (ask|auto-edit|read-only|full-auto)")
+	fs.StringVar(&c.approval, "approval", "", "Approval mode (ask|auto|plan|yolo)")
 	fs.StringVar(&c.sandboxMode, "sandbox", "", "OS sandbox mode (off|workspace-write|read-only)")
 	fs.BoolVar(&c.noNet, "no-net", false, "Disable network inside OS sandbox")
 	fs.BoolVar(&c.noSession, "no-session", false, "Use ephemeral in-memory session store")
@@ -171,39 +175,42 @@ func runTUI(ctx context.Context, args []string, stderr io.Writer) int {
 }
 
 func runHeadless(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	cf := bindCommonFlags(fs)
-	promptFlag := fs.String("p", "", "Prompt to execute")
-	promptLong := fs.String("prompt", "", "Prompt to execute")
-	sessionID := fs.String("session", "", "Session ID")
-	outputFmt := fs.String("output-format", "text", "Output format: text | json | stream-json")
-	outputFile := fs.String("output-file", "", "Write final output atomically to file")
-	outputSchema := fs.String("output-schema", "", "Validate final output against a JSON Schema (path or inline JSON)")
-	if err := fs.Parse(args); err != nil {
+	parsed, err := parseHeadlessArgs(args)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 2
 	}
-	prompt := cmp.Or(*promptFlag, *promptLong, strings.Join(fs.Args(), " "))
-	if strings.TrimSpace(prompt) == "" {
-		data, _ := io.ReadAll(stdin)
+	if parsed.Help {
+		printHeadlessHelp(stdout)
+		return 0
+	}
+
+	prompt := strings.TrimSpace(strings.Join(parsed.Positional, " "))
+	if prompt == "" {
+		if stdinIsTerminal(stdin) {
+			fmt.Fprintln(stderr, "error: prompt is required (pass a positional prompt or pipe stdin)")
+			return 2
+		}
+		data, _ := io.ReadAll(io.LimitReader(stdin, 2<<20))
 		prompt = strings.TrimSpace(string(data))
 	}
 	if prompt == "" {
-		fmt.Fprintln(stderr, "error: prompt is required (pass -p \"...\" or pipe stdin)")
+		fmt.Fprintln(stderr, "error: prompt is required (pass a positional prompt or pipe stdin)")
 		return 2
 	}
-	rt, err := runtime.New(ctx, cf.toRuntimeOptions())
+
+	rt, err := runtime.New(ctx, parsed.toRuntimeOptions())
 	if err != nil {
 		fmt.Fprintf(stderr, "init error: %v\n", err)
 		return 1
 	}
 	defer rt.Close()
 	_, err = headless.Run(ctx, rt, headless.Options{
-		SessionID:    *sessionID,
+		SessionID:    parsed.SessionID,
 		Prompt:       prompt,
-		OutputFormat: *outputFmt,
-		OutputFile:   *outputFile,
-		OutputSchema: *outputSchema,
+		OutputFormat: parsed.OutputFormat,
+		OutputFile:   parsed.OutputFile,
+		OutputSchema: parsed.OutputSchema,
 		ShowThoughts: rt.Config.ShowThoughts,
 		Stdin:        stdin,
 		Stdout:       stdout,
@@ -214,6 +221,33 @@ func runHeadless(ctx context.Context, args []string, stdin io.Reader, stdout, st
 		return 1
 	}
 	return 0
+}
+
+func printHeadlessHelp(w io.Writer) {
+	fmt.Fprint(w, `Usage:
+  goru -p "prompt" [flags]
+  goru --print "prompt" [flags]
+  goru run [flags] "prompt"
+
+The prompt is positional. If it is omitted, goru reads stdin (bounded to 2 MiB).
+--prompt and -p=... are not supported.
+
+Flags:
+  --workspace DIR          Workspace directory (default cwd)
+  --config FILE            Config file path
+  --provider NAME          Provider override
+  --model NAME             Model override
+  --approval MODE          ask | auto | plan | yolo
+  --sandbox MODE           off | workspace-write | read-only
+  --no-net                 Disable network inside OS sandbox
+  --no-session             Use an ephemeral in-memory session store
+  --no-mcp                 Disable MCP servers
+  --trust                  Trust project-local .goru config/plugins
+  --session ID             Session ID
+  --output-format FORMAT   text | json | stream-json
+  --output-file FILE       Write final output atomically
+  --output-schema SCHEMA   JSON Schema path or inline JSON
+`)
 }
 
 func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -560,6 +594,7 @@ Usage:
   goru                          Launch interactive Terminal Coding TUI
   goru login                    Provider setup (DeepSeek / OpenAI / Anthropic / custom)
   goru -p "prompt" [flags]      Headless one-shot execution (text / json / stream-json)
+  goru --print "prompt" [flags] Headless one-shot execution
   goru run [flags] "prompt"     Headless one-shot execution
   goru serve [flags]            HTTP + SSE + WebSocket Agent Server + Embedded Web Terminal UI
   goru rpc [flags]              Bidirectional JSON-RPC 2.0 over stdio (for Python SDK)
