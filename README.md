@@ -8,7 +8,7 @@ Goru is a single-repo, pure-Go (`CGO_ENABLED=0`) Agent platform that powers two 
 ## Capabilities
 
 - **Providers & Easy Login**: First-class native streaming SSE adapters for **DeepSeek**, **OpenAI**, and **Anthropic** (plus any OpenAI-compatible endpoint) with classified exponential-backoff retry & `Retry-After` support. Run `goru login` or type `/login` in the TUI to pick DeepSeek, OpenAI, or a custom OpenAI-compatible endpoint; the wizard chooses a model and, for reasoning models, a thinking level. Credentials are saved atomically with `0600` permissions.
-- **Amber TUI**: The terminal UI uses niya's Amber palette (Go-cyan brand accent) with a docked input bar, slash-command and `@file` completion, streaming Markdown, structured history, collapsible thinking/tool output (`Ctrl+O` or `/expand`), multiline input (`Ctrl+J` / `Alt+Enter`), and mouse-drag selection with OSC52 + native clipboard copy. Set `GORU_THEME=light` for light terminals.
+- **Amber TUI**: The terminal UI uses niya's Amber palette (Go-cyan brand accent) with a docked input bar, slash-command and `@file` completion, streaming Markdown, structured history, collapsible thinking/tool output (`Ctrl+O` or `/expand`), multiline input (`Ctrl+J` / `Alt+Enter`), mouse-drag selection with OSC52 + native clipboard copy, and clipboard image attachments (`Ctrl+V`/`Alt+V`/`/paste`). `@path` attaches workspace files to the turn. Session/workflow commands include `/status`, `/session`, `/name`, `/new`, `/resume`, `/rewind`, `/diff`, `/copy`, `/tools`, `/trust`, `/logout`, `/plan`, `/review`, `/tasks`, `/agents`, `/search`, `/export`, and `/paste`. Set `GORU_THEME=light` for light terminals.
 - **Unified Agent Engine**: Streaming text & thinking, parallel read-only / sequential write tool scheduling, mid-turn steering (`Steer`), cancellation (`Cancel`), auto/manual context compaction, loop guard, cost/turn budgets, file snapshots and `Rewind`, session `Fork`, `ask_question`, and `spawn_agent` subagents.
 - **Built-in Tools & Agent-Browser**: Filesystem (`read_file`, `write_file`, `edit_file`, `delete_file`, `move_file`, `list_dir`), `glob`, `grep`, `run_command` with optional OS sandbox (+ `bash_output`, `kill_shell`), `git_*`, `update_plan`, `web_fetch` & `web_search`, Vercel `agent-browser` (`browser` tool with snapshot + `@e1` refs), `tool_search`, and `codemode`.
 - **MCP**: Stdio (optional OS sandbox + process-group management) and Streamable HTTP MCP client manager with deferred `tool_search` indexing, per-tool disable, confirmation gating, and hot reload.
@@ -46,8 +46,9 @@ go build -o bin/goru-server ./cmd/goru-server
 ./bin/goru serve --port 4096
 # Open http://127.0.0.1:4096
 
-# 5. Headless / CI scripting
+# 5. Headless / CI scripting (the prompt is positional)
 ./bin/goru -p "Summarize this repository" --output-format json
+./bin/goru --print "Summarize @README.md" --output-format text
 
 # Validate output against inline JSON Schema or a schema file
 ./bin/goru --output-schema '{"type":"object","required":["summary"]}' -p 'Reply as JSON with a summary field'
@@ -61,6 +62,8 @@ go build -o bin/goru-server ./cmd/goru-server
 ```
 
 `goru serve` binds to `127.0.0.1` by default. When binding to another interface, set `GORU_SERVE_TOKEN`, `server.bearer_token`, or `--token` to give clients a known bearer token. Without a configured token, the server generates an ephemeral one for non-loopback binds. Startup logs omit the token value.
+
+**Windows/CMD**: the TUI switches the console to UTF-8 (65001) and restores the original code pages on exit. Use Windows Terminal for the best experience. `Ctrl+V` remains text paste in CMD/Windows Terminal; use `Alt+V` or `/paste` for clipboard images. Native OS sandboxing is unavailable on Windows, so `sandbox.require=true` must be relaxed to `off` or run with `sandbox.require=false`. Cross-builds and a CLI/CMD smoke script run in CI.
 
 Web Terminal reconnects to running turns and restores pending approvals and questions. The HTTP API exposes run IDs, terminal status and reconnect cursors. SQLite persists queued work, request keys and recent events. Use an `Idempotency-Key` header when retrying prompts. Started runs interrupted by a crash require a new decision to retry. Include `session_id` when changing the model or permission mode. See the [Web runtime API and deployment boundary](docs/runtime-roadmap.md#web-运行时首批交付).
 
@@ -76,6 +79,7 @@ See the [Office MCP example and file API](docs/runtime-roadmap.md#文件与月�
 
 ## Documentation & Examples
 
+- [TUI commands, attachments, and Windows notes](docs/tui-commands.md).
 - [JS/TS Plugin Development Guide (MoeJS)](docs/plugins.md) includes [JavaScript](examples/plugins/git_guard.js) and [TypeScript](examples/plugins/release_helper.ts) examples.
 - [Codemode Tutorial & Demo](docs/codemode.md) runs locally with `go run ./examples/codemode` and needs no API key.
 - [Cloud Web and Coding CLI Roadmap](docs/runtime-roadmap.md) tracks runtime, office, browser, MCP, and extension work.

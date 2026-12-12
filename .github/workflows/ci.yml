@@ -56,7 +56,9 @@ jobs:
             'TestProcConfigureGroupTimeout',
             'TestProcKillGroup',
             'TestRuntimeTurnAuditAndRewind',
-            'TestHTTPAPISessionPromptWebUIAndAuth'
+            'TestHTTPAPISessionPromptWebUIAndAuth',
+            'TestPrepareConsoleRestoresCodePage',
+            'TestWindowsClipboardScript'
           )
           $passed = @{}
           go test -json ./... | ForEach-Object {
@@ -68,6 +70,10 @@ jobs:
           foreach ($name in $required) {
             if (!$passed.ContainsKey($name)) { throw "Missing passing Windows test: $name" }
           }
+      - name: Windows CLI and CMD smoke
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/test-windows.ps1
       - run: go vet ./...
 
   race:

@@ -140,11 +140,7 @@ func (r *Runtime) readMention(root *os.Root, sessionID, mention string) (string,
 }
 
 func isBinary(data []byte) bool {
-	head := data
-	if len(head) > 8192 {
-		head = head[:8192]
-	}
-	if bytes.IndexByte(head, 0) >= 0 {
+	if bytes.IndexByte(data, 0) >= 0 {
 		return true
 	}
 	return !utf8.Valid(data)

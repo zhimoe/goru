@@ -4,8 +4,8 @@
 - 仓库：`/Users/zhimoe/code/goru`
 - 分支：`feat/cli-niya-parity`
 - 基线：`87412a9`
-- 状态：调研完成，待实施
-- 用法：新会话先读本文件，从 Phase 0 开始，一次只做一个 Phase；每个 Phase 独立测试、独立 commit。
+- 状态：Phase 0-8 已实现；Phase 9 为延后项。各 Phase 的 commit 在工作树历史中可查。
+- 用法：保留为实施基线；后续变更先更新“风险与未决”，不要回退安全边界。
 
 ---
 

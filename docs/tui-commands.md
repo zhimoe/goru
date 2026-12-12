@@ -1,0 +1,77 @@
+# Goru TUI 命令与附件
+
+本文档对应 `goru` 交互式 TUI。命令只在单行输入以 `/` 开头时触发；`@path` 和图片附件会随下一次普通 prompt 发送。
+
+## 权限模式
+
+| 模式 | 行为 |
+|---|---|
+| `ask` | 默认。读工具放行；写和执行需要审批。 |
+| `auto` | 自动放行读和工作区内写；执行仍需审批。 |
+| `plan` | 只读硬边界：写和执行直接拒绝。`/plan` 和 `/review` 使用。 |
+| `yolo` | 跳过审批，但危险命令、显式 deny、protected path 仍然拦截。 |
+
+不保留别名：`auto-edit`、`read-only`、`full-auto` 会报 invalid mode。
+
+## 会话与工作区
+
+| 命令 | 说明 |
+|---|---|
+| `/status` | 工作区、git 分支、session、provider/model、mode、sandbox、trust、tools、usage。 |
+| `/session` | 当前 session 的 ID、标题、时间、消息数、usage。 |
+| `/name <title>` | 重命名当前 session。 |
+| `/new` | 新建 session；不删除旧 session。 |
+| `/resume [id]` | 打开最近 session picker，或直接恢复指定 ID。 |
+| `/rewind [message-id]` | 选择/指定消息，恢复文件快照并把 branch 移到该消息；plan mode 下禁用。 |
+| `/diff [staged\|path]` | 显示 git diff；使用 `--no-ext-diff --no-textconv --no-pager`。 |
+| `/copy [last\|user\|tool\|selection\|code]` | 复制 transcript/选中文本/最近代码块到 OSC52 + 系统剪贴板。 |
+| `/tools [name]` | 列出 active/deferred 工具，或显示单个工具详情。 |
+| `/trust [status\|allow\|deny]` | 查看/修改 workspace trust；信任后需重启加载项目配置/插件/MCP。 |
+| `/logout [provider]` | 删除已保存的 provider 凭据；环境变量 key 不会被删除。 |
+| `/clear` | 清空当前显示 transcript，不创建新 session。 |
+| `/compact` | 压缩较早的上下文。 |
+| `/fork [title]` | 从当前 branch 创建 fork。 |
+
+## 计划、审查、任务、子代理
+
+| 命令 | 说明 |
+|---|---|
+| `/plan` | 进入/显示 plan mode。 |
+| `/plan <task>` | 以只读方式生成计划，模型会调用 `update_plan`。 |
+| `/plan approve` | 恢复原权限模式，并启动执行计划的普通 turn（仍走审批）。 |
+| `/plan off` | 退出 plan mode，恢复原权限模式。 |
+| `/review [staged\|path]` | 生成 diff 并启动只读 review turn；不修改文件。 |
+| `/tasks [list\|log <id>\|stop <id>]` | 管理当前 session 的 background shell jobs。 |
+| `/agents [list\|report <id>\|stop <id>]` | 管理当前 session 的 child subagent sessions；fork 不会出现在列表中。 |
+| `/search <query>` | 搜索当前 active branch；结果用 picker 展示。 |
+| `/export [path]` | 导出当前 branch 为 `.md`、`.jsonl` 或 `.html`；默认 `goru-session-<id8>.md`。 |
+
+## 附件
+
+### `@file`
+
+- `@README.md`、`@src/main.go`、`@"docs/a b.md"`。
+- 只接受 workspace 内相对路径；拒绝绝对路径、`~`、Windows drive/UNC、`..`、控制字符。
+- 单文件最多 64 KiB，总计 256 KiB，最多 20 个。
+- 二进制、目录、策略拒绝（deny/ask）或不存在文件会跳过，并在 attachment 块中提示。
+- 文件内容用 `<untrusted-data>` 包裹；`Message.Metadata` 保留 `original_prompt` 和 `mentions`。
+- Tab 补全 workspace 路径；带空格的路径会插入 `@"..."`。
+
+### 图片
+
+- macOS/Linux：`Ctrl+V` 或 `/paste` 读剪贴板 PNG。
+- Windows：`Alt+V` 或 `/paste`；`Ctrl+V` 保留文本粘贴。
+- `/paste clear` 清除草稿图片。
+- 只接受 PNG，最大 10 MiB；附件行显示数量/文件名，不渲染 base64。
+- 图片随 `TurnInput.Images` 发送给支持视觉的 provider。
+
+## 导出与隐私
+
+`/export` 只在 workspace 内写文件，权限 0600，最大 8 MiB。导出内容是原始 session 数据，可能包含敏感信息；不会自动上传，也不会嵌入图片 base64。
+
+## Windows/CMD
+
+- 启动时保存并设置 console code page 65001，退出时恢复。
+- 推荐 Windows Terminal；CMD 下使用 `goru --version`、`goru doctor` 等 smoke 检查。
+- 原生 OS sandbox 不可用；`sandbox.require=true` 需要改为 `off` 或允许 fallback。
+- CI 运行 `scripts/test-windows.ps1`，覆盖 `--help`、`run --help`、`doctor --json`、`cmd.exe` 启动和 `--prompt` 拒绝路径。

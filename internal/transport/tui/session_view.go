@@ -19,6 +19,13 @@ func (m *model) applySession(sess protocol.Session, msgs []protocol.Message) {
 	m.thinkBuf.Reset()
 	m.phase = ""
 	m.phaseDetail = ""
+	m.plan = nil
+	m.draftImages = nil
+	m.clipboardReading = false
+	m.autoClosed = false
+	m.menuCacheKey = ""
+	m.input.SetValue("")
+	m.input.Placeholder = "Ask anything · /login · /help · !shell · Ctrl+J newline"
 
 	for _, msg := range msgs {
 		switch msg.Role {

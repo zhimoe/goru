@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -236,7 +237,9 @@ func (m *model) cmdDiff(arg string) {
 	m.refreshViewport(false)
 	started := time.Now()
 	go func() {
-		out, err := tool.Execute(m.ctx, args)
+		ctx, cancel := context.WithTimeout(m.ctx, 10*time.Second)
+		defer cancel()
+		out, err := tool.Execute(ctx, args)
 		if err == nil {
 			out = boundOutput(sanitizeOutput(out), 50*1024)
 		}

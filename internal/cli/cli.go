@@ -605,6 +605,8 @@ Usage:
   goru audit [flags]            Inspect append-only security audit log
   goru mcp | skills | plugins   Inspect configured MCP servers, Agent Skills, MoeJS plugins
 
+Approval modes: ask | auto | plan | yolo  (override with --approval)
+
 Providers (configure with `+"`goru login`"+`, the TUI /login wizard, or env vars):
   deepseek (%s), openai (%s), anthropic (%s); any OpenAI-compatible base URL
 `, Version, config.BuiltinProviders[0].EnvVar, config.BuiltinProviders[1].EnvVar, config.BuiltinProviders[2].EnvVar)
