@@ -9,7 +9,7 @@ check_text = runpy.run_path(str(Path(__file__).with_name("verify-refs.py")))["ch
 class References(unittest.TestCase):
     def test_ranges_and_root_files(self):
         with tempfile.TemporaryDirectory() as root:
-            for name in ("README.md", "工程审计.md", "internal/cli.go"):
+            for name in ("README.md", "TODO.md", "docs/项目目标与架构.md", "internal/cli.go"):
                 path = Path(root, name)
                 path.parent.mkdir(exist_ok=True)
                 path.write_text("first\nsecond", encoding="utf-8")
