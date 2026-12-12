@@ -27,6 +27,7 @@ var ErrSessionBusy = errors.New("session is already running a turn")
 
 // TurnInput specifies a single turn executed by Engine.
 type TurnInput struct {
+	AllowedTools []string
 	SessionID    string
 	TurnID       string
 	Prompt       string
@@ -196,7 +197,7 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 		sessID = uuid.New().String()
 	}
 	timeoutSec := cmp.Or(e.cfg.Agent.TurnTimeoutSec, 600)
-	turnCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
+	turnCtx, cancel := context.WithTimeout(tools.WithScope(ctx, sessID, in.AllowedTools), time.Duration(timeoutSec)*time.Second)
 
 	e.activeMu.Lock()
 	if _, busy := e.cancels[sessID]; busy {
@@ -343,7 +344,7 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 			Model:    model,
 			System:   sysPrompt,
 			Messages: history,
-			Tools:    e.registry.Specs(),
+			Tools:    e.registry.SpecsFor(turnCtx),
 		}
 		if prof, ok := e.cfg.Profiles[provName]; ok {
 			req.MaxTokens = prof.MaxTokens
@@ -537,7 +538,7 @@ func (e *Engine) ExecuteToolGate(
 	}
 
 	tool, ok := e.registry.Get(tc.Name)
-	if !ok {
+	if !ok || !tools.Allowed(ctx, tc.Name) {
 		errMsg := fmt.Sprintf("unknown tool %q", tc.Name)
 		tTrace.Status = "error"
 		tTrace.Error = errMsg
@@ -634,7 +635,7 @@ func (e *Engine) ExecuteToolGate(
 			return protocol.ToolResult{ToolCallID: tc.ID, Name: tc.Name, Content: "Denied by user: " + r, IsError: true, DurationMS: tTrace.DurationMS}, tTrace
 		}
 		if dec.AlwaysAllow {
-			e.policy.GrantSession(sessionID, tc.Name)
+			e.policy.GrantSession(sessionID, tc.Name, tc.Arguments)
 		}
 		e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "prompt_allow", tool.RiskLevel(), "approved by user", tc.Arguments)
 

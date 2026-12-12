@@ -71,6 +71,7 @@ type DoctorReport struct {
 
 // Runtime owns all wired Goru subsystems for a workspace/process.
 type Runtime struct {
+	skillTools   []*tools.FuncTool
 	mu           sync.RWMutex
 	Config       config.Config
 	Credentials  *config.Credentials
@@ -257,7 +258,7 @@ func New(ctx context.Context, opts Options) (*Runtime, error) {
 }
 
 func (r *Runtime) registerBuiltinTools() {
-	codingOpts := coding.Options{
+	codingOpts := coding.Options{Sandbox: r.Sandbox,
 		Workspace: r.Config.Workspace,
 		Journal: func(ctx context.Context, changes []workspace.Change, apply func() error) error {
 			return r.Engine.Journal(ctx, sessionIDFromCtx(ctx), changes, apply)
@@ -278,8 +279,11 @@ func (r *Runtime) registerBuiltinTools() {
 	coding.RegisterShell(r.Registry, r.Config.Workspace, r.Sandbox, r.Shells)
 	coding.RegisterGitAndPlan(r.Registry, codingOpts)
 	web.Register(r.Registry, r.Config.Web, r.Config.Permissions.AllowPrivateNet)
-	browser.Register(r.Registry, r.Config.Web, r.Config.Workspace, r.Config.Permissions.AllowPrivateNet, sessionIDFromCtx)
-	r.Skills.RegisterTool(r.Registry)
+	browser.Register(r.Registry, r.Config.Web, r.Config.Workspace, r.Config.Permissions.AllowPrivateNet, sessionIDFromCtx, r.Sandbox)
+	r.skillTools = r.Skills.Tools()
+	if err := r.Registry.ReplaceExtensions(nil, r.skillTools, false); err != nil {
+		panic(err)
+	}
 	r.Registry.Register(tools.NewToolSearchTool(r.Registry))
 
 	// Register MoeJS codemode tool routed through Engine.ExecuteToolGate.
@@ -533,7 +537,11 @@ func (r *Runtime) Reload(ctx context.Context) error {
 	r.mu.Unlock()
 
 	if !r.disableTools {
-		newSkills.RegisterTool(r.Registry)
+		next := newSkills.Tools()
+		if err := r.Registry.ReplaceExtensions(r.skillTools, next, false); err != nil {
+			return err
+		}
+		r.skillTools = next
 	}
 	if hasMCP {
 		r.MCP.Reload(ctx)

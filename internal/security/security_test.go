@@ -60,16 +60,19 @@ func TestPolicySessionGrantIsolation(t *testing.T) {
 	pol := NewPolicyEngine(t.TempDir(), config.PermissionsConfig{Mode: "ask"})
 
 	// Empty session ID must never be cached.
-	pol.GrantSession("", "write_file")
-	pol.GrantSession("   ", "write_file")
+	pol.GrantSession("", "write_file", map[string]any{"path": "a.txt"})
+	pol.GrantSession("   ", "write_file", map[string]any{"path": "a.txt"})
 	if d, _ := pol.Evaluate("", "write_file", protocol.RiskWrite, map[string]any{"path": "a.txt"}); d != DecisionAsk {
 		t.Fatalf("expected empty session not granted, got %s", d)
 	}
 
 	// Granting session A allows A, but session B still requires approval.
-	pol.GrantSession("sess-a", "write_file")
+	pol.GrantSession("sess-a", "write_file", map[string]any{"path": "a.txt"})
 	if d, _ := pol.Evaluate("sess-a", "write_file", protocol.RiskWrite, map[string]any{"path": "a.txt"}); d != DecisionAllow {
 		t.Fatalf("expected sess-a granted, got %s", d)
+	}
+	if d, _ := pol.Evaluate("sess-a", "write_file", protocol.RiskWrite, map[string]any{"path": "b.txt"}); d != DecisionAsk {
+		t.Fatal("grant leaked")
 	}
 	if d, _ := pol.Evaluate("sess-b", "write_file", protocol.RiskWrite, map[string]any{"path": "a.txt"}); d != DecisionAsk {
 		t.Fatalf("expected sess-b still ask, got %s", d)
@@ -165,5 +168,16 @@ func TestPolicyMoveAndSymlinkBoundaries(t *testing.T) {
 		"destination": "sub/b.txt",
 	}); d != DecisionAllow {
 		t.Fatalf("expected normal workspace move allowed in auto-edit, got %s", d)
+	}
+}
+
+func TestShellApprovalBoundaries(t *testing.T) {
+	for _, mode := range []string{"ask", "full-auto"} {
+		p := NewPolicyEngine(t.TempDir(), config.PermissionsConfig{Mode: mode, Allow: []string{"run_command(ls )"}})
+		for _, cmd := range []string{"ls & echo x", "ls > x", "ls <(echo x)", "rm -r -f /", "python3 -c 'pass'", "sh -c 'true'"} {
+			if d, _ := p.Evaluate("s", "run_command", protocol.RiskExec, map[string]any{"command": cmd}); d == DecisionAllow {
+				t.Errorf("%s allowed %q", mode, cmd)
+			}
+		}
 	}
 }

@@ -1,6 +1,9 @@
 package security
 
 import (
+	"crypto/sha256"
+	"encoding/json/v2"
+	"fmt"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -86,10 +89,10 @@ func (p *PolicyEngine) SetMode(mode string) error {
 	return nil
 }
 
-func (p *PolicyEngine) GrantSession(sessionID, toolName string) {
+func (p *PolicyEngine) GrantSession(sessionID, toolName string, args map[string]any) {
 	sessionID = strings.TrimSpace(sessionID)
 	toolName = strings.TrimSpace(toolName)
-	if sessionID == "" || toolName == "" {
+	if sessionID == "" || toolName == "" || grantKey(toolName, args) == "" {
 		return
 	}
 	p.mu.Lock()
@@ -97,15 +100,23 @@ func (p *PolicyEngine) GrantSession(sessionID, toolName string) {
 	if p.sessionGrants[sessionID] == nil {
 		p.sessionGrants[sessionID] = make(map[string]bool)
 	}
-	p.sessionGrants[sessionID][toolName] = true
+	p.sessionGrants[sessionID][grantKey(toolName, args)] = true
 }
 
-func (p *PolicyEngine) hasSessionGrant(sessionID, toolName string) bool {
+func (p *PolicyEngine) hasSessionGrant(sessionID, toolName string, args map[string]any) bool {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
 		return false
 	}
-	return p.sessionGrants[sessionID][toolName]
+	return p.sessionGrants[sessionID][grantKey(toolName, args)]
+}
+
+func grantKey(name string, args map[string]any) string {
+	b, err := json.Marshal(args, json.Deterministic(true))
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%s:%x", name, sha256.Sum256(b))
 }
 
 // IsReadOnlyAllowed reports whether a tool with the given risk level is permitted in read-only mode.
@@ -158,17 +169,20 @@ func (p *PolicyEngine) EvaluateTool(sessionID, toolName, riskLevel string, args 
 	if matchesAnyRule(p.askRules, toolName, args) {
 		return DecisionAsk, "matched ask rule"
 	}
-	if matchesAnyRule(p.allowRules, toolName, args) {
-		// Never auto-allow shell command substitution via simple prefix rule.
-		if toolName == "run_command" {
-			if cmd, _ := args["command"].(string); strings.Contains(cmd, "$(") || strings.Contains(cmd, "`") {
-				return DecisionAsk, "command contains subshell substitution"
-			}
+	if toolName == "run_command" {
+		cmd, _ := args["command"].(string)
+		if needsShellReview(cmd) {
+			return DecisionAsk, "compound command, interpreter or destructive operation"
 		}
+	}
+	if toolName == "browser" && args["action"] == "eval" {
+		return DecisionAsk, "JavaScript can access browser data and network"
+	}
+	if matchesAnyRule(p.allowRules, toolName, args) {
 		return DecisionAllow, "matched allow rule"
 	}
 
-	// 4. Mode-based evaluation.
+	// Mode-based evaluation.
 	switch p.mode {
 	case "full-auto", "yolo":
 		return DecisionAllow, "full-auto mode"
@@ -189,7 +203,7 @@ func (p *PolicyEngine) EvaluateTool(sessionID, toolName, riskLevel string, args 
 			}
 			return DecisionAllow, "auto-edit mode"
 		}
-		if p.hasSessionGrant(sessionID, toolName) {
+		if p.hasSessionGrant(sessionID, toolName, args) {
 			return DecisionAllow, "session grant"
 		}
 		if skipDefault {
@@ -200,7 +214,7 @@ func (p *PolicyEngine) EvaluateTool(sessionID, toolName, riskLevel string, args 
 		if riskLevel == protocol.RiskRead {
 			return DecisionAllow, "read-only tool"
 		}
-		if p.hasSessionGrant(sessionID, toolName) {
+		if p.hasSessionGrant(sessionID, toolName, args) {
 			return DecisionAllow, "session grant"
 		}
 		if skipDefault {
@@ -302,6 +316,18 @@ func (p *PolicyEngine) isInsideWorkspace(target string) bool {
 
 func extractPathArgs(args map[string]any) []string {
 	var paths []string
+	if list, ok := args["paths"].([]any); ok {
+		for _, v := range list {
+			if path, ok := v.(string); ok {
+				paths = append(paths, path)
+			}
+		}
+	}
+	if args["action"] == "screenshot" {
+		if path, ok := args["value"].(string); ok {
+			paths = append(paths, path)
+		}
+	}
 	for _, k := range []string{"path", "file_path", "source", "src", "destination", "dst", "target"} {
 		if v, ok := args[k].(string); ok && strings.TrimSpace(v) != "" {
 			if !slices.Contains(paths, v) {
@@ -360,7 +386,7 @@ func matchCompoundShell(cmd, pat string) bool {
 		if seg == "" {
 			continue
 		}
-		if !strings.HasPrefix(seg, pat) {
+		if seg != strings.TrimSpace(pat) && !strings.HasPrefix(seg, strings.TrimSpace(pat)+" ") {
 			return false
 		}
 	}
@@ -377,4 +403,22 @@ func splitShellSegments(cmd string) []string {
 		}
 	}
 	return out
+}
+
+// Auto-approval accepts simple argv only. Shell expansion and command
+// composition require review even if a leading command matches an allow rule.
+func needsShellReview(cmd string) bool {
+	if strings.ContainsAny(cmd, "&|;<>()$\x60\\\r\n\"'{}!%^") {
+		return true
+	}
+	words := strings.Fields(strings.ToLower(cmd))
+	if len(words) == 0 {
+		return true
+	}
+	name := strings.TrimSuffix(filepath.Base(words[0]), ".exe")
+	switch name {
+	case "rm", "rmdir", "del", "erase", "format", "dd", "chmod", "chown", "sudo", "env", "exec", "eval", "xargs", "find", "sh", "bash", "zsh", "fish", "dash", "ksh", "cmd", "powershell", "pwsh", "node", "ruby", "perl", "php", "lua", "deno", "bun", "source", ".", "busybox":
+		return true
+	}
+	return strings.HasPrefix(name, "python") || strings.HasPrefix(name, "mkfs") || strings.Contains(name, "=")
 }

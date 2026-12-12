@@ -14,11 +14,13 @@ import (
 
 	"github.com/zhimoe/goru/internal/diff"
 	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/goru/internal/sandbox"
 	"github.com/zhimoe/goru/internal/tools"
 	"github.com/zhimoe/goru/internal/workspace"
 )
 
 type Options struct {
+	Sandbox      *sandbox.Sandbox
 	Workspace    string
 	Journal      workspace.Journal
 	OnPlanUpdate func(ctx context.Context, items []protocol.PlanItem)
@@ -42,16 +44,6 @@ func preview(ws, path string) (string, error) {
 	}
 	img, err := workspace.Read(root, rel)
 	return string(img.Data), err
-}
-
-func resolvePath(workspace, raw string) string {
-	if raw == "" {
-		return workspace
-	}
-	if filepath.IsAbs(raw) {
-		return filepath.Clean(raw)
-	}
-	return filepath.Clean(filepath.Join(workspace, raw))
 }
 
 func intArg(args map[string]any, key string, def int) int {

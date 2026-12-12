@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -103,9 +102,7 @@ func (m *Manager) connectOne(ctx context.Context, name string, cfg config.MCPSer
 			return m.recordFailure(name, cfg, err)
 		}
 		proc.ConfigureGroup(cmd)
-		if len(cfg.Env) > 0 {
-			cmd.Env = append(os.Environ(), formatEnv(cfg.Env)...)
-		}
+		cmd.Env = append(sandbox.Environment(), formatEnv(cfg.Env)...)
 		transport = &mcpsdk.CommandTransport{Command: cmd}
 	}
 

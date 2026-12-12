@@ -125,15 +125,16 @@ type AgentConfig struct {
 
 // WebToolsConfig configures web_fetch, web_search, and agent-browser.
 type WebToolsConfig struct {
-	FetchEnabled    bool   `json:"fetch_enabled"`
-	FetchMaxBytes   int64  `json:"fetch_max_bytes,omitzero"`
-	FetchTimeoutSec int    `json:"fetch_timeout_sec,omitzero"`
-	SearchProvider  string `json:"search_provider,omitempty"` // "duckduckgo" | "tavily" | "brave" | "searxng"
-	SearchURL       string `json:"search_url,omitempty"`
-	SearchKeyEnv    string `json:"search_key_env,omitempty"`
-	BrowserEnabled  bool   `json:"browser_enabled"`
-	BrowserBinary   string `json:"browser_binary,omitempty"` // defaults to "agent-browser"
-	BrowserProvider string `json:"browser_provider,omitempty"`
+	FetchEnabled          bool   `json:"fetch_enabled"`
+	FetchMaxBytes         int64  `json:"fetch_max_bytes,omitzero"`
+	FetchTimeoutSec       int    `json:"fetch_timeout_sec,omitzero"`
+	SearchProvider        string `json:"search_provider,omitempty"` // "duckduckgo" | "tavily" | "brave" | "searxng"
+	SearchURL             string `json:"search_url,omitempty"`
+	SearchKeyEnv          string `json:"search_key_env,omitempty"`
+	BrowserEgressIsolated bool   `json:"browser_egress_isolated,omitzero"`
+	BrowserEnabled        bool   `json:"browser_enabled"`
+	BrowserBinary         string `json:"browser_binary,omitempty"` // defaults to "agent-browser"
+	BrowserProvider       string `json:"browser_provider,omitempty"`
 }
 
 // PluginsConfig configures the MoeJS sandboxed plugin runtime.
@@ -236,7 +237,7 @@ func Default() Config {
 			},
 		},
 		Sandbox: SandboxConfig{
-			Mode: "off",
+			Mode: "off", Require: true,
 		},
 		Web: WebToolsConfig{
 			FetchEnabled:    true,

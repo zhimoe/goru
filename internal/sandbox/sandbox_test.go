@@ -83,3 +83,21 @@ func TestSandboxNoNetworkEnforcement(t *testing.T) {
 		t.Fatalf("expected bwrap wrapper, got %q", cmd.Path)
 	}
 }
+
+func TestLinuxIsolation(t *testing.T) {
+	args := New(t.TempDir(), config.SandboxConfig{}).buildBwrapArgs("read-only", "true", nil)
+	for _, flag := range []string{"--unshare-pid", "--unshare-ipc", "prlimit"} {
+		found := false
+		for i, a := range args {
+			if a == "--ro-bind" && args[i+1] == "/" {
+				t.Fatal("host root mounted")
+			}
+			if a == flag {
+				found = true
+			}
+		}
+		if !found {
+			t.Error("missing", flag)
+		}
+	}
+}

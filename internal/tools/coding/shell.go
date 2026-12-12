@@ -1,11 +1,12 @@
 package coding
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	ws "github.com/zhimoe/goru/internal/workspace"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -43,61 +44,13 @@ const (
 	defaultMaxRetainedJobs     = 32
 )
 
-type boundedBuffer struct {
-	mu        sync.Mutex
-	maxBytes  int
-	buf       bytes.Buffer
-	truncated bool
-	total     int64
-}
-
-func newBoundedBuffer(maxBytes int) *boundedBuffer {
-	if maxBytes <= 0 {
-		maxBytes = defaultMaxShellOutputBytes
-	}
-	return &boundedBuffer{maxBytes: maxBytes}
-}
-
-func (b *boundedBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.total += int64(len(p))
-	remain := b.maxBytes - b.buf.Len()
-	if remain > 0 {
-		if len(p) <= remain {
-			_, _ = b.buf.Write(p)
-		} else {
-			_, _ = b.buf.Write(p[:remain])
-			b.truncated = true
-		}
-	} else if len(p) > 0 {
-		b.truncated = true
-	}
-	return len(p), nil
-}
-
-func (b *boundedBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	s := b.buf.String()
-	if b.truncated {
-		return fmt.Sprintf("%s\n[output truncated: %d bytes total, limit %d bytes]", s, b.total, b.maxBytes)
-	}
-	return s
-}
-
-func (b *boundedBuffer) Len() int {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Len()
-}
-
 type bgJob struct {
+	owner      string
 	id         string
 	cmd        *exec.Cmd
 	cancel     context.CancelFunc
 	mu         sync.Mutex
-	buf        *boundedBuffer
+	buf        *proc.BoundedBuffer
 	done       bool
 	timedOut   bool
 	exitErr    error
@@ -191,7 +144,21 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 			if strings.TrimSpace(command) == "" {
 				return "", fmt.Errorf("command is required")
 			}
-			cwd := resolvePath(workspace, stringArg(args, "cwd"))
+			rel, err := ws.Relative(workspace, stringArg(args, "cwd"))
+			if err != nil {
+				return "", err
+			}
+			root, err := filepath.EvalSymlinks(workspace)
+			if err != nil {
+				return "", err
+			}
+			cwd, err := filepath.EvalSymlinks(filepath.Join(root, rel))
+			if err != nil {
+				return "", err
+			}
+			if _, err = ws.Relative(root, cwd); err != nil {
+				return "", err
+			}
 			timeoutSec := intArg(args, "timeout_sec", 60)
 			if timeoutSec <= 0 {
 				timeoutSec = 60
@@ -206,21 +173,15 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 
 			if bg {
 				bgCtx, cancel := context.WithTimeout(context.Background(), timeout)
-				var cmd *exec.Cmd
-				var err error
-				if sb != nil {
-					cmd, err = sb.Command(bgCtx, shellBin, shellFlag, command)
-				} else {
-					cmd = exec.CommandContext(bgCtx, shellBin, shellFlag, command)
-				}
+				cmd, err := sb.Command(bgCtx, shellBin, shellFlag, command)
 				if err != nil {
 					cancel()
 					return "", err
 				}
 				cmd.Dir = cwd
 				proc.ConfigureGroup(cmd)
-				outBuf := newBoundedBuffer(mgr.outputLimit())
-				job := &bgJob{id: uuid.New().String()[:8], cmd: cmd, cancel: cancel, buf: outBuf}
+				outBuf := proc.NewBoundedBuffer(mgr.outputLimit())
+				job := &bgJob{owner: tools.SessionID(ctx), id: uuid.New().String(), cmd: cmd, cancel: cancel, buf: outBuf}
 				cmd.Stdout = outBuf
 				cmd.Stderr = outBuf
 				if err := cmd.Start(); err != nil {
@@ -251,19 +212,13 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 
 			runCtx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
-			var cmd *exec.Cmd
-			var err error
-			if sb != nil {
-				cmd, err = sb.Command(runCtx, shellBin, shellFlag, command)
-			} else {
-				cmd = exec.CommandContext(runCtx, shellBin, shellFlag, command)
-			}
+			cmd, err := sb.Command(runCtx, shellBin, shellFlag, command)
 			if err != nil {
 				return "", err
 			}
 			cmd.Dir = cwd
 			proc.ConfigureGroup(cmd)
-			outBuf := newBoundedBuffer(mgr.outputLimit())
+			outBuf := proc.NewBoundedBuffer(mgr.outputLimit())
 			cmd.Stdout = outBuf
 			cmd.Stderr = outBuf
 			err = cmd.Run()
@@ -302,12 +257,12 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 		},
 		Risk:     protocol.RiskRead,
 		Parallel: true,
-		ExecuteFn: func(_ context.Context, args map[string]any) (string, error) {
+		ExecuteFn: func(ctx context.Context, args map[string]any) (string, error) {
 			id := stringArg(args, "job_id")
 			mgr.mu.Lock()
 			job, ok := mgr.jobs[id]
 			mgr.mu.Unlock()
-			if !ok {
+			if !ok || job.owner != tools.SessionID(ctx) {
 				return "", fmt.Errorf("unknown job_id %q", id)
 			}
 			job.mu.Lock()
@@ -338,12 +293,12 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 		},
 		Risk:     protocol.RiskExec,
 		Parallel: false,
-		ExecuteFn: func(_ context.Context, args map[string]any) (string, error) {
+		ExecuteFn: func(ctx context.Context, args map[string]any) (string, error) {
 			id := stringArg(args, "job_id")
 			mgr.mu.Lock()
 			job, ok := mgr.jobs[id]
 			mgr.mu.Unlock()
-			if !ok {
+			if !ok || job.owner != tools.SessionID(ctx) {
 				return "", fmt.Errorf("unknown job_id %q", id)
 			}
 			job.cancel()

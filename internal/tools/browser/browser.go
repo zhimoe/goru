@@ -6,7 +6,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"github.com/zhimoe/goru/internal/sandbox"
+	"github.com/zhimoe/goru/internal/workspace"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 	"uuid"
@@ -26,7 +30,7 @@ func Available(binary string) (string, bool) {
 }
 
 // Register registers the `browser` tool powered by Vercel's `agent-browser` CLI.
-func Register(reg *tools.Registry, cfg config.WebToolsConfig, workspace string, allowPrivate bool, sessionID func(context.Context) string) {
+func Register(reg *tools.Registry, cfg config.WebToolsConfig, ws string, allowPrivate bool, sessionID func(context.Context) string, sb *sandbox.Sandbox) {
 	if !cfg.BrowserEnabled {
 		return
 	}
@@ -79,6 +83,10 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, workspace string, 
 				cmdArgs = append(cmdArgs, "-p", cfg.BrowserProvider)
 			}
 
+			if !allowPrivate && !cfg.BrowserEgressIsolated && action != "close" {
+				return "", fmt.Errorf("browser requires externally enforced network isolation (web.browser_egress_isolated) or explicit allow_private_net")
+			}
+			var screenshot, tmp string
 			switch action {
 			case "open":
 				if _, err := web.ValidateURL(urlStr, allowPrivate); err != nil {
@@ -108,10 +116,20 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, workspace string, 
 			case "press":
 				cmdArgs = append(cmdArgs, "press", cmp.Or(val, "Enter"))
 			case "screenshot":
-				cmdArgs = append(cmdArgs, "screenshot")
-				if val != "" {
-					cmdArgs = append(cmdArgs, val)
+				if val == "" {
+					val = "screenshot-" + uuid.New().String() + ".png"
 				}
+				if !filepath.IsLocal(val) || strings.Contains(val, "..") || !strings.EqualFold(filepath.Ext(val), ".png") {
+					return "", fmt.Errorf("expected a local .png path")
+				}
+				screenshot = val
+				dir, err := os.MkdirTemp(ws, ".goru-screen-")
+				if err != nil {
+					return "", err
+				}
+				defer os.RemoveAll(dir)
+				tmp = filepath.Join(dir, "capture.png")
+				cmdArgs = append(cmdArgs, "screenshot", tmp)
 				if full {
 					cmdArgs = append(cmdArgs, "--full")
 				}
@@ -136,14 +154,49 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, workspace string, 
 
 			runCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 			defer cancel()
-			cmd := exec.CommandContext(runCtx, binPath, cmdArgs...)
-			cmd.Dir = workspace
+			cmd, err := sb.Command(runCtx, binPath, cmdArgs...)
+			if err != nil {
+				return "", err
+			}
+			cmd.Dir = ws
 			proc.ConfigureGroup(cmd)
-			out, err := cmd.CombinedOutput()
+			buf := proc.NewBoundedBuffer(0)
+			cmd.Stdout = buf
+			cmd.Stderr = buf
+			err = cmd.Run()
+			out := buf.String()
 			if err != nil {
 				return "", fmt.Errorf("agent-browser %s failed: %v\n%s", action, err, string(out))
 			}
-			return strings.TrimSpace(string(out)), nil
+			if screenshot != "" {
+				root, err := os.OpenRoot(ws)
+				if err != nil {
+					return "", err
+				}
+				defer root.Close()
+				rel, err := workspace.Relative(ws, tmp)
+				if err != nil {
+					return "", err
+				}
+				img, err := workspace.Read(root, rel)
+				if err != nil {
+					return "", err
+				}
+				if !img.Exists {
+					return "", fmt.Errorf("browser produced no screenshot")
+				}
+				f, err := root.OpenFile(screenshot, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+				if err != nil {
+					return "", err
+				}
+				_, err = f.Write(img.Data)
+				closeErr := f.Close()
+				if err != nil {
+					return "", err
+				}
+				return screenshot, closeErr
+			}
+			return strings.TrimSpace(out), nil
 		},
 	})
 }

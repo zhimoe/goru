@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 	"uuid"
 
 	"github.com/zhimoe/goru/internal/protocol"
@@ -81,11 +82,37 @@ func NewRegistry() *Registry {
 	}
 }
 
-func (r *Registry) Register(t Tool) {
+func (r *Registry) Register(t Tool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.active[t.Name()] != nil || r.deferred[t.Name()] != nil {
+		return fmt.Errorf("tool name already registered: %s", t.Name())
+	}
 	r.active[t.Name()] = t
-	delete(r.deferred, t.Name())
+	return nil
+}
+
+type scopeKey struct{}
+type scope struct {
+	id        string
+	allowed   []string
+	mu        sync.RWMutex
+	activated map[string]bool
+}
+
+func WithScope(ctx context.Context, id string, allowed []string) context.Context {
+	return context.WithValue(ctx, scopeKey{}, &scope{id: id, allowed: allowed, activated: map[string]bool{}})
+}
+func current(ctx context.Context) *scope { v, _ := ctx.Value(scopeKey{}).(*scope); return v }
+func SessionID(ctx context.Context) string {
+	if v := current(ctx); v != nil {
+		return v.id
+	}
+	return ""
+}
+func Allowed(ctx context.Context, name string) bool {
+	v := current(ctx)
+	return v == nil || v.allowed == nil || slices.Contains(v.allowed, name)
 }
 
 // ReplaceExtensions checks the entire batch before publication. A stale owner
@@ -138,11 +165,28 @@ func (r *Registry) Get(name string) (Tool, bool) {
 }
 
 // Specs returns sorted ToolSpecs for all currently active tools.
-func (r *Registry) Specs() []protocol.ToolSpec {
+func (r *Registry) Specs() []protocol.ToolSpec { return r.SpecsFor(context.Background()) }
+func (r *Registry) SpecsFor(ctx context.Context) []protocol.ToolSpec {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	out := make([]protocol.ToolSpec, 0, len(r.active))
+	visible := make([]Tool, 0, len(r.active))
 	for _, t := range r.active {
+		visible = append(visible, t)
+	}
+	if v := current(ctx); v != nil {
+		v.mu.RLock()
+		for name := range v.activated {
+			if t := r.deferred[name]; t != nil {
+				visible = append(visible, t)
+			}
+		}
+		v.mu.RUnlock()
+	}
+	for _, t := range visible {
+		if !Allowed(ctx, t.Name()) {
+			continue
+		}
 		out = append(out, protocol.ToolSpec{
 			Name:        t.Name(),
 			Description: t.Description(),
@@ -170,8 +214,8 @@ func (r *Registry) ListNames() (active []string, deferred []string) {
 	return active, deferred
 }
 
-// SearchAndActivate searches deferred tools by query and promotes matches into active.
-func (r *Registry) SearchAndActivate(query string, limit int) []protocol.ToolSpec {
+// SearchAndActivate exposes matches only within the calling turn.
+func (r *Registry) SearchAndActivate(ctx context.Context, query string, limit int) []protocol.ToolSpec {
 	if limit <= 0 {
 		limit = 10
 	}
@@ -180,7 +224,15 @@ func (r *Registry) SearchAndActivate(query string, limit int) []protocol.ToolSpe
 	defer r.mu.Unlock()
 	var matched []Tool
 	for _, t := range r.deferred {
-		if q == "" || strings.Contains(strings.ToLower(t.Name()), q) || strings.Contains(strings.ToLower(t.Description()), q) {
+		haystack := strings.ToLower(t.Name() + " " + t.Description())
+		match := Allowed(ctx, t.Name())
+		for word := range strings.FieldsSeq(q) {
+			if !strings.Contains(haystack, word) {
+				match = false
+				break
+			}
+		}
+		if match {
 			matched = append(matched, t)
 		}
 	}
@@ -192,8 +244,11 @@ func (r *Registry) SearchAndActivate(query string, limit int) []protocol.ToolSpe
 	}
 	out := make([]protocol.ToolSpec, 0, len(matched))
 	for _, t := range matched {
-		r.active[t.Name()] = t
-		delete(r.deferred, t.Name())
+		if v := current(ctx); v != nil {
+			v.mu.Lock()
+			v.activated[t.Name()] = true
+			v.mu.Unlock()
+		}
 		out = append(out, protocol.ToolSpec{
 			Name:        t.Name(),
 			Description: t.Description(),
@@ -218,13 +273,13 @@ func NewToolSearchTool(reg *Registry) Tool {
 		},
 		Risk:     protocol.RiskRead,
 		Parallel: true,
-		ExecuteFn: func(_ context.Context, args map[string]any) (string, error) {
+		ExecuteFn: func(ctx context.Context, args map[string]any) (string, error) {
 			q, _ := args["query"].(string)
 			limit := 10
 			if f, ok := args["limit"].(float64); ok && f > 0 {
 				limit = int(f)
 			}
-			activated := reg.SearchAndActivate(q, limit)
+			activated := reg.SearchAndActivate(ctx, q, limit)
 			if len(activated) == 0 {
 				return "No matching deferred tools found.", nil
 			}
@@ -264,8 +319,14 @@ func SpillOutput(dataDir, sessionID, content string) (string, string) {
 			}
 		}
 	}
-	head := content[:12000]
-	tail := content[len(content)-8000:]
+	i, j := 12000, len(content)-8000
+	for i > 0 && !utf8.RuneStart(content[i]) {
+		i--
+	}
+	for j < len(content) && !utf8.RuneStart(content[j]) {
+		j++
+	}
+	head, tail := content[:i], content[j:]
 	preview := fmt.Sprintf("%s\n\n... [truncated %d bytes; full output: %s] ...\n\n%s",
 		head, len(content)-len(head)-len(tail), cmp.Or(spillPath, "(not saved)"), tail)
 	return preview, spillPath

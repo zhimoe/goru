@@ -430,7 +430,7 @@ function renderApproval(p) {
   const row = document.createElement('div');
   const decide = (approved, always) => reply(card, `/api/v1/approvals/${encodeURIComponent(p.approval_id)}`, { approved, always_allow: always });
   const b1 = Object.assign(document.createElement('button'), { className: 'btn btn-ok', textContent: 'Allow', onclick: () => decide(true, false) });
-  const b2 = Object.assign(document.createElement('button'), { className: 'btn btn-always', textContent: 'Allow for session', onclick: () => decide(true, true) });
+  const b2 = Object.assign(document.createElement('button'), { className: 'btn btn-always', textContent: 'Allow identical arguments this session', onclick: () => decide(true, true) });
   const b3 = Object.assign(document.createElement('button'), { className: 'btn btn-no', textContent: 'Deny', onclick: () => decide(false, false) });
   row.append(b1, b2, b3);
   card.appendChild(row);

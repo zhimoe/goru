@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 
 // Status describes sandbox availability on the current host.
 type Status struct {
+	Warning   string `json:"warning,omitempty"`
 	OS        string `json:"os"`
 	Backend   string `json:"backend"` // "seatbelt" | "bwrap" | "none"
 	Available bool   `json:"available"`
@@ -29,6 +31,9 @@ type Sandbox struct {
 
 func New(workspace string, cfg config.SandboxConfig) *Sandbox {
 	abs, _ := filepath.Abs(workspace)
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = real
+	}
 	return &Sandbox{Cfg: cfg, Workspace: abs}
 }
 
@@ -50,11 +55,37 @@ func (s *Sandbox) Detect() Status {
 			st.Available = true
 		}
 	}
+	if !st.Available {
+		st.Warning = "OS sandbox unavailable on " + runtime.GOOS
+	} else if st.Mode == "off" || st.Mode == "" {
+		st.Warning = "OS sandbox disabled"
+	}
 	return st
 }
 
 // Command builds an *exec.Cmd wrapped in the configured OS sandbox (if enabled).
 func (s *Sandbox) Command(ctx context.Context, name string, args ...string) (*exec.Cmd, error) {
+	if s == nil {
+		s = &Sandbox{}
+	}
+	cmd, err := s.command(ctx, name, args...)
+	if err == nil {
+		cmd.Env = Environment()
+	}
+	return cmd, err
+}
+
+func Environment() []string {
+	env := []string{}
+	for _, k := range []string{"PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TMP", "TEMP", "SystemRoot", "COMSPEC", "PATHEXT", "USERPROFILE", "WINDIR"} {
+		if v, ok := os.LookupEnv(k); ok {
+			env = append(env, k+"="+v)
+		}
+	}
+	return env
+}
+
+func (s *Sandbox) command(ctx context.Context, name string, args ...string) (*exec.Cmd, error) {
 	mode := strings.TrimSpace(s.Cfg.Mode)
 	if mode == "" || mode == "off" {
 		if s.Cfg.NoNetwork {
@@ -71,6 +102,7 @@ func (s *Sandbox) Command(ctx context.Context, name string, args ...string) (*ex
 		if s.Cfg.Require {
 			return nil, fmt.Errorf("sandbox required (mode=%s) but no OS sandbox backend available on %s", mode, runtime.GOOS)
 		}
+		slog.Warn("running without requested sandbox", "mode", mode, "os", runtime.GOOS)
 		return exec.CommandContext(ctx, name, args...), nil
 	}
 
@@ -83,7 +115,7 @@ func (s *Sandbox) Command(ctx context.Context, name string, args ...string) (*ex
 		bwrapArgs := s.buildBwrapArgs(mode, name, args)
 		return exec.CommandContext(ctx, "bwrap", bwrapArgs...), nil
 	default:
-		return exec.CommandContext(ctx, name, args...), nil
+		return nil, fmt.Errorf("unknown sandbox backend %q", st.Backend)
 	}
 }
 
@@ -131,14 +163,18 @@ func (s *Sandbox) buildSeatbeltProfile(mode string) string {
 
 func (s *Sandbox) buildBwrapArgs(mode, name string, args []string) []string {
 	out := []string{
-		"--ro-bind", "/", "/",
-		"--dev", "/dev",
-		"--proc", "/proc",
-		"--tmpfs", "/tmp",
-		"--die-with-parent",
+		"--unshare-pid", "--unshare-ipc", "--new-session", "--die-with-parent",
+		"--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
 	}
-	if mode == "workspace-write" && s.Workspace != "" {
-		out = append(out, "--bind", s.Workspace, s.Workspace)
+	for _, dir := range []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc/ssl", "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/ld.so.cache", "/etc/passwd", "/etc/group"} {
+		out = append(out, "--ro-bind-try", dir, dir)
+	}
+	if s.Workspace != "" {
+		flag := "--ro-bind"
+		if mode == "workspace-write" {
+			flag = "--bind"
+		}
+		out = append(out, flag, s.Workspace, s.Workspace)
 	}
 	for _, root := range s.Cfg.WriteRoots {
 		r := config.ExpandHome(root)
@@ -149,7 +185,15 @@ func (s *Sandbox) buildBwrapArgs(mode, name string, args []string) []string {
 	if s.Cfg.NoNetwork {
 		out = append(out, "--unshare-net")
 	}
-	out = append(out, "--", name)
+	if home, err := os.UserHomeDir(); err == nil {
+		for _, dir := range []string{".ssh", ".aws", ".gnupg", ".config/goru"} {
+			path := filepath.Join(home, dir)
+			if _, err := os.Stat(path); err == nil {
+				out = append(out, "--tmpfs", path, "--remount-ro", path)
+			}
+		}
+	}
+	out = append(out, "--", "prlimit", "--nofile=1024", "--fsize=536870912", "--cpu=600", "--", name)
 	out = append(out, args...)
 	return out
 }

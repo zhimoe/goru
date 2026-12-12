@@ -3,7 +3,8 @@ package coding
 import (
 	"context"
 	"fmt"
-	"os/exec"
+	"github.com/zhimoe/goru/internal/proc"
+	"github.com/zhimoe/goru/internal/workspace"
 	"strings"
 
 	"github.com/zhimoe/goru/internal/protocol"
@@ -14,13 +15,21 @@ import (
 func RegisterGitAndPlan(reg *tools.Registry, opts Options) {
 	ws := opts.Workspace
 	runGit := func(ctx context.Context, args ...string) (string, error) {
-		cmd := exec.CommandContext(ctx, "git", args...)
-		cmd.Dir = ws
-		out, err := cmd.CombinedOutput()
+		cmd, err := opts.Sandbox.Command(ctx, "git", args...)
 		if err != nil {
-			return "", fmt.Errorf("git %s: %v\n%s", strings.Join(args, " "), err, string(out))
+			return "", err
 		}
-		return string(out), nil
+		proc.ConfigureGroup(cmd)
+		cmd.Dir = ws
+		buf := proc.NewBoundedBuffer(0)
+		cmd.Stdout = buf
+		cmd.Stderr = buf
+		err = cmd.Run()
+		out := buf.String()
+		if err != nil {
+			return "", fmt.Errorf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+		return out, nil
 	}
 
 	reg.Register(&tools.FuncTool{
@@ -77,10 +86,11 @@ func RegisterGitAndPlan(reg *tools.Registry, opts Options) {
 
 	reg.Register(&tools.FuncTool{
 		ToolName: "git_commit",
-		ToolDesc: "Stage all changes (or specified paths) and create a git commit.",
+		ToolDesc: "Commit staged changes only. With paths, stage and commit only those literal workspace paths.",
 		ToolParams: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
+				"paths":   map[string]any{"type": "array", "minItems": 1, "items": map[string]any{"type": "string"}},
 				"message": map[string]any{"type": "string", "description": "Commit message"},
 			},
 			"required": []string{"message"},
@@ -92,8 +102,29 @@ func RegisterGitAndPlan(reg *tools.Registry, opts Options) {
 			if strings.TrimSpace(msg) == "" {
 				return "", fmt.Errorf("commit message is required")
 			}
-			if _, err := runGit(ctx, "add", "-A"); err != nil {
-				return "", err
+			if raw, exists := args["paths"]; exists {
+				list, _ := raw.([]any)
+				if names, ok := raw.([]string); ok {
+					for _, name := range names {
+						list = append(list, name)
+					}
+				}
+				if len(list) == 0 {
+					return "", fmt.Errorf("paths must be a non-empty array")
+				}
+				var paths []string
+				for _, v := range list {
+					path, _ := v.(string)
+					rel, err := workspace.Relative(ws, path)
+					if err != nil || rel == "." {
+						return "", fmt.Errorf("invalid commit path %q", path)
+					}
+					paths = append(paths, rel)
+				}
+				if _, err := runGit(ctx, append([]string{"--literal-pathspecs", "add", "--"}, paths...)...); err != nil {
+					return "", err
+				}
+				return runGit(ctx, append([]string{"--literal-pathspecs", "commit", "--only", "-m", msg, "--"}, paths...)...)
 			}
 			return runGit(ctx, "commit", "-m", msg)
 		},

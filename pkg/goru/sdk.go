@@ -3,6 +3,7 @@ package goru
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"net/http"
 
 	"github.com/zhimoe/goru/internal/core/engine"
@@ -228,11 +229,11 @@ func New(ctx context.Context, opts Options) (*Agent, error) {
 }
 
 // RegisterTool adds a custom Go tool to the embedded agent.
-func (a *Agent) RegisterTool(t Tool) {
+func (a *Agent) RegisterTool(t Tool) error {
 	if t == nil {
-		return
+		return fmt.Errorf("nil tool")
 	}
-	a.rt.Registry.Register(toolAdapter{inner: t})
+	return a.rt.Registry.Register(toolAdapter{inner: t})
 }
 
 // RunTurn executes a prompt in sessionID, streaming events to emit.

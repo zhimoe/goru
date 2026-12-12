@@ -118,7 +118,13 @@ func (m *Manager) PromptSummary() string {
 
 // RegisterTool registers the `load_skill` tool in the tool registry.
 func (m *Manager) RegisterTool(reg *tools.Registry) {
-	reg.Register(&tools.FuncTool{
+	for _, t := range m.Tools() {
+		reg.Register(t)
+	}
+}
+func (m *Manager) Tools() []*tools.FuncTool {
+	var list []*tools.FuncTool
+	list = append(list, &tools.FuncTool{
 		ToolName: "load_skill",
 		ToolDesc: "Load the full SKILL.md instructions for an available skill by name.",
 		ToolParams: map[string]any{
@@ -139,7 +145,7 @@ func (m *Manager) RegisterTool(reg *tools.Registry) {
 			return fmt.Sprintf("# Skill: %s\nPath: %s\nRead bundled text with read_skill_resource using a path relative to this skill directory.\n\n%s", s.Name, s.Path, s.Body), nil
 		},
 	})
-	reg.Register(&tools.FuncTool{
+	list = append(list, &tools.FuncTool{
 		ToolName: "read_skill_resource",
 		ToolDesc: "Read a UTF-8 reference, template, or script as text from a discovered skill package.",
 		ToolParams: map[string]any{
@@ -163,6 +169,7 @@ func (m *Manager) RegisterTool(reg *tools.Registry) {
 			return readSkillText(filepath.Dir(s.Path), resource)
 		},
 	})
+	return list
 }
 
 func readSkillText(dir, resource string) (string, error) {
