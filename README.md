@@ -22,7 +22,7 @@ Goru is a single-repo, pure-Go (`CGO_ENABLED=0`) Agent platform that powers two 
   - Project trust gating (`goru trust`), best-effort redaction of event text and audit details, `<untrusted-data>` taint framing, and an append-only SQLite **Security Audit Log** (`goru audit` / `GET /api/v1/audit`).
 - **Embedded Web Terminal Chat UI**: Served directly from `goru serve` via `go:embed` with live WebSocket streaming, diff approval cards, session sidebar, `/doctor`, `/audit`, and `/mode`.
 
-Known credentials are scrubbed from trace inputs, tool argument values, audit details and oversized tool output before it is spilled. Event redaction works per chunk and may miss split secrets. Raw session history, uploads and published artifacts retain their contents. Treat these files and records as sensitive. Run one service instance per trusted workspace. Do not share a service token across tenants.
+Known credentials are scrubbed from trace inputs, tool argument values, audit details and oversized tool output before it is spilled. Text and thinking streams buffer possible credential fragments separately. A pending credential over 16 KiB suppresses the remaining channel for that model response. Redaction is best effort. Raw session history, uploads and published artifacts retain their contents. Treat these files and records as sensitive. Run one service instance per trusted workspace. A local process lock prevents duplicate SQLite workers for the same workspace and database. Do not share a service token across tenants.
 
 ## Workspace and configuration
 
@@ -81,6 +81,10 @@ See the [Office MCP example and file API](docs/runtime-roadmap.md#文件与月�
 - [GUI Kernel Roadmap](docs/gui-kernel-plan.md) tracks desktop integration work.
 - [Coding and Cloud capabilities](docs/项目目标与架构.md) tracks current features and acceptance scenarios.
 - [Engineering TODO](TODO.md) tracks outstanding engineering findings, acceptance criteria, and verification results.
+
+## Embedded Go SDK
+
+The [Go client](pkg/goru/sdk.go) supports session creation and lookup, message history, branching, compaction, rewind and diagnostics. Set `EnableFiles` and keep built-in tools enabled for uploads, artifact listing and downloads. See the [external module test](pkg/goru/sdk_test.go) for a complete example.
 
 ## Python Web App Glue SDK
 

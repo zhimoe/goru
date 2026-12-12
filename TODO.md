@@ -21,9 +21,10 @@
 
 ### 验收边界
 
-- 以上包含运行测试、参数构造检查和代码路径检查。Linux 与 Windows 仅交叉构建，仍需 Linux 原生 bwrap、Windows 打包及进程树验证。Windows 当前没有 OS 沙箱后端。
-- 浏览器测试使用替身。真实 Chrome 的重定向、私网出口、下载和远端浏览器要在部署网络中验收。未启用真实付费模型，价格仅作预算估算，远端 MCP 长连接故障恢复仍需实测。
-- 服务按单实例、单受信任工作区设计。同一令牌能访问该工作区所有会话。禁止互不信任的租户共用实例。独立进程 Worker、跨实例交互路由、原生 Windows 隔离属于后续部署能力。
+- [原生沙箱回归](internal/sandbox/native_test.go)在 macOS arm64 和隔离的 Debian 12 arm64 虚拟机通过。实测修复了 Seatbelt 对共享临时目录的越界写入，以及 HOME 为符号链接时凭据目录可读写的问题。Linux 还验证了网络命名空间和文件描述符限制。Docker 默认环境曾拒绝创建命名空间，安装二进制本身不足以确认可用。
+- Windows 目前没有文件和网络隔离后端。保留默认拒绝，CI 要求执行缺失后端测试。本机仅交叉构建，未验收 Windows 原生运行或进程树清理。
+- [真实浏览器脚本](scripts/test-chrome.sh)在 macOS 使用独立配置的 Chrome 与 agent-browser 0.45.0，通过本地重定向、正文、截图和关闭测试。Seatbelt 限制客户端，Chrome 独立启动。直接从受限客户端派生桌面 Chrome 时创建套接字失败。生产出口、下载和托管浏览器仍需独立验证。
+- Worker 保留进程内执行。两个服务曾能同时接管同一工作区与数据库，现由进程锁拒绝重复启动。一个令牌可访问实例内的全部会话。互不信任的用户必须隔离部署，详见[部署边界](docs/runtime-roadmap.md#执行环境与验收)。
 - 复核更正：Anthropic 允许连续 user 消息，关键约束是工具调用和结果配对。基线已有 SQLite 消息、追踪、运行终态及子轮次自身的成本检查。原问题分别发生在运行态恢复和父级汇总。原有长输出预览也已限长。
 
 ## P0 数据完整性与安全边界
@@ -80,28 +81,28 @@
 - [x] T47 工具注册拒绝同名覆盖，内置工具检查冲突，扩展按所有权替换。
 - [x] T48 浏览器 stdout/stderr 合计限制 256 KiB，超限标记截断。
 
-## P2：工程质量
+## P2 工程质量
 
-- [ ] **Q01 架构边界收敛**：Engine 依赖具体 `plugins.Manager`，部分会话业务规则散落在 Transport。建议以窄接口分离钩子，集中会话业务操作。证据：`internal/core/engine/engine.go`、`internal/core/runtime/runtime.go`、`internal/transport/httpapi/server.go`。
-- [ ] **Q02 协议枚举改为命名类型**：风险等级、状态、终止原因目前接受任意字符串。建议命名类型、入口解析器、Validate 和穷举测试。证据：`internal/protocol/protocol.go`、`internal/security/policy.go`、`internal/tools/registry.go`、`pkg/goru/sdk.go`。
-- [ ] **Q03 事件 Payload 类型化**：动态 `map[string]any` 的字段漂移在编译期不可见。建议保留事件信封，引入类型化构造器与共享样例。证据：`internal/protocol/protocol.go`、`internal/core/engine/engine.go`、`internal/transport/httpapi/server.go`、`internal/transport/tui/tui.go`。
-- [ ] **Q04 拆分千行文件**：`internal/core/engine/engine.go` 和 `internal/transport/httpapi/server.go` 集中多个生命周期。建议同包拆出轮次、工具门禁、压缩、恢复、Broker、交互及传输；纯迁移阶段保持行为不变。
-- [ ] **Q05 errcheck 范围扩大**：`.golangci.yml:13-18` 仅覆盖少量文件。建议分包扩大范围，分类处理旧告警，新增关键持久化/解析/进程/网络错误遗漏阻断 CI。
-- [ ] **Q06 staticcheck 范围扩大**：`.golangci.yml:13-14` 只启用 `SA*`。建议试跑其他高价值检查，建立增量基线。
-- [ ] **Q07 CI 工具安装与缓存**：`.github/workflows/ci.yml` 每次安装固定版本工具，反馈延迟。建议缓存工具、拆分快检/race/SDK。
-- [ ] **Q08 MCP 集成测试**：`internal/mcp/manager_test.go` 目前主要覆盖风险分类和错误结果，缺少受控 MCP 服务的连接、调用、延迟激活、取消、重载、关闭测试。
-- [ ] **Q09 browser 生命周期测试**：`internal/tools/browser/browser_test.go` 只验证会话名称，未验证命令失败、取消、超时和清理。
-- [ ] **Q10 Web 工具测试**：`internal/tools/web` 没有包级测试；建议用本地 HTTP 服务模拟各提供方，覆盖正常、超时、超限、异常响应和取消。
-- [ ] **Q11 Transport 入口测试**：RPC、ACP 已有 EOF 回归，TUI 已有排队测试，headless 主要由 CLI 间接覆盖；建议共享场景，保留真实协议编解码，验证业务结果一致。
-- [ ] **Q12 Python SDK 覆盖**：`sdk/python/tests/test_sdk.py` 只有初始化/会话/诊断等基本检查；建议补执行、审批、失败、取消、并发和 HTTP 文件接口。
-- [ ] **Q13 shell 超时测试时长**：`internal/tools/coding/shell_test.go` 使用秒级超时和轮询，反馈较慢；建议事件同步与可注入计时，保留真实超时测试。
+- [x] Q01 引擎只依赖 Hooks 接口，会话删除和浏览器、命令、授权清理集中在 Runtime。
+- [x] Q02 风险、工具状态、轮次状态和终止原因使用命名类型与[枚举校验](internal/protocol/enums_test.go)。注册和策略拒绝未知风险，上游未知终止原因映射为 other。
+- [x] Q03 保持事件信封，正文、用量和工具起止事件使用[类型化构造函数](internal/protocol/payload.go)，TUI 复用正文样例。扩展事件仍可使用动态字段。
+- [x] Q04 [Engine](internal/core/engine) 按轮次、工具门禁、上下文和分支拆分。[HTTP](internal/transport/httpapi) 分离事件分发、会话、交互、轮次与流传输。
+- [x] Q05 扩大 errcheck 至存储、引擎、Web、浏览器和进程等生产代码。并发测试发现连接池四条连接中三条没有忙等待和外键约束，已改为逐连接设置，并验证八会话写入与重放。
+- [x] Q06 [Lint 配置](.golangci.yml) 在 SA 系列外新增 S1000、S1002、S1011、S1030、QF1003 和 ST1012。
+- [x] Q07 [CI](.github/workflows/ci.yml) 缓存固定版本 lint，拆分快检、race、SDK 与 Linux 原生沙箱任务。
+- [x] Q08 [本地 MCP 服务](internal/mcp/integration_test.go)覆盖连接、调用、延迟激活、取消、重载成功与回滚、关闭。
+- [x] Q09 [浏览器生命周期](internal/tools/browser/lifecycle_test.go)覆盖命令失败、取消、超时和关闭，保留取消原因。
+- [x] Q10 [Web 回归](internal/tools/web/web_test.go)覆盖四个搜索提供方。修复非成功状态、超限和错误 JSON 被当作结果返回。
+- [x] Q11 [RPC、ACP 和 headless](internal/transport/rpc/eof_test.go)共享模型及持久化断言，[TUI](internal/transport/tui/queue_test.go)校验按键审批顺序与正文显示。
+- [x] Q12 [Python SDK](sdk/python/tests/test_http.py)用本地模型服务覆盖并发执行、审批与拒绝、取消、错误、文件、重启与重复启动。
+- [x] Q13 [Shell 测试](internal/tools/coding/shell_test.go)以完成通知替代轮询，缩短后台超时，保留真实前台超时。
 
-## P3：洁净度
+## P3 洁净度
 
-- [ ] **Q14 `WithSessionID` 未使用**：`internal/core/runtime/runtime.go:122-125` 只在文件内声明；确认兼容性后统一 `TurnContext`。
-- [ ] **Q15 未使用的事件常量**：`internal/protocol/protocol.go:18,26,29` 的 `tool_call_progress`、`subagent_update`、`audit` 仅见声明。建议标注预留或按兼容策略废弃。
-- [ ] **Q17 机械步骤注释重复**：`internal/core/engine/engine.go` 中多处编号步骤注释重复实现；建议提取具名函数，仅保留决策原因及契约。
-- [ ] **Q18 脱敏出口回归**：事件、trace、audit、spill 和流式分段分别有脱敏逻辑，但缺少同一组敏感值的系统回归；README 已说明流式分片可能漏掉被拆分的密钥。建议表驱动覆盖对象、数组、分段文本、错误和长输出。
+- [x] Q14 删除未使用的 WithSessionID，会话身份由 turnContext 传递。
+- [x] Q15 标注 tool_call_progress、subagent_update 和 audit 为预留事件。
+- [x] Q17 删除重复编号注释，拆分执行与工具生命周期。
+- [x] Q18 [引擎回归](internal/core/engine/engine_test.go)覆盖嵌套参数、审计、追踪、长输出、错误及跨分片正文和思考流。原始会话和产物仍需按敏感数据保护。
 
 ## P5：能力缺口（已核实，非缺陷）
 
@@ -111,15 +112,15 @@
 |---|---|---|
 | 代码理解与编辑 | 缺 LSP、Tree-sitter/AST、多文件原子 Patch/Unified Diff、Git worktree/PR | 代码中均无实现；`internal/diff` 只用于审批预览，不负责应用 |
 | 终端与执行 | 缺 PTY、实时 stdout/stderr 流式推送、Windows 原生沙箱 | `run_command` 只有结束后的有界输出和后台轮询；无 PTY/流式事件；Windows 无沙箱 |
-| 记忆与检索 | 缺跨会话长期记忆、语义/混合索引、BM25 工具发现 | 只有会话内 SQLite 历史 + 压缩摘要；`tool_search` 已支持多词匹配 |
+| 记忆与检索 | 缺跨会话长期记忆、语义/混合索引 | 只有会话内 SQLite 历史 + 压缩摘要；`tool_search` 已支持多词匹配与授权范围内的 BM25 排序 |
 | MCP 与扩展 | 缺 Resources/Prompts/Roots/Sampling/Elicitation、`tools/list_changed`、OAuth 2.1、插件 Manifest/权限/版本 | `internal/mcp/manager.go` 只做 `ListTools` 和静态 Header；插件只有 JS/TS 文件与 `PluginInfo` |
-| 多模态与业务闭环 | 缺通用资源块；缺内置 DOCX/XLSX/PPTX/PDF 解析；缺浏览器自动回收/人工接管；缺定时任务 | 工具已支持文本与图片；Go 侧无 Office 解析；browser 只有手动 `close`；无调度器 |
-| 模型与可观测性 | 缺 Gemini/Bedrock/Vertex、OTel/Prometheus、多租户/RBAC/审计导出、Go SDK 会话/回退/产物接口 | Provider 只有 Anthropic/DeepSeek/OpenAI-compatible；无 OTel/Prometheus；无租户/RBAC；`pkg/goru` 对外操作只有 `RunTurn`/`Steer`/`Cancel`/`Close` 等，缺会话、回退和产物管理 |
+| 多模态与业务闭环 | 缺通用资源块；缺内置 DOCX/XLSX/PPTX/PDF 解析；缺浏览器人工接管；缺定时任务 | 工具已支持文本与图片；Go 侧无 Office 解析；浏览器在会话删除和运行时关闭时回收；无调度器 |
+| 模型与可观测性 | 缺 Gemini/Bedrock/Vertex、OTel/Prometheus、多租户/RBAC/审计导出 | Provider 只有 Anthropic/DeepSeek/OpenAI-compatible；无 OTel/Prometheus；无租户/RBAC；Go SDK 已支持会话、回退和产物 |
 
 补充说明：
 
 - `examples/office/server.py` 并非只能处理 CSV：它以 CSV 为输入生成 XLSX 和 DOCX。review 说“仅有一个 CSV 示例”在“示例数量”上成立，但低估了示例能力；真正缺的是 Go 内置的 Office 文档解析/预览。
-- 多租户/工作区隔离是已声明的部署边界（README 和双模清单均写明“一个实例、一个受信任工作区”“Sessions share a workspace”），不是隐藏缺陷。
+- 多租户/工作区隔离是已声明的部署边界（README 和运行时路线图写明“一个实例、一个受信任工作区”“Sessions share a workspace”），不是隐藏缺陷。
 
 ## 历史审计已关闭项
 

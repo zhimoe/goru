@@ -12,7 +12,7 @@
 | 能力模块 | 现有能力 | 桌面集成缺口 |
 | :--- | :--- | :--- |
 | 长驻服务与双向控制 | `goru serve` 提供 HTTP、SSE、WebSocket、轮中插话、取消、审批和提问。SSE 和同源 WebSocket 支持续传，状态接口提供待处理交互。`goru rpc` 提供双向 stdio JSON-RPC 2.0。 | 会话内多消息排队、桌面壳的 Origin 配置。 |
-| Go SDK | `pkg/goru` 支持自定义模型 provider、工具注册、运行轮次、插话和取消，可从外部 Go 模块使用。 | 会话与消息查询、回退、提问回调、逐轮配置及诊断接口。 |
+| Go SDK | `pkg/goru` 支持自定义模型 provider、工具注册、运行轮次、插话和取消，可从外部 Go 模块使用。 | 提问回调、回退预览和逐轮配置。 |
 | OS 沙箱与脱敏 | macOS 支持 Seatbelt，Linux 支持 bubblewrap。显式请求网络隔离时，命令要求可用的 OS 沙箱。工具输出支持凭据脱敏。 | Windows 进程树管理和 OS 沙箱后端。 |
 | 文件快照与回退 | 内置文件工具记录快照，单个文件版本的 blob 上限为 8 MiB。HTTP `/api/v1/sessions/{id}/rewind` 和 RPC `session.rewind` 在所需文件全部恢复后移动会话头。 | 大文件存储、命令修改覆盖、快照列表、Diff 预览及选择性回退。 |
 | MCP 授权与工具发现 | Streamable HTTP 支持静态请求头，`tool_search` 支持延迟发现。 | OAuth 2.1、PKCE、动态客户端注册、令牌刷新及 GUI 授权流程。 |
@@ -51,7 +51,7 @@
 - [ ] **突破 8 MiB 限制，改为内容寻址外置文件存储（CAS）**（`internal/store/`, `internal/core/engine/files.go`）
   - [ ] 将大文件快照（如 `> 512KB`）改为流式 SHA-256 写入 `~/.local/share/goru/blobs/<aa>/<bb>/<sha256>`，SQLite 仅存元数据与引用，支持可配置单文件上限（默认提升至 `100MB`）与总容量配额（如 `2GB` LRU 清理）。
   - [x] 新快照记录文件权限位，回退时恢复。旧快照缺少权限位时使用当前文件权限或 0600。
-- [ ] **增强 Rewind 能力与 GUI 预览接口**（`internal/core/engine/files.go`, `internal/transport/httpapi/server.go`, `internal/transport/rpc/rpc.go`）
+- [ ] **增强 Rewind 能力与 GUI 预览接口**（`internal/core/engine/files.go`, `internal/transport/httpapi/sessions.go`, `internal/transport/rpc/rpc.go`）
   - [ ] 新增 `ListCheckpoints(sessionID)`：按消息/轮次汇总受影响文件列表、变更类型（新增/修改/删除）与大小。
   - [ ] 新增 `PreviewRewind(sessionID, targetMsgID)`：返回将要恢复/删除的文件清单及文本文件 Unified Diff。
   - [ ] 扩展 `Rewind` 选项：支持 `files_only`（仅恢复文件不回退对话历史）、`paths`（单文件/部分文件选择性回滚）。
@@ -65,15 +65,15 @@
 
 > 目的：防止面向普通用户的 GUI 出现死循环、意外高额账单，以及支持结构化办公表单/数据提取。
 
-- [ ] **CLI 与 API 透传预算覆盖参数**（`internal/cli/cli.go`, `internal/core/engine/engine.go`, `internal/transport/httpapi/server.go`, `internal/transport/rpc/rpc.go`）
+- [ ] **CLI 与 API 透传预算覆盖参数**（`internal/cli/cli.go`, `internal/core/engine/engine.go`, `internal/transport/httpapi/sessions.go`, `internal/transport/rpc/rpc.go`）
   - [ ] 在 `commonFlags` / `runHeadless` 新增 `--max-cost`、`--max-turns`、`--timeout`。
   - [ ] 在 `engine.TurnInput` 新增 `MaxCostUSD`、`TimeoutSec` 字段，并透传到 `POST /api/v1/sessions/{id}/prompt` 和 RPC `turn.run`。
-- [ ] **会话级预算与熔断预警**（`internal/core/engine/engine.go`, `internal/store/`）
+- [ ] **会话级预算与熔断预警**（`internal/core/engine/run.go`, `internal/store/`）
   - [ ] 累计并持久化每个 Session 的 `total_cost_usd` 与 `total_tokens`，支持配置“单轮上限 + 单会话上限”。
   - [ ] 当消耗达到阈值（如 80%）时发送 `budget_warning` 事件，触及上限时发送结构化 `budget_exceeded` 事件（含原因与当前花费），便于 GUI 弹窗提示用户选择“继续追加预算”或“停止”。
-- [ ] **跨入口 JSON Schema 校验与自愈重试**（`internal/transport/headless/headless.go`, `internal/core/engine/engine.go`）
+- [x] **跨入口 JSON Schema 校验与自愈重试**（`internal/transport/headless/headless.go`, `internal/core/engine/run.go`）
   - [x] Headless 已接入 github.com/google/jsonschema-go，校验失败返回错误。
-  - [ ] 将 `OutputSchema` 下沉到 `engine.TurnInput`，使 HTTP/RPC/Go SDK 均可使用结构化输出；校验失败时支持自动将校验错误反馈给模型进行有限次（默认 1~2 次）修正重试。
+  - [x] 将 `OutputSchema` 下沉到 `engine.TurnInput`，使 HTTP/RPC/Go SDK 均可使用结构化输出；首次校验失败时向模型反馈错误并重试一次。
 
 ---
 
@@ -83,7 +83,7 @@
 
 - [ ] **区分 `steer`（立即插话）与 `queue`（排队等待）**（`internal/core/engine/engine.go`, `internal/transport/httpapi/server.go`, `internal/transport/rpc/rpc.go`）
   - [ ] 当会话正在执行时，允许前端提交排队消息（`POST /api/v1/sessions/{id}/queue` 或 `prompt` 带 `mode: "queue" | "steer"`），当前 turn 结束后自动按 FIFO 顺序拉起下一条，并支持查看/取消队列中的消息。
-- [ ] **断线重连与待审批状态恢复**（`internal/transport/httpapi/server.go`）
+- [ ] **断线重连与待审批状态恢复**（`internal/transport/httpapi/broker.go`）
   - [x] `GET /api/v1/sessions/{id}/state` 返回 `busy`、`pending_approvals`、`pending_asks`、`last_seq` 和运行摘要。
   - [x] WebSocket 接受内存缓冲的续传游标。
   - [ ] 在状态接口展示排队的消息。近期事件已经持久化并支持跨重启重放。
@@ -111,10 +111,11 @@
 > 目的：若 GUI 采用 Go（如 Wails）构建，可直接进程内嵌入而无需起子进程。
 
 - [ ] 在 `pkg/goru/sdk.go` 补充暴露：
-  - [ ] `EnsureSession` / `ListSessions` / `ListMessages`
-  - [ ] `Rewind` / `PreviewRewind` / `Fork` / `Compact`
+  - [x] `EnsureSession` / `ListSessions` / `ListMessages`
+  - [ ] `PreviewRewind`
+  - [x] `Rewind` / `Fork` / `Compact`
   - [ ] `AskHook` 与 `TurnOptions`（`MaxTurns`、`MaxCostUSD`、`TimeoutSec`、`OutputSchema`、`Images`）
-  - [ ] `Doctor()` 与 `MCPStatus()`
+  - [x] `Doctor()` 与 `MCPStatus()`
 
 ---
 
