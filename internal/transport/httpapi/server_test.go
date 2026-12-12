@@ -35,7 +35,7 @@ func TestHTTPAPISessionPromptWebUIAndAuth(t *testing.T) {
 	rt, err := runtime.New(t.Context(), runtime.Options{
 		Workspace:      t.TempDir(),
 		InMemoryStore:  true,
-		ApprovalMode:   "full-auto",
+		ApprovalMode:   "yolo",
 		DisableMCP:     true,
 		CustomProvider: echoProvider{},
 	})
@@ -158,8 +158,8 @@ func TestHTTPAPISessionPromptWebUIAndAuth(t *testing.T) {
 	if res.StatusCode != http.StatusBadRequest {
 		t.Fatalf("POST /api/v1/mode invalid expected 400, got %d body=%q", res.StatusCode, snippet(out))
 	}
-	if rt.Policy.Mode() != "full-auto" {
-		t.Fatalf("policy mode changed on invalid SetMode: got %q, want full-auto", rt.Policy.Mode())
+	if rt.Policy.Mode() != "yolo" {
+		t.Fatalf("policy mode changed on invalid SetMode: got %q, want yolo", rt.Policy.Mode())
 	}
 }
 
@@ -725,10 +725,10 @@ func TestSessionSettingsSnapshotAndLimits(t *testing.T) {
 		h.ServeHTTP(w, httptest.NewRequest(method, "/api/v1/"+path, strings.NewReader(body)))
 		return w
 	}
-	if w := call("POST", "mode", `{"session_id":"a","mode":"read-only"}`); w.Code != 200 {
+	if w := call("POST", "mode", `{"session_id":"a","mode":"plan"}`); w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	if rt.Policy.SessionMode("b") == "read-only" || rt.Policy.SessionMode("a") != "read-only" {
+	if rt.Policy.SessionMode("b") == "plan" || rt.Policy.SessionMode("a") != "plan" {
 		t.Fatal("global mode leak")
 	}
 	broker := srv.brokerFor("a")

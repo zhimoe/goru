@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"uuid"
 
+	"github.com/zhimoe/goru/internal/config"
 	"github.com/zhimoe/goru/internal/protocol"
 	"github.com/zhimoe/goru/internal/store"
 	"github.com/zhimoe/goru/internal/tools"
@@ -23,7 +24,7 @@ var ErrInvalidFilename = errors.New("expected a plain filename")
 
 func (r *Runtime) Upload(ctx context.Context, sid, name string, data []byte) (protocol.Artifact, error) {
 	var a protocol.Artifact
-	if !r.filesEnabled || r.Policy.SessionMode(sid) == "read-only" {
+	if !r.filesEnabled || config.IsReadOnlyMode(r.Policy.SessionMode(sid)) {
 		return a, os.ErrPermission
 	}
 	if _, err := r.Store.GetSession(ctx, sid); err != nil {

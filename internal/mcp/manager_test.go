@@ -70,7 +70,7 @@ func TestClassifyToolRiskAndReadOnlyGate(t *testing.T) {
 		},
 	}
 
-	roPolicy := security.NewPolicyEngine(t.TempDir(), config.PermissionsConfig{Mode: "read-only"})
+	roPolicy := security.NewPolicyEngine(t.TempDir(), config.PermissionsConfig{Mode: "plan"})
 	askPolicy := security.NewPolicyEngine(t.TempDir(), config.PermissionsConfig{Mode: "ask"})
 
 	for _, tc := range cases {
@@ -84,10 +84,10 @@ func TestClassifyToolRiskAndReadOnlyGate(t *testing.T) {
 			}
 			roDec, _ := roPolicy.Evaluate("s1", "mcp__srv__"+tc.tool.Name, gotRisk, nil)
 			if tc.wantReadOnlyOK && roDec != security.DecisionAllow {
-				t.Fatalf("read-only policy expected allow, got %s", roDec)
+				t.Fatalf("plan policy expected allow, got %s", roDec)
 			}
 			if !tc.wantReadOnlyOK && roDec != security.DecisionDeny {
-				t.Fatalf("read-only policy expected deny for risk=%s (requireConfirm=%v), got %s", gotRisk, tc.requireConfirm, roDec)
+				t.Fatalf("plan policy expected deny for risk=%s (requireConfirm=%v), got %s", gotRisk, tc.requireConfirm, roDec)
 			}
 			askDec, _ := askPolicy.Evaluate("s1", "mcp__srv__"+tc.tool.Name, gotRisk, nil)
 			if askDec != tc.wantAskDecision {

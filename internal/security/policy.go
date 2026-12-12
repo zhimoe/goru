@@ -192,8 +192,8 @@ func (p *PolicyEngine) EvaluateMode(mode, sessionID, toolName, riskLevel string,
 	}
 
 	// 4. Hard read-only mode boundary overrides ask/allow rules for mutating/exec tools.
-	if mode == "read-only" && !IsReadOnlyAllowed(riskLevel) {
-		return DecisionDeny, "read-only mode blocks mutating/exec tools"
+	if config.IsReadOnlyMode(mode) && !IsReadOnlyAllowed(riskLevel) {
+		return DecisionDeny, "plan mode blocks mutating/exec tools"
 	}
 
 	// 5. Explicit ask > allow rules.
@@ -215,14 +215,14 @@ func (p *PolicyEngine) EvaluateMode(mode, sessionID, toolName, riskLevel string,
 
 	// Mode-based evaluation.
 	switch mode {
-	case "full-auto", "yolo":
-		return DecisionAllow, "full-auto mode"
-	case "read-only":
+	case "yolo":
+		return DecisionAllow, "yolo mode"
+	case "plan":
 		if IsReadOnlyAllowed(riskLevel) {
-			return DecisionAllow, "read-only mode allows read tools"
+			return DecisionAllow, "plan mode allows read tools"
 		}
-		return DecisionDeny, "read-only mode blocks mutating/exec tools"
-	case "auto-edit":
+		return DecisionDeny, "plan mode blocks mutating/exec tools"
+	case "auto":
 		if riskLevel == protocol.RiskRead || riskLevel == protocol.RiskWrite {
 			// Still ask if any write target (source or destination) is outside workspace.
 			if riskLevel == protocol.RiskWrite {
@@ -232,7 +232,7 @@ func (p *PolicyEngine) EvaluateMode(mode, sessionID, toolName, riskLevel string,
 					}
 				}
 			}
-			return DecisionAllow, "auto-edit mode"
+			return DecisionAllow, "auto mode"
 		}
 		if p.hasSessionGrant(sessionID, toolName, args) {
 			return DecisionAllow, "session grant"
@@ -240,7 +240,7 @@ func (p *PolicyEngine) EvaluateMode(mode, sessionID, toolName, riskLevel string,
 		if skipDefault {
 			return DecisionAllow, "tool confirmation disabled"
 		}
-		return DecisionAsk, "exec requires approval in auto-edit mode"
+		return DecisionAsk, "exec requires approval in auto mode"
 	default: // "ask"
 		if riskLevel == protocol.RiskRead {
 			return DecisionAllow, "read-only tool"

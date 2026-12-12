@@ -12,6 +12,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/zhimoe/goru/internal/config"
 	"github.com/zhimoe/goru/internal/llm"
 
 	"github.com/zhimoe/goru/internal/protocol"
@@ -112,7 +113,14 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 	}
 
 	state := &TurnState{ID: turnID, ModelChoice: ModelChoice{prov, provName, model}, Send: send, usage: &trace.Usage, limit: e.cfg.Agent.MaxCostUSD, Mode: e.policy.SessionMode(sessID)}
-	if state.Mode != "read-only" && in.ApprovalMode != "" {
+	if in.ApprovalMode != "" {
+		mode, err := config.ParsePermissionMode(in.ApprovalMode)
+		if err != nil {
+			return protocol.TurnTrace{SessionID: sess.ID}, err
+		}
+		in.ApprovalMode = mode
+	}
+	if !config.IsReadOnlyMode(state.Mode) && in.ApprovalMode != "" {
 		state.Mode = in.ApprovalMode
 	}
 	if parent := CurrentTurn(ctx); parent != nil {
@@ -154,6 +162,9 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 
 	if in.SystemExtra != "" {
 		sysPrompt = sysPrompt + "\n\n" + in.SystemExtra
+	}
+	if block := runtimePromptBlock(state.Mode, e.cfg.Sandbox.Mode, in.ReadOnly); block != "" {
+		sysPrompt = sysPrompt + "\n\n" + block
 	}
 
 	if schema != nil {
@@ -444,4 +455,26 @@ func (e *Engine) finishTurn(ctx context.Context, trace protocol.TurnTrace, send 
 		})
 	}
 	return trace, err
+}
+
+// runtimePromptBlock tells the model which approval/sandbox rules are active.
+// It is descriptive only; enforcement remains in PolicyEngine and the tool gate.
+func runtimePromptBlock(mode, sandbox string, readOnly bool) string {
+	mode = cmp.Or(mode, "ask")
+	desc := config.PermissionModeDescription(mode)
+	if desc == "" {
+		desc = "Use the configured approval policy."
+	}
+	sandbox = cmp.Or(sandbox, "off")
+	var b strings.Builder
+	b.WriteString("# Runtime context\n")
+	fmt.Fprintf(&b, "Permission mode: %s — %s\n", mode, desc)
+	fmt.Fprintf(&b, "Sandbox: %s.\n", sandbox)
+	if readOnly || config.IsReadOnlyMode(mode) {
+		b.WriteString("Read-only turn: yes. Do not request mutating or exec tools.\n")
+	} else {
+		b.WriteString("Read-only turn: no.\n")
+	}
+	b.WriteString("The runtime enforces these rules. Do not attempt to bypass approvals, deny rules, or protected paths.\n")
+	return b.String()
 }

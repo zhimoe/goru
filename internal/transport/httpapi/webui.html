@@ -73,7 +73,7 @@
     <div id="pending" aria-label="Pending approvals and questions"></div>
     <div class="composer">
       <span class="prompt-sym">goru&gt;</span>
-      <input id="input" placeholder="Ask anything, /help, /mode auto-edit, /audit, or press Enter..." autocomplete="off">
+      <input id="input" placeholder="Ask anything, /help, /mode auto, /audit, or press Enter..." autocomplete="off">
       <button class="btn btn-always" onclick="sendInput()">Send</button>
     </div>
     <div class="status">
@@ -474,7 +474,7 @@ async function runSlash(cmd) {
   } else if (parts[0] === '/clear') {
     document.getElementById('output').innerHTML = '';
   } else if (parts[0] === '/help') {
-    appendLine('msg-think', 'Commands: /doctor, /audit, /mode <ask|auto-edit|read-only|full-auto>, /clear, /help');
+    appendLine('msg-think', 'Commands: /doctor, /audit, /mode <ask|auto|plan|yolo>, /clear, /help');
   }
 }
 

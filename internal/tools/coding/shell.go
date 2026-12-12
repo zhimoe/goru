@@ -129,7 +129,7 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 
 	reg.MustRegister(&tools.FuncTool{
 		ToolName: "run_command",
-		ToolDesc: "Execute a shell command inside the workspace (respecting active OS sandbox). Supports optional timeout_sec and background.",
+		ToolDesc: "Execute a shell command inside the workspace (respecting the active OS sandbox). Foreground by default; use background=true only for servers, watchers, or commands that do not finish. Supports optional timeout_sec.",
 		ToolParams: map[string]any{
 			"type": "object",
 			"properties": map[string]any{

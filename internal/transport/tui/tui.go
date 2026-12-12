@@ -52,7 +52,7 @@ var slashCommands = []slashCommand{
 	{"login", "", "Connect DeepSeek, OpenAI, or an OpenAI-compatible provider"},
 	{"model", "[provider] [model]", "Show or switch the active model"},
 	{"thinking", "[level]", "Set reasoning effort for this model"},
-	{"mode", "<ask|auto-edit|read-only|full-auto>", "Switch the approval mode"},
+	{"mode", "<ask|auto|plan|yolo>", "Switch the approval mode"},
 	{"expand", "[last|all|collapse]", "Expand or collapse thinking and tool output"},
 	{"compact", "", "Summarize older turns to free context"},
 	{"fork", "[title]", "Fork this session"},

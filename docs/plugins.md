@@ -101,9 +101,9 @@ goru.registerTool({
 });
 ```
 
-> **提示**：`riskLevel` 会直接参与 Goru 的权限策略引擎（`ask` / `auto-edit` / `read-only` / `full-auto`）：
-> - `"read"`：默认免审批放行，也可在只读模式下运行。
-> - `"write"` / `"exec"`：在 `ask` 模式下默认需要审批，在 `read-only` 模式下会被拒绝。审批结果会记入安全审计日志。
+> **提示**：`riskLevel` 会直接参与 Goru 的权限策略引擎（`ask` / `auto` / `plan` / `yolo`）：
+> - `"read"`：默认免审批放行，也可在 plan 模式下运行。
+> - `"write"` / `"exec"`：在 `ask` 模式下默认需要审批，在 `plan` 模式下会被拒绝。审批结果会记入安全审计日志。
 
 ### 3.2 `goru.on(eventName, handler)`
 

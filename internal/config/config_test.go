@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -22,20 +23,45 @@ func TestConfigValidateBoundsAndModes(t *testing.T) {
 		t.Fatalf("expected error mentioning agent.max_parallel_tools, got %v", err)
 	}
 
-	// Valid modes including yolo alias succeed.
-	for _, m := range []string{"", "ask", "auto-edit", "read-only", "full-auto", "yolo", "YOLO"} {
+	// Canonical modes succeed (case-insensitive); aliases do not.
+	for _, m := range []string{"", "ask", "auto", "plan", "yolo", "YOLO"} {
 		cfg = Default()
 		cfg.Permissions.Mode = m
 		if err := cfg.Validate(); err != nil {
 			t.Fatalf("expected mode %q valid, got %v", m, err)
 		}
 	}
+	for _, m := range []string{"auto-edit", "read-only", "full-auto", "turbo-mode"} {
+		cfg = Default()
+		cfg.Permissions.Mode = m
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "permissions.mode") {
+			t.Fatalf("expected %q to be rejected", m)
+		}
+	}
+}
 
-	// Invalid mode fails.
-	cfg = Default()
-	cfg.Permissions.Mode = "turbo-mode"
-	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "permissions.mode") {
-		t.Fatalf("expected invalid permissions.mode error, got %v", err)
+func TestPermissionModeCatalog(t *testing.T) {
+	if got, want := PermissionModeNames(), []string{"ask", "auto", "plan", "yolo"}; !slices.Equal(got, want) {
+		t.Fatalf("PermissionModeNames = %v, want %v", got, want)
+	}
+	if !IsReadOnlyMode("plan") {
+		t.Fatal("plan must be read-only")
+	}
+	if IsReadOnlyMode("auto") || IsReadOnlyMode("yolo") || IsReadOnlyMode("ask") {
+		t.Fatal("only plan is read-only")
+	}
+	for _, mode := range []string{"ask", "auto", "plan", "yolo"} {
+		if PermissionModeDescription(mode) == "" {
+			t.Fatalf("missing description for %q", mode)
+		}
+		if got, err := ParsePermissionMode(mode); err != nil || got != mode {
+			t.Fatalf("ParsePermissionMode(%q) = %q, %v", mode, got, err)
+		}
+	}
+	for _, old := range []string{"auto-edit", "read-only", "full-auto"} {
+		if _, err := ParsePermissionMode(old); err == nil {
+			t.Fatalf("legacy mode %q must be rejected", old)
+		}
 	}
 }
 

@@ -33,7 +33,7 @@ func newTestEngineWithSQLite(t *testing.T, ws string) (*Engine, store.Store) {
 		Config:   cfg,
 		Store:    st,
 		Registry: tools.NewRegistry(),
-		Policy:   security.NewPolicyEngine(ws, config.PermissionsConfig{Mode: "full-auto"}),
+		Policy:   security.NewPolicyEngine(ws, config.PermissionsConfig{Mode: "yolo"}),
 	})
 	return eng, st
 }
@@ -397,7 +397,7 @@ func TestAuditAndTracePersistenceUnderCancelAndFailure(t *testing.T) {
 			Model:        "m1",
 			Store:        fs,
 			Registry:     tools.NewRegistry(),
-			Policy:       security.NewPolicyEngine(ws, config.PermissionsConfig{Mode: "full-auto"}),
+			Policy:       security.NewPolicyEngine(ws, config.PermissionsConfig{Mode: "yolo"}),
 			Redactor:     redactor,
 			Auditor:      auditor,
 		})
@@ -528,7 +528,7 @@ func TestExplicitAskBeforeMCPDefaultAndRedaction(t *testing.T) {
 	e.cfg.DataDir = ws
 	e.redactor = security.NewRedactor(secret)
 	e.auditor = &security.Auditor{Store: st, Redactor: e.redactor}
-	e.policy = security.NewPolicyEngine(ws, config.PermissionsConfig{Mode: "auto-edit", Ask: []string{"lookup"}})
+	e.policy = security.NewPolicyEngine(ws, config.PermissionsConfig{Mode: "auto", Ask: []string{"lookup"}})
 	e.registry.Register(&tools.FuncTool{ToolName: "lookup", Risk: protocol.RiskExec, SkipConfirm: true, ExecuteFn: func(context.Context, map[string]any) (string, error) { return strings.Repeat("a", 42000) + secret, nil }})
 	seedTwoMessageBranch(t, st, "s")
 	nested := []string{secret}

@@ -87,7 +87,7 @@ func main() {
 	rt, err := runtime.New(ctx, runtime.Options{
 		Workspace:      cwd,
 		InMemoryStore:  true,
-		ApprovalMode:   "full-auto",
+		ApprovalMode:   "yolo",
 		DisableMCP:     true,
 		CustomProvider: &demoProvider{},
 	})

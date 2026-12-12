@@ -27,14 +27,14 @@ func (p *publisher) Stream(_ context.Context, _ llm.Request, _ func(llm.Delta)) 
 }
 
 func TestArtifactLifecycle(t *testing.T) {
-	for _, backend := range []string{"sqlite", "memory", "read-only"} {
+	for _, backend := range []string{"sqlite", "memory", "plan"} {
 		t.Run(backend, func(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("GORU_CONFIG_DIR", home)
 			t.Setenv("GORU_DATA_DIR", home)
 			dir := t.TempDir()
-			mode := "auto-edit"
-			if backend == "read-only" {
+			mode := "auto"
+			if backend == "plan" {
 				mode = backend
 			}
 			rt, err := runtime.New(t.Context(), runtime.Options{Workspace: dir, InMemoryStore: backend != "sqlite", EnableFiles: true, DisableMCP: true, ApprovalMode: mode, CustomProvider: &publisher{}})
@@ -63,7 +63,7 @@ func TestArtifactLifecycle(t *testing.T) {
 			request("", `{"id":"a"}`, 201)
 			request("", `{"id":"b"}`, 201)
 			const upload = "/a/uploads?name="
-			if mode == "read-only" {
+			if mode == "plan" {
 				request(upload+"input.csv", "data", 403)
 				return
 			}

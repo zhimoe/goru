@@ -135,7 +135,7 @@ func TestExternalSDKTurn(t *testing.T) {
 	ag, err := goru.New(t.Context(), goru.Options{
 		Workspace:      t.TempDir(),
 		InMemoryStore:  true,
-		ApprovalMode:   "full-auto",
+		ApprovalMode:   "yolo",
 		DisableMCP:     true,
 		EnableFiles:    true,
 		CustomProvider: &extProvider{},

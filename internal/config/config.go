@@ -106,7 +106,7 @@ type MCPServerConfig struct {
 
 // PermissionsConfig controls tool approval policy.
 type PermissionsConfig struct {
-	Mode            string   `json:"mode"` // "ask" | "auto-edit" | "read-only" | "full-auto"
+	Mode            string   `json:"mode"` // "ask" | "auto" | "plan" | "yolo"
 	Allow           []string `json:"allow,omitempty"`
 	Ask             []string `json:"ask,omitempty"`
 	Deny            []string `json:"deny,omitempty"`
@@ -347,19 +347,73 @@ func Load(workspace string, configPath string, trustProject bool) (Config, *Cred
 	return cfg, creds, nil
 }
 
-// ParsePermissionMode validates and normalizes a permission mode string.
-// Empty defaults to "ask"; valid modes are ask, auto-edit, read-only, full-auto, and yolo.
+// PermissionModeSpec describes one canonical permission mode.
+type PermissionModeSpec struct {
+	Name        string
+	ReadOnly    bool
+	Description string
+}
+
+// PermissionModes is the single source of truth for accepted permission modes.
+// There are deliberately no aliases: old names such as auto-edit, read-only,
+// and full-auto are rejected.
+var PermissionModes = []PermissionModeSpec{
+	{Name: "ask", Description: "Prompt before workspace writes and command execution."},
+	{Name: "auto", Description: "Auto-approve reads and workspace writes; command execution requires approval."},
+	{Name: "plan", ReadOnly: true, Description: "Read-only planning and review; writes and command execution are blocked."},
+	{Name: "yolo", Description: "Auto-approve tools; dangerous commands, deny rules, and protected paths still apply."},
+}
+
+// ParsePermissionMode validates a canonical permission mode string.
+// Empty defaults to "ask". Aliases are intentionally not accepted.
 func ParsePermissionMode(raw string) (string, error) {
 	m := strings.ToLower(strings.TrimSpace(raw))
 	if m == "" {
 		return "ask", nil
 	}
-	switch m {
-	case "ask", "auto-edit", "read-only", "full-auto", "yolo":
-		return m, nil
-	default:
-		return "", fmt.Errorf("invalid permissions.mode %q (valid: ask, auto-edit, read-only, full-auto, yolo)", raw)
+	for _, spec := range PermissionModes {
+		if spec.Name == m {
+			return m, nil
+		}
 	}
+	return "", fmt.Errorf("invalid permissions.mode %q (valid: %s)", raw, strings.Join(PermissionModeNames(), ", "))
+}
+
+// IsReadOnlyMode reports whether mode is the canonical read-only mode.
+func IsReadOnlyMode(mode string) bool {
+	m, err := ParsePermissionMode(mode)
+	if err != nil {
+		return false
+	}
+	for _, spec := range PermissionModes {
+		if spec.Name == m {
+			return spec.ReadOnly
+		}
+	}
+	return false
+}
+
+// PermissionModeDescription returns the user/model-facing description for mode.
+func PermissionModeDescription(mode string) string {
+	m, err := ParsePermissionMode(mode)
+	if err != nil {
+		return ""
+	}
+	for _, spec := range PermissionModes {
+		if spec.Name == m {
+			return spec.Description
+		}
+	}
+	return ""
+}
+
+// PermissionModeNames returns the canonical mode names in display order.
+func PermissionModeNames() []string {
+	names := make([]string, 0, len(PermissionModes))
+	for _, spec := range PermissionModes {
+		names = append(names, spec.Name)
+	}
+	return names
 }
 
 // Validate checks configuration bounds and normalizes enum fields.

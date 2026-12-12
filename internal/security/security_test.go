@@ -58,14 +58,14 @@ func TestPolicyEngine(t *testing.T) {
 
 func TestPolicyDevToolchainApproval(t *testing.T) {
 	ws := t.TempDir()
-	fullAuto := NewPolicyEngine(ws, config.PermissionsConfig{Mode: "full-auto"})
+	yoloPolicy := NewPolicyEngine(ws, config.PermissionsConfig{Mode: "yolo"})
 	for _, command := range []string{
 		"go test ./...", "go test ./... -v 2>&1", "go vet ./...", "gofmt -l . 2>/dev/null",
 		"python3 -m unittest -v 2>&1", "node --test 2>&1", "cargo test",
 		"node --version", "python3 --version", "git --version", "cargo --version",
 	} {
-		if d, reason := fullAuto.Evaluate("s1", "run_command", protocol.RiskExec, map[string]any{"command": command}); d != DecisionAllow {
-			t.Fatalf("full-auto blocked %q: %s (%s)", command, d, reason)
+		if d, reason := yoloPolicy.Evaluate("s1", "run_command", protocol.RiskExec, map[string]any{"command": command}); d != DecisionAllow {
+			t.Fatalf("yolo blocked %q: %s (%s)", command, d, reason)
 		}
 	}
 	// Interpreters, compound commands, and unknown tools still require review.
@@ -74,11 +74,11 @@ func TestPolicyDevToolchainApproval(t *testing.T) {
 		"git status && go test ./...", "go test ./... | tail -5",
 		"go test ./... > out.txt", "go run ./cmd", "rm -r -f /",
 	} {
-		if d, _ := fullAuto.Evaluate("s1", "run_command", protocol.RiskExec, map[string]any{"command": command}); d == DecisionAllow {
-			t.Fatalf("full-auto allowed review-required command %q", command)
+		if d, _ := yoloPolicy.Evaluate("s1", "run_command", protocol.RiskExec, map[string]any{"command": command}); d == DecisionAllow {
+			t.Fatalf("yolo allowed review-required command %q", command)
 		}
 	}
-	if d, _ := fullAuto.Evaluate("s1", "browser", protocol.RiskExec, map[string]any{"action": "eval"}); d != DecisionAsk {
+	if d, _ := yoloPolicy.Evaluate("s1", "browser", protocol.RiskExec, map[string]any{"action": "eval"}); d != DecisionAsk {
 		t.Fatalf("browser eval should require review, got %s", d)
 	}
 
@@ -88,11 +88,11 @@ func TestPolicyDevToolchainApproval(t *testing.T) {
 	}
 
 	explicitAsk := NewPolicyEngine(ws, config.PermissionsConfig{
-		Mode: "full-auto",
+		Mode: "yolo",
 		Ask:  []string{"run_command(go test ./...)"},
 	})
 	if d, _ := explicitAsk.Evaluate("s1", "run_command", protocol.RiskExec, map[string]any{"command": "go test ./..."}); d != DecisionAsk {
-		t.Fatalf("explicit ask rule must win in full-auto, got %s", d)
+		t.Fatalf("explicit ask rule must win in yolo, got %s", d)
 	}
 }
 
@@ -121,26 +121,26 @@ func TestPolicySessionGrantIsolation(t *testing.T) {
 
 func TestPolicyReadOnlyPrecedence(t *testing.T) {
 	pol := NewPolicyEngine(t.TempDir(), config.PermissionsConfig{
-		Mode:  "read-only",
+		Mode:  "plan",
 		Allow: []string{"write_file", "run_command"},
 		Ask:   []string{"edit_file"},
 		Deny:  []string{"read_file(secrets/**)"},
 	})
 
 	if d, _ := pol.Evaluate("s1", "write_file", protocol.RiskWrite, map[string]any{"path": "a.txt"}); d != DecisionDeny {
-		t.Fatalf("expected write_file denied in read-only mode even with allow rule, got %s", d)
+		t.Fatalf("expected write_file denied in plan mode even with allow rule, got %s", d)
 	}
 	if d, _ := pol.Evaluate("s1", "run_command", protocol.RiskExec, map[string]any{"command": "echo hi"}); d != DecisionDeny {
-		t.Fatalf("expected run_command denied in read-only mode even with allow rule, got %s", d)
+		t.Fatalf("expected run_command denied in plan mode even with allow rule, got %s", d)
 	}
 	if d, _ := pol.Evaluate("s1", "edit_file", protocol.RiskWrite, map[string]any{"path": "a.txt"}); d != DecisionDeny {
-		t.Fatalf("expected edit_file denied in read-only mode even with ask rule, got %s", d)
+		t.Fatalf("expected edit_file denied in plan mode even with ask rule, got %s", d)
 	}
 	if d, _ := pol.Evaluate("s1", "read_file", protocol.RiskRead, map[string]any{"path": "secrets/k.txt"}); d != DecisionDeny {
 		t.Fatalf("expected explicit deny rule on read_file to still apply, got %s", d)
 	}
 	if d, _ := pol.Evaluate("s1", "read_file", protocol.RiskRead, map[string]any{"path": "a.txt"}); d != DecisionAllow {
-		t.Fatalf("expected normal read_file allowed in read-only mode, got %s", d)
+		t.Fatalf("expected normal read_file allowed in plan mode, got %s", d)
 	}
 }
 
@@ -162,7 +162,7 @@ func TestPolicyMoveAndSymlinkBoundaries(t *testing.T) {
 	}
 
 	pol := NewPolicyEngine(ws, config.PermissionsConfig{
-		Mode:           "auto-edit",
+		Mode:           "auto",
 		ProtectedPaths: []string{".git/hooks/**"},
 	})
 
@@ -189,7 +189,7 @@ func TestPolicyMoveAndSymlinkBoundaries(t *testing.T) {
 		t.Fatalf("expected write through symlink to protected dir denied, got %s", d)
 	}
 
-	// Symlink escaping workspace must not be auto-allowed in auto-edit mode.
+	// Symlink escaping workspace must not be auto-allowed in auto mode.
 	if d, _ := pol.Evaluate("s1", "write_file", protocol.RiskWrite, map[string]any{
 		"path": "link_outside/escape.txt",
 	}); d != DecisionAsk {
@@ -202,17 +202,17 @@ func TestPolicyMoveAndSymlinkBoundaries(t *testing.T) {
 		t.Fatalf("expected move from symlink outside workspace to ask, got %s", d)
 	}
 
-	// Normal move inside workspace succeeds in auto-edit mode.
+	// Normal move inside workspace succeeds in auto mode.
 	if d, _ := pol.Evaluate("s1", "move_file", protocol.RiskWrite, map[string]any{
 		"source":      "a.txt",
 		"destination": "sub/b.txt",
 	}); d != DecisionAllow {
-		t.Fatalf("expected normal workspace move allowed in auto-edit, got %s", d)
+		t.Fatalf("expected normal workspace move allowed in auto, got %s", d)
 	}
 }
 
 func TestShellApprovalBoundaries(t *testing.T) {
-	for _, mode := range []string{"ask", "full-auto"} {
+	for _, mode := range []string{"ask", "yolo"} {
 		p := NewPolicyEngine(t.TempDir(), config.PermissionsConfig{Mode: mode, Allow: []string{"run_command(ls )"}})
 		for _, cmd := range []string{"ls & echo x", "ls > x", "ls <(echo x)", "rm -r -f /", "python3 -c 'pass'", "sh -c 'true'"} {
 			if d, _ := p.Evaluate("s", "run_command", protocol.RiskExec, map[string]any{"command": cmd}); d == DecisionAllow {

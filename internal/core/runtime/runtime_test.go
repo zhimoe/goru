@@ -49,7 +49,7 @@ func TestRuntimeTurnAuditAndRewind(t *testing.T) {
 	rt, err := New(t.Context(), Options{
 		Workspace:      ws,
 		InMemoryStore:  true,
-		ApprovalMode:   "full-auto",
+		ApprovalMode:   "yolo",
 		DisableMCP:     true,
 		CustomProvider: &scriptProvider{},
 	})
@@ -139,7 +139,7 @@ func TestSameSessionMutualExclusion(t *testing.T) {
 	rt, err := New(t.Context(), Options{
 		Workspace:      t.TempDir(),
 		InMemoryStore:  true,
-		ApprovalMode:   "full-auto",
+		ApprovalMode:   "yolo",
 		DisableMCP:     true,
 		CustomProvider: prov,
 	})
@@ -232,7 +232,7 @@ func TestConcurrentCallbackIsolationAndEmptySessionRewind(t *testing.T) {
 	rt, err := New(t.Context(), Options{
 		Workspace:      ws,
 		InMemoryStore:  true,
-		ApprovalMode:   "full-auto",
+		ApprovalMode:   "yolo",
 		DisableMCP:     true,
 		CustomProvider: &perPromptProvider{},
 	})
@@ -284,7 +284,7 @@ func TestConcurrentCallbackIsolationAndEmptySessionRewind(t *testing.T) {
 	rt2, err := New(t.Context(), Options{
 		Workspace:      ws,
 		InMemoryStore:  true,
-		ApprovalMode:   "full-auto",
+		ApprovalMode:   "yolo",
 		DisableMCP:     true,
 		CustomProvider: &scriptProvider{},
 	})
@@ -357,7 +357,7 @@ func TestSubagentInheritsReadOnlyAndEnforcesDepth(t *testing.T) {
 	rt, err := New(t.Context(), Options{
 		Workspace:      ws,
 		InMemoryStore:  true,
-		ApprovalMode:   "full-auto",
+		ApprovalMode:   "yolo",
 		DisableMCP:     true,
 		CustomProvider: &subagentEscalationProvider{},
 	})
@@ -381,10 +381,10 @@ func TestSubagentInheritsReadOnlyAndEnforcesDepth(t *testing.T) {
 		t.Errorf("child missing: %v %+v", seen, trace.Usage)
 	}
 	if err != nil {
-		t.Fatalf("RunTurn read-only parent: %v", err)
+		t.Fatalf("RunTurn plan parent: %v", err)
 	}
 	if _, statErr := os.Stat(filepath.Join(ws, "evil.txt")); !os.IsNotExist(statErr) {
-		t.Fatalf("read-only parent's subagent must not be able to write evil.txt")
+		t.Fatalf("plan parent's subagent must not be able to write evil.txt")
 	}
 
 	// 2. Depth exceeding MaxSubagentDepth must reject before creating any child session.

@@ -7,10 +7,12 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"uuid"
 
+	"github.com/zhimoe/goru/internal/config"
 	"github.com/zhimoe/goru/internal/core/engine"
 	"github.com/zhimoe/goru/internal/core/runtime"
 	"github.com/zhimoe/goru/internal/protocol"
@@ -172,13 +174,8 @@ func (s *Server) handle(ctx context.Context, req rpcFrame) {
 		reply(map[string]any{
 			"sessionId": sess.ID,
 			"modes": map[string]any{
-				"currentModeId": s.rt.Policy.SessionMode(str("sessionId")),
-				"availableModes": []map[string]string{
-					{"id": "ask", "name": "Ask"},
-					{"id": "auto-edit", "name": "Auto Edit"},
-					{"id": "read-only", "name": "Read Only"},
-					{"id": "full-auto", "name": "Full Auto"},
-				},
+				"currentModeId":  s.rt.Policy.SessionMode(str("sessionId")),
+				"availableModes": acpPermissionModes(),
 			},
 		}, nil)
 
@@ -372,4 +369,16 @@ func extractACPPrompt(v any) string {
 	default:
 		return fmt.Sprint(v)
 	}
+}
+
+func acpPermissionModes() []map[string]string {
+	out := make([]map[string]string, 0, len(config.PermissionModes))
+	for _, mode := range config.PermissionModes {
+		name := mode.Name
+		if name != "" {
+			name = strings.ToUpper(name[:1]) + name[1:]
+		}
+		out = append(out, map[string]string{"id": mode.Name, "name": name})
+	}
+	return out
 }

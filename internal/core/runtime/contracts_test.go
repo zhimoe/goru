@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/zhimoe/goru/internal/core/engine"
@@ -27,6 +28,58 @@ func (p *contractProvider) Stream(_ context.Context, r llm.Request, _ func(llm.D
 	}
 	return llm.Response{Text: "done"}, nil
 }
+
+type capturingProvider struct {
+	requests []llm.Request
+}
+
+func (p *capturingProvider) Name() string { return "mock" }
+func (p *capturingProvider) Stream(_ context.Context, r llm.Request, _ func(llm.Delta)) (llm.Response, error) {
+	p.requests = append(p.requests, r)
+	return llm.Response{Text: "ok"}, nil
+}
+
+func TestSystemPromptIncludesRuntimeContext(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GORU_CONFIG_DIR", dir)
+	provider := &capturingProvider{}
+	rt, err := New(t.Context(), Options{
+		Workspace: dir, InMemoryStore: true, DisableMCP: true,
+		ApprovalMode: "auto", CustomProvider: provider,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+
+	if _, err := rt.RunTurn(t.Context(), engine.TurnInput{SessionID: "s1", Prompt: "hello"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	sys := provider.requests[len(provider.requests)-1].System
+	for _, want := range []string{"# Working style", "Permission mode: auto", "Sandbox: workspace-write", "Read-only turn: no"} {
+		if !strings.Contains(sys, want) {
+			t.Fatalf("system prompt missing %q:\n%s", want, sys)
+		}
+	}
+
+	if err := rt.Policy.SetSessionMode("s2", "plan"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.RunTurn(t.Context(), engine.TurnInput{SessionID: "s2", Prompt: "plan"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	sys = provider.requests[len(provider.requests)-1].System
+	for _, want := range []string{"Permission mode: plan", "Read-only turn: yes"} {
+		if !strings.Contains(sys, want) {
+			t.Fatalf("plan system prompt missing %q:\n%s", want, sys)
+		}
+	}
+
+	if _, err := rt.RunTurn(t.Context(), engine.TurnInput{SessionID: "s3", Prompt: "bad", ApprovalMode: "read-only"}, nil); err == nil {
+		t.Fatal("legacy approval mode must be rejected")
+	}
+}
+
 func TestNestedEventsAndProfile(t *testing.T) {
 	for _, name := range []string{"codemode", "spawn_agent"} {
 		t.Run(name, func(t *testing.T) {
@@ -39,7 +92,7 @@ func TestNestedEventsAndProfile(t *testing.T) {
 				t.Fatal(err)
 			}
 			provider := &contractProvider{first: protocol.ToolCall{ID: "outer", Name: name, Arguments: map[string]any{"profile": "limited", "task": "test", "code": `return callTool("update_plan", { items: [{ title:"test",status:"completed" }] });`}}}
-			rt, err := New(t.Context(), Options{Workspace: t.TempDir(), InMemoryStore: true, ApprovalMode: "full-auto", DisableMCP: true, CustomProvider: provider})
+			rt, err := New(t.Context(), Options{Workspace: t.TempDir(), InMemoryStore: true, ApprovalMode: "yolo", DisableMCP: true, CustomProvider: provider})
 			if err != nil {
 				t.Fatal(err)
 			}
