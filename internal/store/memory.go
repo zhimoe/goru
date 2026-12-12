@@ -18,6 +18,7 @@ type MemoryStore struct {
 	blobs     map[string][]byte
 	snapshots map[string][]protocol.FileSnapshot
 	traces    map[string][]protocol.TurnTrace
+	events    map[string][]protocol.Event
 	runs      map[string][]protocol.TurnRun
 	artifacts map[string][]artifactData
 	audits    []protocol.AuditEvent
@@ -32,7 +33,7 @@ func NewMemory() *MemoryStore {
 		blobs:     make(map[string][]byte),
 		snapshots: make(map[string][]protocol.FileSnapshot),
 		traces:    make(map[string][]protocol.TurnTrace),
-		runs:      make(map[string][]protocol.TurnRun),
+		events:    make(map[string][]protocol.Event), runs: make(map[string][]protocol.TurnRun),
 	}
 }
 
@@ -92,6 +93,7 @@ func (m *MemoryStore) DeleteSession(_ context.Context, id string) error {
 	delete(m.snapshots, id)
 	delete(m.traces, id)
 	delete(m.runs, id)
+	delete(m.events, id)
 	delete(m.artifacts, id)
 	return nil
 }

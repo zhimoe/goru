@@ -38,6 +38,11 @@ const (
 )
 
 type sessionBroker struct {
+	store      store.Store
+	sid        string
+	closed     bool
+	touched    time.Time
+	keys       map[string]requestKey
 	mu         sync.Mutex
 	activeTurn string
 	cancel     context.CancelFunc
@@ -77,6 +82,13 @@ func (b *sessionBroker) publishLocked(ev protocol.Event) protocol.Event {
 	}
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now().UTC()
+	}
+	if b.store != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := b.store.AppendEvent(ctx, ev); err != nil {
+			slog.Error("append event", "session_id", b.sid, "error", err)
+		}
+		cancel()
 	}
 	limit := b.maxRing
 	if limit <= 0 {
@@ -164,7 +176,14 @@ func (b *sessionBroker) subscribe(lastSeq int64) (ch chan protocol.Event, replay
 	}
 	ch = make(chan protocol.Event, qSize)
 	if lastSeq > 0 {
-		if lastSeq < b.evictedSeq || lastSeq > b.lastSeq {
+		if b.store != nil && lastSeq < b.evictedSeq {
+			events, err := b.store.EventsAfter(context.Background(), b.sid, lastSeq)
+			if err != nil || int64(len(events)) != b.lastSeq-lastSeq {
+				resync = true
+			} else {
+				replay = events
+			}
+		} else if lastSeq < b.evictedSeq || lastSeq > b.lastSeq {
 			resync = true
 		} else {
 			for _, ev := range b.ring {
@@ -174,7 +193,11 @@ func (b *sessionBroker) subscribe(lastSeq int64) (ch chan protocol.Event, replay
 			}
 		}
 	}
-	b.subs[ch] = struct{}{}
+	if b.closed {
+		close(ch)
+	} else {
+		b.subs[ch] = struct{}{}
+	}
 	return ch, replay, resync, b.stateLocked(), func() {
 		b.mu.Lock()
 		delete(b.subs, ch)
@@ -194,6 +217,9 @@ type socketTicket struct {
 
 // Server exposes the Goru Agent Kernel over HTTP + SSE + WebSocket and serves the embedded Web Terminal UI.
 type Server struct {
+	rate        rateBudget
+	jobs        store.JobStore
+	workers     chan struct{}
 	rt          *runtime.Runtime
 	bearerToken string
 	enableWebUI bool
@@ -221,7 +247,7 @@ func NewServer(rt *runtime.Runtime, bearerToken string, enableWebUI bool) *Serve
 		rt.Redactor.AddSecrets(bearerToken)
 	}
 	lifetime, stop := context.WithCancel(context.Background())
-	return &Server{
+	s := &Server{workers: make(chan struct{}, 8),
 		rt:          rt,
 		bearerToken: strings.TrimSpace(bearerToken),
 		enableWebUI: enableWebUI,
@@ -233,6 +259,23 @@ func NewServer(rt *runtime.Runtime, bearerToken string, enableWebUI bool) *Serve
 		asks:        make(map[string]pendingReply[protocol.AskResponse]),
 		tickets:     make(map[string]socketTicket),
 	}
+	if q, ok := rt.Store.(store.JobStore); ok && rt.Engine != nil {
+		s.jobs = q
+		s.recoverQueue(q)
+		s.turns.Go(func() {
+			tick := time.NewTicker(30 * time.Second)
+			defer tick.Stop()
+			for {
+				select {
+				case <-s.lifetime.Done():
+					return
+				case <-tick.C:
+					s.recoverQueue(q)
+				}
+			}
+		})
+	}
+	return s
 }
 
 // Shutdown closes streams and waits for active turns to record their terminal status.
@@ -242,6 +285,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		s.stop()
 		go func() {
 			s.turns.Wait()
+			s.brokersMu.Lock()
+			clear(s.brokers)
+			s.brokersMu.Unlock()
 			close(s.stopped)
 		}()
 	}
@@ -259,9 +305,28 @@ func (s *Server) brokerFor(sessionID string) *sessionBroker {
 	defer s.brokersMu.Unlock()
 	b, ok := s.brokers[sessionID]
 	if !ok {
+		for id, old := range s.brokers {
+			if time.Since(old.touched) < 15*time.Minute {
+				continue
+			}
+			old.mu.Lock()
+			if old.activeTurn == "" && len(old.subs) == 0 && len(old.pending) == 0 && len(old.keys) == 0 {
+				old.closed = true
+				delete(s.brokers, id)
+			}
+			old.mu.Unlock()
+		}
 		b = newSessionBroker()
+		b.store = s.rt.Store
+		b.sid = sessionID
+		b.keys = map[string]requestKey{}
+		if events, err := b.store.EventsAfter(s.lifetime, sessionID, 0); err == nil && len(events) > 0 {
+			b.lastSeq = events[0].Seq
+			b.evictedSeq = b.lastSeq
+		}
 		s.brokers[sessionID] = b
 	}
+	b.touched = time.Now()
 	return b
 }
 
@@ -288,6 +353,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/mode", s.auth(s.handleSetMode))
 	mux.HandleFunc("POST /api/v1/reload", s.auth(s.handleReload))
 
+	mux.HandleFunc("DELETE /api/v1/sessions/{id}", s.auth(s.handleDelete))
 	mux.HandleFunc("GET /api/v1/sessions", s.auth(s.handleListSessions))
 	mux.HandleFunc("POST /api/v1/sessions", s.auth(s.handleCreateSession))
 	mux.HandleFunc("GET /api/v1/sessions/{id}/messages", s.auth(s.handleListMessages))
@@ -333,7 +399,9 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 				}
 			}
 		}
-		next(w, r)
+		if s.admit(w, r) {
+			next(w, r)
+		}
 	}
 }
 
@@ -527,7 +595,9 @@ func (s *Server) getTurnRun(ctx context.Context, sid, turnID string) (protocol.T
 	return run, err
 }
 
-func (s *Server) startTurn(ctx context.Context, sid, prompt string, wait bool) (protocol.TurnTrace, int, error) {
+func (s *Server) startTurn(ctx context.Context, job store.Job, wait bool) (protocol.TurnTrace, int, error) {
+	sid, prompt := job.Run.SessionID, job.Prompt
+	recovering := job.Run.TurnID != ""
 	if sid == "" || strings.TrimSpace(sid) != sid {
 		return protocol.TurnTrace{}, http.StatusBadRequest, fmt.Errorf("invalid session ID")
 	}
@@ -536,6 +606,41 @@ func (s *Server) startTurn(ctx context.Context, sid, prompt string, wait bool) (
 	}
 	broker := s.brokerFor(sid)
 	broker.mu.Lock()
+	if broker.closed {
+		broker.mu.Unlock()
+		return protocol.TurnTrace{}, 409, fmt.Errorf("session closed")
+	}
+	if job.Key != "" && !recovering {
+		job.Digest = digest(protocol.MarshalJSONString([]string{prompt, job.Schema}))
+		job.Key = digest(job.Key)
+		prev := broker.keys[job.Key]
+		if s.jobs != nil {
+			turn, hash, err := s.jobs.LookupKey(ctx, sid, job.Key)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				broker.mu.Unlock()
+				return protocol.TurnTrace{}, 500, err
+			}
+			prev = requestKey{turn, hash}
+		}
+		if prev.turn != "" {
+			broker.mu.Unlock()
+			if prev.digest != job.Digest {
+				return protocol.TurnTrace{}, 409, fmt.Errorf("key reused with different request")
+			}
+			if wait {
+				traces, err := s.rt.Store.ListTraces(ctx, sid, 0)
+				if err != nil {
+					return protocol.TurnTrace{}, 500, err
+				}
+				for _, tr := range traces {
+					if tr.TurnID == prev.turn {
+						return tr, 200, nil
+					}
+				}
+			}
+			return protocol.TurnTrace{SessionID: sid, TurnID: prev.turn}, 202, nil
+		}
+	}
 	if broker.activeTurn != "" {
 		broker.mu.Unlock()
 		return protocol.TurnTrace{}, http.StatusConflict, fmt.Errorf("session %s is currently running a turn", sid)
@@ -548,7 +653,7 @@ func (s *Server) startTurn(ctx context.Context, sid, prompt string, wait bool) (
 	}
 	s.turns.Add(1)
 	s.turnsMu.Unlock()
-	turnID := uuid.New().String()
+	turnID := cmp.Or(job.Run.TurnID, uuid.New().String())
 	parent := ctx
 	if !wait {
 		parent = context.Background()
@@ -562,26 +667,38 @@ func (s *Server) startTurn(ctx context.Context, sid, prompt string, wait bool) (
 	}
 	broker.activeTurn = turnID
 	broker.cancel = cancel
-	broker.mu.Unlock()
 	runRecord := protocol.TurnRun{TurnID: turnID, SessionID: sid, Status: protocol.TurnRunRunning, CreatedAt: time.Now().UTC()}
 	title := []rune(prompt)
 	_, persistErr := s.rt.Engine.EnsureSession(ctx, sid, string(title[:min(len(title), 60)]), "", "")
-	if persistErr == nil {
-		persistErr = s.rt.Store.SaveTurnRun(ctx, runRecord)
+	if recovering {
+		runRecord = job.Run
+	} else if persistErr == nil {
+		job.Run = runRecord
+		if s.jobs != nil {
+			persistErr = s.jobs.Enqueue(ctx, job)
+		} else {
+			persistErr = s.rt.Store.SaveTurnRun(ctx, runRecord)
+			if persistErr == nil && job.Key != "" {
+				broker.keys[job.Key] = requestKey{turnID, job.Digest}
+			}
+		}
 	}
 	if err := persistErr; err != nil {
 		defer release()
-		broker.mu.Lock()
 		broker.activeTurn = ""
 		broker.cancel = nil
 		broker.mu.Unlock()
+		if errors.Is(err, store.ErrJobBusy) {
+			return protocol.TurnTrace{}, 409, err
+		}
 		msg, _ := s.rt.Redactor.RedactString(err.Error())
 		slog.Error("persist accepted run", "session_id", sid, "turn_id", turnID, "error", msg)
 		return protocol.TurnTrace{}, http.StatusInternalServerError, fmt.Errorf("could not persist the run")
 	}
 
+	broker.mu.Unlock()
 	approvalHook := protocol.ApprovalHookFunc(func(aCtx context.Context, req protocol.ApprovalRequest) (decision protocol.ApprovalDecision, err error) {
-		ch := make(chan protocol.ApprovalDecision, 1)
+		ch := make(chan protocol.ApprovalDecision)
 		s.approvalsMu.Lock()
 		s.approvals[req.ID] = pendingReply[protocol.ApprovalDecision]{sid, ch}
 		s.approvalsMu.Unlock()
@@ -612,7 +729,7 @@ func (s *Server) startTurn(ctx context.Context, sid, prompt string, wait bool) (
 	})
 
 	askHook := protocol.AskHookFunc(func(aCtx context.Context, req protocol.AskRequest) (protocol.AskResponse, error) {
-		ch := make(chan protocol.AskResponse, 1)
+		ch := make(chan protocol.AskResponse)
 		s.asksMu.Lock()
 		s.asks[req.ID] = pendingReply[protocol.AskResponse]{sid, ch}
 		s.asksMu.Unlock()
@@ -637,8 +754,7 @@ func (s *Server) startTurn(ctx context.Context, sid, prompt string, wait bool) (
 		}
 	})
 
-	run := func() (protocol.TurnTrace, error) {
-		defer release()
+	execute := func(owner string) (protocol.TurnTrace, error) {
 		var done protocol.Event
 		trace, err := s.rt.RunTurn(runCtx, engine.TurnInput{
 			SessionID:    sid,
@@ -673,7 +789,12 @@ func (s *Server) startTurn(ctx context.Context, sid, prompt string, wait bool) (
 		runRecord.StopReason, _ = done.Payload["stop_reason"].(string)
 		runRecord.FinishedAt = time.Now().UTC()
 		saveCtx, stop := context.WithTimeout(context.WithoutCancel(runCtx), 5*time.Second)
-		saveErr := s.rt.Store.SaveTurnRun(saveCtx, runRecord)
+		var saveErr error
+		if s.jobs != nil {
+			saveErr = s.jobs.FinishJob(saveCtx, runRecord, owner)
+		} else {
+			saveErr = s.rt.Store.SaveTurnRun(saveCtx, runRecord)
+		}
 		stop()
 		done.Payload["run_persisted"] = saveErr == nil
 		if saveErr != nil {
@@ -691,6 +812,24 @@ func (s *Server) startTurn(ctx context.Context, sid, prompt string, wait bool) (
 		return trace, err
 	}
 
+	run := func() (protocol.TurnTrace, error) {
+		defer release()
+		select {
+		case s.workers <- struct{}{}:
+			defer func() { <-s.workers }()
+		case <-runCtx.Done():
+		}
+		trace, err := s.worker(runCtx, job, cancel, execute)
+		if err != nil {
+			broker.mu.Lock()
+			if broker.activeTurn == turnID {
+				broker.cancel = nil
+				broker.activeTurn = ""
+			}
+			broker.mu.Unlock()
+		}
+		return trace, err
+	}
 	if wait {
 		trace, err := run()
 		if err != nil {
@@ -715,7 +854,7 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	trace, status, err := s.startTurn(r.Context(), sid, body.Prompt, body.Wait)
+	trace, status, err := s.startTurn(r.Context(), store.Job{Run: protocol.TurnRun{SessionID: sid}, Prompt: body.Prompt, Key: r.Header.Get("Idempotency-Key")}, body.Wait)
 	if err != nil {
 		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return
@@ -812,16 +951,9 @@ func (s *Server) handleApproval(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	s.approvalsMu.Lock()
-	pending, ok := s.approvals[id]
-	s.approvalsMu.Unlock()
-	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "approval not pending"})
+	if !deliver(&s.approvalsMu, s.approvals, id, "", dec) {
+		writeJSON(w, 409, map[string]string{"error": "interaction no longer pending"})
 		return
-	}
-	select {
-	case pending.ch <- dec:
-	default:
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -833,16 +965,9 @@ func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	s.asksMu.Lock()
-	pending, ok := s.asks[id]
-	s.asksMu.Unlock()
-	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "ask not pending"})
+	if !deliver(&s.asksMu, s.asks, id, "", resp) {
+		writeJSON(w, 409, map[string]string{"error": "interaction no longer pending"})
 		return
-	}
-	select {
-	case pending.ch <- resp:
-	default:
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -1018,9 +1143,13 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		if err := json.Unmarshal(data, &cmd); err != nil {
 			continue
 		}
+		if !s.rate.allow(cmd.Type == "prompt") {
+			_ = conn.Close(websocket.StatusPolicyViolation, "rate limit exceeded")
+			return
+		}
 		switch cmd.Type {
 		case "prompt":
-			if _, status, err := s.startTurn(ctx, sid, cmd.Prompt, false); err != nil && status == http.StatusConflict {
+			if _, status, err := s.startTurn(ctx, store.Job{Run: protocol.TurnRun{SessionID: sid}, Prompt: cmd.Prompt}, false); err != nil && status == http.StatusConflict {
 				s.rt.Engine.Steer(sid, cmd.Prompt)
 			}
 		case "steer":
@@ -1028,25 +1157,9 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		case "cancel":
 			s.cancelTurn(sid)
 		case "approval":
-			s.approvalsMu.Lock()
-			pending, ok := s.approvals[cmd.ApprovalID]
-			s.approvalsMu.Unlock()
-			if ok && pending.sessionID == sid {
-				select {
-				case pending.ch <- protocol.ApprovalDecision{Approved: cmd.Approved, AlwaysAllow: cmd.Always}:
-				default:
-				}
-			}
+			deliver(&s.approvalsMu, s.approvals, cmd.ApprovalID, sid, protocol.ApprovalDecision{Approved: cmd.Approved, AlwaysAllow: cmd.Always})
 		case "ask":
-			s.asksMu.Lock()
-			pending, ok := s.asks[cmd.AskID]
-			s.asksMu.Unlock()
-			if ok && pending.sessionID == sid {
-				select {
-				case pending.ch <- protocol.AskResponse{Answer: cmd.Answer}:
-				default:
-				}
-			}
+			deliver(&s.asksMu, s.asks, cmd.AskID, sid, protocol.AskResponse{Answer: cmd.Answer})
 		}
 	}
 }

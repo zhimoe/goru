@@ -450,3 +450,10 @@ func needsShellReview(cmd string) bool {
 	}
 	return strings.HasPrefix(name, "python") || strings.HasPrefix(name, "mkfs") || strings.Contains(name, "=")
 }
+
+func (p *PolicyEngine) ForgetSession(id string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.modes, id)
+	delete(p.sessionGrants, id)
+}

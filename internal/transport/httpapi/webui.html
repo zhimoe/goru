@@ -239,7 +239,8 @@ function markSelectedSession() {
 async function selectSession(id) {
   const request = ++selection;
   try {
-    const [data, state] = await Promise.all([api(sessionURL(id, 'messages')), api(sessionURL(id, 'state'))]);
+    const state = await api(sessionURL(id, 'state'));
+    const data = await api(sessionURL(id, 'messages'));
     if (request !== selection) return;
     currentSession = id;
     preview.textContent = "";
@@ -247,11 +248,12 @@ async function selectSession(id) {
     refreshFiles();
     activeAsstEl = null;
     activeThinkEl = null;
-    lastSeq = 0;
+    lastSeq = state.last_seq;
     reconnectDelay = 250;
     document.getElementById('output').replaceChildren();
     document.getElementById('pending').replaceChildren();
     pendingCards.clear();
+    restorePending(state);
     for (const m of (data.messages || [])) {
       if (m.role === 'user') appendLine('msg-user', `goru> ${m.content}`);
       else if (m.role === 'assistant' && m.content) appendLine('msg-asst', m.content);

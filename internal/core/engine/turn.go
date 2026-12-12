@@ -80,3 +80,11 @@ func paired(history []protocol.Message) []protocol.Message {
 	}
 	return out
 }
+
+func (e *Engine) ForgetSession(id string) {
+	e.mu.Lock()
+	delete(e.sessions, id)
+	e.mu.Unlock()
+	e.policy.ForgetSession(id)
+	e.drainSteer(id)
+}

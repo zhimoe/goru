@@ -518,3 +518,117 @@ func TestTurnRunAfterReopeningSQLite(t *testing.T) {
 		}
 	}
 }
+
+func TestHTTPBoundaries(t *testing.T) {
+	rt, err := runtime.New(t.Context(), runtime.Options{Workspace: t.TempDir(), InMemoryStore: true, DisableMCP: true, CustomProvider: echoProvider{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	srv := NewServer(rt, "", false)
+	defer srv.Shutdown(t.Context())
+	h := srv.Handler()
+	request := func(method, path, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(method, "/api/v1/"+path, strings.NewReader(body))
+		req.Header.Set("Idempotency-Key", "key")
+		h.ServeHTTP(w, req)
+		return w
+	}
+	if got := request("POST", "sessions", `{"title":"`+strings.Repeat("a", 4<<20)+`"}`).Code; got != 413 {
+		t.Error("body", got)
+	}
+	ch := make(chan protocol.AskResponse, 1)
+	ch <- protocol.AskResponse{}
+	srv.asks["busy"] = pendingReply[protocol.AskResponse]{"s", ch}
+	if got := request("POST", "asks/busy", `{"answer":"test"}`).Code; got != 409 {
+		t.Error("duplicate reply", got)
+	}
+	for range 2 {
+		w := request("POST", "sessions/s/prompt", `{"prompt":"one","wait":true}`)
+		if w.Code != 200 {
+			t.Error(w.Code, w.Body.String())
+		}
+	}
+	if traces, _ := rt.Store.ListTraces(t.Context(), "s", 10); len(traces) != 1 {
+		t.Error("duplicate turns", len(traces))
+	}
+	b := srv.brokerFor("s")
+	cursor := b.state().LastSeq
+	for range 520 {
+		b.publish(protocol.Event{SessionID: "s", Type: protocol.EventNotice})
+	}
+	reopened := NewServer(rt, "", false)
+	defer reopened.Shutdown(t.Context())
+	_, replay, resync, _, unsub := reopened.brokerFor("s").subscribe(cursor)
+	unsub()
+	if resync || len(replay) != 520 {
+		t.Error("replay", len(replay), resync)
+	}
+	if w := request("DELETE", "sessions/s", ""); w.Code != 204 {
+		t.Error("delete", w.Code)
+	}
+}
+
+func TestSQLiteJobRecoveryAndReplay(t *testing.T) {
+	ctx := t.Context()
+	ws := t.TempDir()
+	path := filepath.Join(ws, "jobs.db")
+	open := func() *store.SQLiteStore {
+		db, err := store.NewWorkspaceSQLite(path, ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return db
+	}
+	db := open()
+	now := time.Now().UTC()
+	if err := db.CreateSession(ctx, protocol.Session{ID: "s", Workspace: ws, CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	job := store.Job{Run: protocol.TurnRun{SessionID: "s", TurnID: "t", Status: "running", CreatedAt: now}, Prompt: "test", Key: "key", Digest: "digest"}
+	if err := db.Enqueue(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db = open()
+	jobs, err := db.RecoverJobs(ctx)
+	if err != nil || len(jobs) != 1 || jobs[0].Prompt != "test" {
+		t.Fatal(jobs, err)
+	}
+	if err := db.Lease(ctx, job, "worker"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Lease(ctx, job, "other"); err == nil {
+		t.Fatal("double lease")
+	}
+	job.Run.Status = "finished"
+	job.Run.FinishedAt = now
+	if err := db.FinishJob(ctx, job.Run, "worker"); err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(&runtime.Runtime{Store: db}, "", false)
+	b := srv.brokerFor("s")
+	cursor := b.state().LastSeq
+	b.publish(protocol.Event{SessionID: "s", TurnID: "t", Type: protocol.EventDone})
+	if err := srv.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db = open()
+	defer db.Close()
+	if turn, _, err := db.LookupKey(ctx, "s", "key"); err != nil || turn != "t" {
+		t.Fatal(turn, err)
+	}
+	next := NewServer(&runtime.Runtime{Store: db}, "", false)
+	defer next.Shutdown(ctx)
+	_, events, resync, _, stop := next.brokerFor("s").subscribe(cursor)
+	defer stop()
+	if resync || len(events) != 1 || events[0].Type != protocol.EventDone {
+		t.Fatal(events, resync)
+	}
+}

@@ -309,3 +309,17 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 }
 
 func (e *CommandError) CommandStatus() (string, int) { return e.Status, e.ExitCode }
+
+func (m *ShellManager) CloseSession(id string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for key, j := range m.jobs {
+		if j.owner == id {
+			j.cancel()
+			delete(m.jobs, key)
+		}
+	}
+}
