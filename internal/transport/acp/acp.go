@@ -159,7 +159,7 @@ func (s *Server) handle(ctx context.Context, req rpcFrame) {
 			"agentCapabilities": map[string]any{
 				"loadSession": true,
 				"promptCapabilities": map[string]any{
-					"image": true,
+					"image": false,
 				},
 			},
 		}, nil)

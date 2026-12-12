@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	goruntime "runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -41,6 +42,10 @@ type shellDone struct {
 	dur    time.Duration
 }
 type tickMsg time.Time
+type clipboardImageMsg struct {
+	img protocol.ImageAttachment
+	err error
+}
 
 type slashCommand struct {
 	name string
@@ -67,6 +72,7 @@ var slashCommands = []slashCommand{
 	{"agents", "[list|report <id>|stop <id>]", "Manage child subagent sessions"},
 	{"search", "<query>", "Search the current session transcript"},
 	{"export", "[path.md|.jsonl|.html]", "Export the transcript into the workspace"},
+	{"paste", "[clear]", "Attach a PNG image from the clipboard"},
 	{"model", "[provider] [model]", "Show or switch the active model"},
 	{"thinking", "[level]", "Set reasoning effort for this model"},
 	{"mode", "<ask|auto|plan|yolo>", "Switch the approval mode"},
@@ -126,10 +132,12 @@ type model struct {
 	historyIdx   int
 	historyDraft string
 
-	login     *loginWizard
-	picker    *pickerState
-	plan      *planState
-	selection *selectionState
+	login            *loginWizard
+	picker           *pickerState
+	plan             *planState
+	selection        *selectionState
+	draftImages      []protocol.ImageAttachment
+	clipboardReading bool
 
 	queue           []tea.Msg
 	shellCancel     context.CancelFunc
@@ -245,8 +253,15 @@ func (m *model) bodyHeight() int {
 	return max(3, m.height-m.dockHeight())
 }
 
+func (m *model) imageRows() int {
+	if len(m.draftImages) > 0 {
+		return 1
+	}
+	return 0
+}
+
 func (m *model) dockHeight() int {
-	return 2 + max(1, m.input.Height()) + m.autoRows() // status + input + footer, plus the completion menu
+	return 2 + m.imageRows() + max(1, m.input.Height()) + m.autoRows() // status + attachment + input + footer, plus the completion menu
 }
 
 func (m *model) layout() {
@@ -566,6 +581,18 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.appendNotice(copyNotice(msg))
 		return m, nil
 
+	case clipboardImageMsg:
+		m.clipboardReading = false
+		if msg.err != nil {
+			m.appendNotice("Image paste: " + msg.err.Error())
+			return m, nil
+		}
+		m.draftImages = append(m.draftImages, msg.img)
+		m.layout()
+		m.refreshViewport(false)
+		m.appendNotice(fmt.Sprintf("Attached image (%d KiB). Use /paste clear to remove.", len(msg.img.Data)*3/4/1024))
+		return m, nil
+
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 
@@ -741,6 +768,12 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.selection = nil
 			return m, nil
 		}
+	case "ctrl+v":
+		if goruntime.GOOS != "windows" {
+			return m, m.pasteImage()
+		}
+	case "alt+v":
+		return m, m.pasteImage()
 	case "ctrl+o":
 		m.toggleLatestCollapse()
 		return m, nil
@@ -799,12 +832,16 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	case "enter":
 		text := strings.TrimSpace(m.input.Value())
+		images := m.draftImages
 		m.input.SetValue("")
 		m.updateAutocomplete()
-		if text == "" {
+		if text == "" && len(images) == 0 {
 			return m, nil
 		}
 		if m.pendingAsk != nil {
+			if text == "" {
+				return m, nil
+			}
 			m.pendingAsk.reply <- protocol.AskResponse{Answer: text}
 			m.pendingAsk = nil
 			m.input.Placeholder = "Ask anything · /login · /help · !shell · Ctrl+J newline"
@@ -813,9 +850,17 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.busy {
-			m.rt.Engine.Steer(m.sessionID, text)
-			m.appendNotice("Queued steer: " + text)
+			if text != "" {
+				m.rt.Engine.Steer(m.sessionID, text)
+				m.appendNotice("Queued steer: " + text)
+			}
 			return m, nil
+		}
+		if text == "" && len(images) > 0 {
+			m.draftImages = nil
+			m.layout()
+			m.addUserMessage("[image attached]")
+			return m, m.startTurnWithOptions("", turnOptions{Images: images, ExpandMentions: true})
 		}
 		singleLine := !strings.Contains(text, "\n")
 		if singleLine && strings.HasPrefix(text, "!") {
@@ -842,8 +887,13 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, waitEvent(m.ctx, m.evCh)
 		}
 		m.rememberInput(text)
+		m.draftImages = nil
+		m.layout()
 		m.addUserMessage(text)
-		return m, m.startTurn(text)
+		if len(images) > 0 {
+			m.appendNotice(fmt.Sprintf("%d image(s) attached", len(images)))
+		}
+		return m, m.startTurnWithOptions(text, turnOptions{Images: images, ExpandMentions: true})
 	}
 
 	var cmd tea.Cmd
@@ -1146,6 +1196,8 @@ func (m *model) handleSlash(line string) (quit bool) {
 		m.cmdSearch(arg)
 	case "/export":
 		m.cmdExport(arg)
+	case "/paste":
+		m.cmdPaste(arg)
 	case "/login":
 		if m.busy || m.shellCancel != nil || m.pendingApproval != nil || m.pendingAsk != nil {
 			m.appendError("Finish or cancel the current turn before logging in")
@@ -1317,6 +1369,7 @@ func helpLines(width int) []string {
 			{"/agents [list|report|stop]", "Manage child subagent sessions"},
 			{"/search <query>", "Search the current transcript"},
 			{"/export [path]", "Export Markdown, JSONL, or HTML"},
+			{"/paste [clear]", "Attach or clear clipboard images"},
 			{"/expand [last|all|collapse]", "Expand or collapse thinking and tool output"},
 			{"/skills · /plugins · /mcp", "Inspect extensions"},
 			{"/audit · /doctor", "Inspect audit events and runtime health"},
@@ -1427,13 +1480,17 @@ func (m *model) View() tea.View {
 
 	menuLines := m.autocompleteMenu(width)
 	status := m.statusLine(width)
+	imageLine := m.imageLine(width)
 	inputLines, cursorX, cursorY := m.inputLines(width)
 	footer := m.footerLine(width)
 
-	all := make([]string, 0, len(body)+len(menuLines)+len(inputLines)+2)
+	all := make([]string, 0, len(body)+len(menuLines)+len(inputLines)+3)
 	all = append(all, body...)
 	all = append(all, menuLines...)
 	all = append(all, status)
+	if imageLine != "" {
+		all = append(all, imageLine)
+	}
 	all = append(all, inputLines...)
 	all = append(all, footer)
 	for i, line := range all {
@@ -1457,7 +1514,7 @@ func (m *model) View() tea.View {
 		v.ForegroundColor = lipgloss.Color(theme.text)
 	}
 	if m.pendingApproval == nil {
-		row := m.bodyHeight() + len(menuLines) + 1 + cursorY
+		row := m.bodyHeight() + len(menuLines) + 1 + m.imageRows() + cursorY
 		v.Cursor = tea.NewCursor(min(cursorX, width-1), min(row, m.height-1))
 	}
 	return v
