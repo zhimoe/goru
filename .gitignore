@@ -7,3 +7,7 @@
 *.db-wal
 *.db-shm
 .DS_Store
+
+/bin/
+__pycache__/
+*.py[cod]
