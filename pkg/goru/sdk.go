@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 
 	"github.com/zhimoe/goru/internal/core/engine"
 	"github.com/zhimoe/goru/internal/core/runtime"
@@ -165,6 +166,7 @@ type Options struct {
 	TrustProject   bool
 	DisableMCP     bool
 	DisableTools   bool
+	EnableFiles    bool
 	HTTPClient     *http.Client
 	CustomProvider Provider
 }
@@ -252,6 +254,7 @@ func New(ctx context.Context, opts Options) (*Agent, error) {
 		TrustProject:   opts.TrustProject,
 		DisableMCP:     opts.DisableMCP,
 		DisableTools:   opts.DisableTools,
+		EnableFiles:    opts.EnableFiles,
 		HTTPClient:     opts.HTTPClient,
 		CustomProvider: custom,
 	})
@@ -296,4 +299,50 @@ func (a *Agent) Cancel(sessionID string) bool {
 // Close shuts down the agent runtime and all child processes.
 func (a *Agent) Close() error {
 	return a.rt.Close()
+}
+
+// Session identifies a persisted conversation.
+type Session = protocol.Session
+
+// Artifact describes a session upload or a published tool output.
+type Artifact = protocol.Artifact
+
+func (a *Agent) CreateSession(ctx context.Context, title string) (Session, error) {
+	return a.rt.Engine.EnsureSession(ctx, "", title, "", "")
+}
+
+func (a *Agent) ListSessions(ctx context.Context, limit int) ([]Session, error) {
+	return a.rt.Store.ListSessions(ctx, limit)
+}
+
+func (a *Agent) ListMessages(ctx context.Context, id string) ([]Message, error) {
+	return a.rt.Store.ListMessages(ctx, id)
+}
+
+func (a *Agent) Fork(ctx context.Context, id, messageID, title string) (Session, error) {
+	return a.rt.Engine.Fork(ctx, id, messageID, title)
+}
+
+// Rewind returns the number of restored files, including partial progress on error.
+func (a *Agent) Rewind(ctx context.Context, id, messageID string) (int, error) {
+	return a.rt.Engine.Rewind(ctx, id, messageID)
+}
+
+// Upload requires EnableFiles and the built-in tools.
+func (a *Agent) Upload(ctx context.Context, id, name string, data []byte) (Artifact, error) {
+	return a.rt.Upload(ctx, id, name, data)
+}
+
+func (a *Agent) ListArtifacts(ctx context.Context, id string) ([]Artifact, error) {
+	if !a.rt.FilesEnabled() {
+		return nil, os.ErrPermission
+	}
+	return a.rt.Store.ListArtifacts(ctx, id)
+}
+
+func (a *Agent) GetArtifact(ctx context.Context, id, artifactID string) (Artifact, []byte, error) {
+	if !a.rt.FilesEnabled() {
+		return Artifact{}, nil, os.ErrPermission
+	}
+	return a.rt.Store.GetArtifact(ctx, id, artifactID)
 }
