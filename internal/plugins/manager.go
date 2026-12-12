@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -71,9 +72,10 @@ type hookEntry struct {
 }
 
 type loadedPlugin struct {
-	info PluginInfo
-	rt   *moejs.Runtime
-	mu   sync.Mutex
+	info  PluginInfo
+	tools []*tools.FuncTool
+	rt    *moejs.Runtime
+	mu    sync.Mutex
 }
 
 // Manager loads, runs, and hot-reloads sandboxed JS/TS plugins via MoeJS.
@@ -118,6 +120,9 @@ func (m *Manager) LoadAll() []PluginInfo {
 	var results []PluginInfo
 	for _, dir := range dirs {
 		entries, err := os.ReadDir(dir)
+		if err != nil && !os.IsNotExist(err) {
+			results = append(results, PluginInfo{Path: dir, Error: err.Error()})
+		}
 		if err != nil {
 			continue
 		}
@@ -223,6 +228,12 @@ func (m *Manager) LoadSource(name, path, source string) PluginInfo {
 			risk := protocol.RiskExec
 			if s, ok := tRiskGo.(string); ok && s != "" {
 				risk = s
+			}
+			if risk != protocol.RiskRead && risk != protocol.RiskWrite && risk != protocol.RiskExec {
+				return moejs.Undefined(), fmt.Errorf("invalid tool risk: %s", risk)
+			}
+			if strings.HasPrefix(tName, "mcp__") {
+				return moejs.Undefined(), fmt.Errorf("reserved MCP tool prefix")
 			}
 			ft := &tools.FuncTool{
 				ToolName:   tName,
@@ -335,10 +346,21 @@ func (m *Manager) LoadSource(name, path, source string) PluginInfo {
 	// Commit registrations atomically.
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.plugins[name] = lp
-	for _, ft := range regTools {
-		m.registry.Register(ft)
+	if m.plugins[name] != nil {
+		return PluginInfo{Name: name, Path: path, Error: "duplicate plugin name"}
 	}
+	seen := map[string]bool{}
+	for _, c := range regCmds {
+		if m.commands[c.Name] != nil || seen[c.Name] {
+			return PluginInfo{Name: name, Path: path, Error: "duplicate plugin command " + c.Name}
+		}
+		seen[c.Name] = true
+	}
+	if err := m.registry.ReplaceExtensions(nil, regTools, false); err != nil {
+		return PluginInfo{Name: name, Path: path, Error: err.Error()}
+	}
+	lp.tools = regTools
+	m.plugins[name] = lp
 	for _, h := range regHooks {
 		m.hooks[h.event] = append(m.hooks[h.event], h)
 	}
@@ -360,7 +382,7 @@ func (m *Manager) RunHooks(ctx context.Context, eventName string, payload map[st
 		h.mu.Lock()
 		runCtx, cancel := context.WithTimeout(ctx, timeout)
 		var res map[string]any
-		_ = h.rt.RunContext(runCtx, func(r *moejs.Runtime) error {
+		hookErr := h.rt.RunContext(runCtx, func(r *moejs.Runtime) error {
 			arg, err := r.FromGo(payload)
 			if err != nil {
 				return err
@@ -378,6 +400,13 @@ func (m *Manager) RunHooks(ctx context.Context, eventName string, payload map[st
 		})
 		cancel()
 		h.mu.Unlock()
+		if hookErr != nil {
+			slog.Warn("plugin hook failed", "plugin", h.plugin, "event", eventName)
+			if eventName == "before_tool" || eventName == "user_prompt" {
+				return true, fmt.Sprintf("%s hook failed in plugin %s", eventName, h.plugin)
+			}
+			continue
+		}
 		if res != nil {
 			if b, _ := res["block"].(bool); b {
 				msg, _ := res["reason"].(string)
@@ -400,20 +429,36 @@ func (m *Manager) Command(name string) (*SlashCommand, bool) {
 func (m *Manager) UnloadAll() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, lp := range m.plugins {
-		for _, t := range lp.info.Tools {
-			m.registry.Unregister(t)
-		}
-	}
+	_ = m.registry.ReplaceExtensions(m.registeredTools(), nil, false)
 	clear(m.plugins)
 	clear(m.hooks)
 	clear(m.commands)
 }
 
-// Reload deterministically unloads and reloads all plugins.
+func (m *Manager) registeredTools() []*tools.FuncTool {
+	var items []*tools.FuncTool
+	for _, lp := range m.plugins {
+		items = append(items, lp.tools...)
+	}
+	return items
+}
+
+// Reload stages initialization so a broken plugin cannot remove a working guard.
 func (m *Manager) Reload() []PluginInfo {
-	m.UnloadAll()
-	return m.LoadAll()
+	next := NewManager(m.cfg, tools.NewRegistry(), m.workspace, m.trusted, m.onLog)
+	results := next.LoadAll()
+	for _, info := range results {
+		if info.Error != "" {
+			return results
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.registry.ReplaceExtensions(m.registeredTools(), next.registeredTools(), false); err != nil {
+		return []PluginInfo{{Error: err.Error()}}
+	}
+	m.plugins, m.hooks, m.commands = next.plugins, next.hooks, next.commands
+	return results
 }
 
 // List returns metadata for all loaded plugins.

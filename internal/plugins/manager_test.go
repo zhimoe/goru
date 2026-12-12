@@ -1,6 +1,8 @@
 package plugins
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/zhimoe/goru/internal/config"
@@ -71,5 +73,48 @@ goru.registerCommand({
 	mgr.UnloadAll()
 	if _, ok := reg.Get("hello_plugin"); ok {
 		t.Fatalf("expected hello_plugin unregistered after UnloadAll")
+	}
+}
+
+func TestReloadPreservesGuardsAndBuiltinTools(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GORU_CONFIG_DIR", dir)
+	reg := tools.NewRegistry()
+	builtin := &tools.FuncTool{ToolName: "write_file"}
+	reg.Register(builtin)
+	mgr := NewManager(config.PluginsConfig{Enabled: true}, reg, "", false, nil)
+	if err := os.Mkdir(filepath.Join(dir, "plugins"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "plugins", "guard.js")
+	load := func(src string, success bool) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(src), 0600); err != nil {
+			t.Fatal(err)
+		}
+		got := mgr.Reload()
+		if len(got) != 1 || (got[0].Error == "") != success {
+			t.Fatalf("reload: %+v", got)
+		}
+	}
+	load(`goru.on("before_tool",function(){throw new Error("broken")});`, true)
+	for _, source := range []string{`goru.on(`, `goru.registerTool({name:"extra"});goru.registerTool({name:"write_file"});`, `goru.registerTool({name:"test",riskLevel:"fake"});`} {
+		load(source, false)
+		if blocked, _ := mgr.RunHooks(t.Context(), "before_tool", map[string]any{}); !blocked {
+			t.Fatal("guard lost")
+		}
+		if got, _ := reg.Get("write_file"); got != builtin {
+			t.Fatal("builtin replaced")
+		}
+		if _, ok := reg.Get("extra"); ok {
+			t.Fatal("partial registration")
+		}
+	}
+	load(`goru.registerTool({name:"extra",execute:function(){return "v2"}});`, true)
+	if _, ok := reg.Get("extra"); !ok {
+		t.Fatal("fixed plugin unavailable")
+	}
+	if blocked, _ := mgr.RunHooks(t.Context(), "before_tool", map[string]any{}); blocked {
+		t.Fatal("stale guard")
 	}
 }
