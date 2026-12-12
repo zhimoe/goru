@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -79,5 +81,41 @@ func TestResolveServeAuthTokenAndStartupLog(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestHeadlessFlagOrderAndSchema(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GORU_CONFIG_DIR", dir)
+	t.Setenv("DEEPSEEK_API_KEY", "fixture-key")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(`data: {"choices":[{"delta":{"content":"{\"n\":7}"},"finish_reason":"stop"}]}
+data: [DONE]
+`))
+	}))
+	defer srv.Close()
+	cfg := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(cfg, []byte(`{"profiles":{"deepseek":{"base_url":"`+srv.URL+`"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	schema := filepath.Join(dir, "schema.json")
+	if err := os.WriteFile(schema, []byte(`{"type":"object","required":["n"],"properties":{"n":{"type":"integer"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, format := range []string{"text", "json", "stream-json"} {
+		var out, fail bytes.Buffer
+		path := filepath.Join(dir, "out-"+format)
+		args := []string{"--no-session", "--no-mcp", "--workspace", dir, "-p", "test", "--output-format", format, "--output-file", path, "--output-schema", schema}
+		if rc := Run(args, strings.NewReader(""), &out, &fail); rc != 0 {
+			t.Fatalf("%s: %d %s", format, rc, fail.String())
+		}
+		if b, err := os.ReadFile(path); err != nil || string(b) != `{"n":7}` {
+			t.Fatalf("%s: %q %v", format, b, err)
+		}
+		args[len(args)-1] = `{"type":"object","required":["missing"]}`
+		if rc := Run(args, strings.NewReader(""), &out, &fail); rc == 0 || !strings.Contains(fail.String(), "missing") {
+			t.Fatalf("schema violation: %d %s", rc, fail.String())
+		}
 	}
 }

@@ -84,6 +84,16 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runInspect(ctx, args[0], args[1:], stdout, stderr)
 	default:
 		if strings.HasPrefix(args[0], "-") {
+			for _, arg := range args {
+				if arg == "--" {
+					break
+				}
+				key, _, _ := strings.Cut(arg, "=")
+				switch key {
+				case "-p", "--p", "-prompt", "--prompt", "-output-format", "--output-format", "-output-file", "--output-file", "-output-schema", "--output-schema":
+					return runHeadless(ctx, args, stdin, stdout, stderr)
+				}
+			}
 			return runTUI(ctx, args, stderr)
 		}
 		fmt.Fprintf(stderr, "unknown command %q (run `goru --help`)\n", args[0])
@@ -164,7 +174,7 @@ func runHeadless(ctx context.Context, args []string, stdin io.Reader, stdout, st
 	sessionID := fs.String("session", "", "Session ID")
 	outputFmt := fs.String("output-format", "text", "Output format: text | json | stream-json")
 	outputFile := fs.String("output-file", "", "Write final output atomically to file")
-	outputSchema := fs.String("output-schema", "", "Validate final output as JSON")
+	outputSchema := fs.String("output-schema", "", "Validate final output against a JSON Schema (path or inline JSON)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
