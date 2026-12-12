@@ -45,5 +45,11 @@ func (e *Engine) Fork(ctx context.Context, sessionID, atMsgID, title string) (pr
 		parentID = nm.ID
 	}
 	forked.HeadEventID = parentID
+	e.mu.RLock()
+	choice, ok := e.sessions[sessionID]
+	e.mu.RUnlock()
+	if ok {
+		e.SetSessionModel(forked.ID, choice)
+	}
 	return forked, nil
 }

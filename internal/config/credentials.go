@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -91,6 +92,42 @@ func SaveCredentials(creds *Credentials) error {
 	}
 	cleanup = false
 	return nil
+}
+
+// RemoveProviderLogin deletes a stored provider credential. If it was the
+// default provider, another usable provider is selected when possible.
+func RemoveProviderLogin(provider string) (bool, error) {
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	if provider == "" {
+		return false, fmt.Errorf("provider name is required")
+	}
+	creds, err := LoadCredentials()
+	if err != nil {
+		return false, err
+	}
+	if _, ok := creds.Providers[provider]; !ok {
+		return false, nil
+	}
+	delete(creds.Providers, provider)
+	if string(creds.DefaultProvider) == provider {
+		creds.DefaultProvider = ""
+		names := make([]string, 0, len(creds.Providers))
+		for name := range creds.Providers {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		for _, name := range names {
+			entry := creds.Providers[name]
+			if entry.APIKey != "" || (entry.RequiresAPIKey != nil && !*entry.RequiresAPIKey) {
+				creds.DefaultProvider = ProviderType(name)
+				break
+			}
+		}
+	}
+	if err := SaveCredentials(creds); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // AllSecretValues returns all stored API keys so the redactor can scrub them.

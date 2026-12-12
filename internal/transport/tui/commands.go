@@ -1,0 +1,439 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/goru/internal/security"
+	"github.com/zhimoe/goru/internal/version"
+)
+
+func shortID(id string) string {
+	if len(id) <= 8 {
+		return id
+	}
+	return id[:8]
+}
+
+func sessionTitle(title string) string {
+	if strings.TrimSpace(title) == "" {
+		return "(untitled)"
+	}
+	return title
+}
+
+func (m *model) cmdStatus() {
+	d := m.rt.Doctor()
+	sess, _ := m.rt.Store.GetSession(m.ctx, m.sessionID)
+	msgs, _ := m.rt.Store.ListBranch(m.ctx, m.sessionID, "")
+	usage, turns, _ := m.rt.SessionUsage(m.ctx, m.sessionID)
+	branch := detectGitBranch(m.rt.Config.Workspace)
+	if branch == "" {
+		branch = "(not a git repository)"
+	}
+	lines := []string{
+		brandStyle.Render("Status"),
+		fmt.Sprintf("workspace   %s", m.rt.Config.Workspace),
+		fmt.Sprintf("branch      %s", branch),
+		fmt.Sprintf("session     %s  %s", shortID(m.sessionID), sessionTitle(sess.Title)),
+		fmt.Sprintf("provider    %s / %s", d.Provider, d.Model),
+		fmt.Sprintf("mode        %s", d.ApprovalMode),
+		fmt.Sprintf("sandbox     %s (available=%v)", d.Sandbox.Backend, d.Sandbox.Available),
+		fmt.Sprintf("trust       %v", d.TrustedWorkspace),
+		fmt.Sprintf("tools       %d active, %d deferred", d.ActiveTools, d.DeferredTools),
+		fmt.Sprintf("messages    %d", len(msgs)),
+		fmt.Sprintf("turns       %d", turns),
+		fmt.Sprintf("usage       in=%d out=%d cost=$%.4f", usage.InputTokens, usage.OutputTokens, usage.CostUSD),
+		fmt.Sprintf("context     ~%d tokens", m.contextTokens),
+		fmt.Sprintf("version     %s", version.Version),
+	}
+	m.appendEntry(entry{kind: entryRaw, lines: lines})
+}
+
+func (m *model) cmdSession() {
+	sess, err := m.rt.Store.GetSession(m.ctx, m.sessionID)
+	if err != nil {
+		m.appendError(err.Error())
+		return
+	}
+	msgs, _ := m.rt.Store.ListBranch(m.ctx, m.sessionID, "")
+	usage, turns, _ := m.rt.SessionUsage(m.ctx, m.sessionID)
+	lines := []string{
+		brandStyle.Render("Session"),
+		fmt.Sprintf("id          %s", sess.ID),
+		fmt.Sprintf("title       %s", sessionTitle(sess.Title)),
+		fmt.Sprintf("provider    %s / %s", sess.Provider, sess.Model),
+		fmt.Sprintf("created     %s", sess.CreatedAt.Local().Format("2006-01-02 15:04")),
+		fmt.Sprintf("updated     %s", sess.UpdatedAt.Local().Format("2006-01-02 15:04")),
+		fmt.Sprintf("messages    %d", len(msgs)),
+		fmt.Sprintf("turns       %d", turns),
+		fmt.Sprintf("usage       in=%d out=%d cost=$%.4f", usage.InputTokens, usage.OutputTokens, usage.CostUSD),
+	}
+	m.appendEntry(entry{kind: entryRaw, lines: lines})
+}
+
+func (m *model) cmdName(arg string) {
+	title := strings.TrimSpace(arg)
+	if title == "" {
+		m.appendError("Usage: /name <title>")
+		return
+	}
+	if err := m.rt.RenameSession(m.ctx, m.sessionID, title); err != nil {
+		m.appendError(err.Error())
+		return
+	}
+	m.refreshBanner()
+	m.appendNotice("Session renamed to " + title)
+}
+
+func (m *model) cmdNew() {
+	if m.busy {
+		m.appendError("Finish or cancel the current turn before starting a new session")
+		return
+	}
+	sess, err := m.rt.NewSession(m.ctx, "New Session")
+	if err != nil {
+		m.appendError(err.Error())
+		return
+	}
+	m.applySession(sess, nil)
+	m.appendNotice("Started new session " + shortID(sess.ID))
+}
+
+func (m *model) cmdResume(arg string) {
+	if m.busy {
+		m.appendError("Finish or cancel the current turn before resuming another session")
+		return
+	}
+	if strings.TrimSpace(arg) != "" {
+		m.loadSessionByID(strings.TrimSpace(arg))
+		return
+	}
+	sessions, err := m.rt.Store.ListSessions(m.ctx, 40)
+	if err != nil {
+		m.appendError(err.Error())
+		return
+	}
+	items := make([]pickerItem, 0, len(sessions))
+	for _, sess := range sessions {
+		if sess.Workspace != m.rt.Config.Workspace {
+			continue
+		}
+		items = append(items, pickerItem{
+			label: fmt.Sprintf("%s  %s", shortID(sess.ID), sessionTitle(sess.Title)),
+			desc:  fmt.Sprintf("%s · %s/%s · %s", sess.UpdatedAt.Local().Format("01-02 15:04"), sess.Provider, sess.Model, shortID(sess.ID)),
+			value: sess.ID,
+		})
+	}
+	if len(items) == 0 {
+		m.appendNotice("No saved sessions in this workspace")
+		return
+	}
+	m.openPicker("Resume session", items, func(item pickerItem) tea.Cmd {
+		id, _ := item.value.(string)
+		m.loadSessionByID(id)
+		return nil
+	})
+}
+
+func (m *model) loadSessionByID(id string) {
+	sess, msgs, err := m.rt.LoadSession(m.ctx, id)
+	if err != nil {
+		m.appendError(err.Error())
+		return
+	}
+	m.applySession(sess, msgs)
+	m.appendNotice("Resumed session " + shortID(sess.ID) + " · " + sessionTitle(sess.Title))
+}
+
+func (m *model) cmdRewind(arg string) {
+	if m.busy {
+		m.appendError("Finish or cancel the current turn before rewinding")
+		return
+	}
+	if strings.TrimSpace(arg) != "" {
+		m.rewindTo(strings.TrimSpace(arg))
+		return
+	}
+	msgs, err := m.rt.Store.ListBranch(m.ctx, m.sessionID, "")
+	if err != nil {
+		m.appendError(err.Error())
+		return
+	}
+	items := make([]pickerItem, 0)
+	for _, msg := range msgs {
+		if msg.Role != protocol.RoleUser || msg.Kind == "steer" {
+			continue
+		}
+		items = append(items, pickerItem{
+			label: truncateCells(oneLine(msg.Content), 70),
+			desc:  fmt.Sprintf("%s · %s", shortID(msg.ID), msg.CreatedAt.Local().Format("01-02 15:04")),
+			value: msg.ID,
+		})
+	}
+	if len(items) == 0 {
+		m.appendNotice("No user messages to rewind to")
+		return
+	}
+	m.openPicker("Rewind to message", items, func(item pickerItem) tea.Cmd {
+		id, _ := item.value.(string)
+		m.rewindTo(id)
+		return nil
+	})
+}
+
+func (m *model) rewindTo(id string) {
+	restored, err := m.rt.Engine.Rewind(m.ctx, m.sessionID, id)
+	if err != nil {
+		m.appendError(err.Error())
+		return
+	}
+	sess, msgs, err := m.rt.LoadSession(m.ctx, m.sessionID)
+	if err != nil {
+		m.appendError(err.Error())
+		return
+	}
+	m.applySession(sess, msgs)
+	m.appendNotice(fmt.Sprintf("Rewound to %s (%d file(s) restored)", shortID(id), restored))
+}
+
+func (m *model) cmdDiff(arg string) {
+	arg = strings.TrimSpace(arg)
+	if m.busy {
+		m.appendError("Finish or cancel the current turn before running /diff")
+		return
+	}
+	tool, ok := m.rt.Registry.Get("git_diff")
+	if !ok {
+		m.appendError("git_diff tool is not available")
+		return
+	}
+	args := map[string]any{}
+	path := ""
+	if strings.EqualFold(arg, "staged") {
+		args["staged"] = true
+	} else if arg != "" {
+		if strings.HasPrefix(arg, "-") || strings.ContainsAny(arg, "\r\n") {
+			m.appendError("invalid diff path")
+			return
+		}
+		path = arg
+		args["path"] = path
+	}
+	detail := arg
+	if detail == "" {
+		detail = "working tree"
+	}
+	m.entries = append(m.entries, entry{kind: entryTool, title: "git diff", detail: detail, running: true})
+	idx := len(m.entries) - 1
+	m.refreshViewport(false)
+	started := time.Now()
+	go func() {
+		out, err := tool.Execute(m.ctx, args)
+		if err == nil {
+			out = boundOutput(sanitizeOutput(out), 50*1024)
+		}
+		select {
+		case m.evCh <- shellDone{output: out, err: err, idx: idx, dur: time.Since(started)}:
+		case <-m.ctx.Done():
+		}
+	}()
+}
+
+func (m *model) cmdCopy(arg string) {
+	m.nextCmd = nil
+	var text string
+	switch strings.ToLower(strings.TrimSpace(arg)) {
+	case "", "last":
+		text = m.lastEntryText(func(e entry) bool { return e.kind == entryAssistant })
+	case "user":
+		text = m.lastEntryText(func(e entry) bool { return e.kind == entryUser })
+	case "tool":
+		text = m.lastEntryText(func(e entry) bool { return e.kind == entryTool })
+	case "selection":
+		text = m.selectedText()
+	case "code":
+		text = lastCodeBlock(m.lastEntryText(func(e entry) bool { return e.kind == entryAssistant }))
+	default:
+		m.appendError("Usage: /copy [last|user|tool|selection|code]")
+		return
+	}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		m.appendNotice("Nothing to copy")
+		return
+	}
+	if len(text) > 1<<20 {
+		text = text[:1<<20]
+	}
+	m.nextCmd = tea.Batch(tea.SetClipboard(text), copyNative(text))
+}
+
+func (m *model) lastEntryText(match func(entry) bool) string {
+	for i := len(m.entries) - 1; i >= 0; i-- {
+		e := m.entries[i]
+		if match(e) && strings.TrimSpace(e.text) != "" {
+			return e.text
+		}
+	}
+	return ""
+}
+
+func lastCodeBlock(text string) string {
+	var blocks []string
+	var cur strings.Builder
+	in := false
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+			if in {
+				blocks = append(blocks, cur.String())
+				cur.Reset()
+			}
+			in = !in
+			continue
+		}
+		if in {
+			cur.WriteString(line)
+			cur.WriteByte('\n')
+		}
+	}
+	if len(blocks) == 0 {
+		return ""
+	}
+	return strings.TrimRight(blocks[len(blocks)-1], "\n")
+}
+
+func (m *model) cmdTools(arg string) {
+	arg = strings.TrimSpace(arg)
+	if arg != "" {
+		tool, ok := m.rt.Registry.Get(arg)
+		if !ok {
+			m.appendError("Unknown tool: " + arg)
+			return
+		}
+		lines := []string{
+			brandStyle.Render("Tool " + tool.Name()),
+			"risk        " + tool.RiskLevel(),
+			"parallel    " + fmt.Sprint(tool.ParallelSafe()),
+			"tainted     " + fmt.Sprint(tool.Tainted()),
+			"description " + tool.Description(),
+		}
+		m.appendEntry(entry{kind: entryRaw, lines: lines})
+		return
+	}
+	active, deferred := m.rt.Registry.ListNames()
+	lines := []string{brandStyle.Render(fmt.Sprintf("Tools · %d active · %d deferred", len(active), len(deferred)))}
+	lines = append(lines, "", dimStyle.Render("Active"))
+	for _, name := range active {
+		lines = append(lines, "  "+name)
+	}
+	if len(deferred) > 0 {
+		lines = append(lines, "", dimStyle.Render("Deferred (use tool_search to activate)"))
+		for _, name := range deferred {
+			lines = append(lines, "  "+name)
+		}
+	}
+	m.appendEntry(entry{kind: entryRaw, lines: lines})
+}
+
+func (m *model) cmdTrust(arg string) {
+	arg = strings.ToLower(strings.TrimSpace(arg))
+	workspace := m.rt.Config.Workspace
+	trusted := security.IsWorkspaceTrusted(workspace)
+	switch arg {
+	case "", "status":
+		status := "untrusted"
+		if trusted {
+			status = "trusted"
+		}
+		m.appendNotice(fmt.Sprintf("Workspace %s: %s", status, workspace))
+		return
+	case "allow", "true", "yes", "deny", "false", "no":
+	default:
+		m.appendError("Usage: /trust [status|allow|deny]")
+		return
+	}
+	allow := arg == "allow" || arg == "true" || arg == "yes"
+	label := "Allow project trust"
+	desc := "Persist trust and load project .goru config/plugins/MCP after restart"
+	if !allow {
+		label = "Remove project trust"
+		desc = "Remove this workspace from the trust list"
+	}
+	m.openPicker("Workspace trust", []pickerItem{
+		{label: label, desc: desc, value: allow},
+		{label: "Cancel", desc: "Leave trust unchanged", value: nil},
+	}, func(item pickerItem) tea.Cmd {
+		ok, _ := item.value.(bool)
+		if item.value == nil {
+			return nil
+		}
+		var err error
+		if ok {
+			err = security.TrustWorkspace(workspace)
+		} else {
+			err = security.UntrustWorkspace(workspace)
+		}
+		if err != nil {
+			m.appendError(err.Error())
+			return nil
+		}
+		if ok {
+			m.appendNotice("Workspace trusted. Restart goru to load project config, plugins, and MCP.")
+		} else {
+			m.appendNotice("Workspace trust removed")
+		}
+		return nil
+	})
+}
+
+func (m *model) cmdLogout(arg string) {
+	if m.busy {
+		m.appendError("Finish or cancel the current turn before logging out")
+		return
+	}
+	provider := strings.ToLower(strings.TrimSpace(arg))
+	if provider == "" {
+		provider, _ = m.rt.Engine.SessionModel(m.sessionID)
+	}
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	if provider == "" {
+		m.appendError("No active provider")
+		return
+	}
+	m.openPicker("Log out provider", []pickerItem{
+		{label: "Log out " + provider, desc: "Remove the stored credential; environment keys are not deleted", value: true},
+		{label: "Cancel", desc: "Keep the credential", value: false},
+	}, func(item pickerItem) tea.Cmd {
+		ok, _ := item.value.(bool)
+		if !ok {
+			return nil
+		}
+		res, err := m.rt.LogoutProvider(m.ctx, m.sessionID, provider)
+		if err != nil {
+			m.appendError(err.Error())
+			return nil
+		}
+		if !res.Removed {
+			if res.EnvKeyStillSet {
+				m.appendNotice("No stored credential for " + provider + "; an environment key is still active")
+			} else {
+				m.appendNotice("No stored credential for " + provider)
+			}
+			return nil
+		}
+		msg := "Logged out " + provider
+		if res.SwitchedTo != "" {
+			msg += "; switched to " + res.SwitchedTo
+		}
+		if res.EnvKeyStillSet {
+			msg += "; environment key still active"
+		}
+		m.refreshBanner()
+		m.appendNotice(msg)
+		return nil
+	})
+}

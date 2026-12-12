@@ -34,15 +34,16 @@ const (
 )
 
 type entry struct {
-	kind     entryKind
-	text     string
-	title    string
-	detail   string
-	meta     string
-	lines    []string
-	isError  bool
-	running  bool
-	expanded bool
+	kind      entryKind
+	text      string
+	title     string
+	detail    string
+	meta      string
+	messageID string
+	lines     []string
+	isError   bool
+	running   bool
+	expanded  bool
 
 	rendered      []string
 	renderedWidth int

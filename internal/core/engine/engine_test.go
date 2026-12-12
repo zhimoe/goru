@@ -54,6 +54,22 @@ func seedTwoMessageBranch(t *testing.T, st store.Store, sid string) (m1ID, m2ID 
 	return m1ID, m2ID
 }
 
+func TestForkCarriesSessionModel(t *testing.T) {
+	eng, _ := newTestEngineWithSQLite(t, t.TempDir())
+	if _, err := eng.EnsureSession(t.Context(), "src", "source", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	eng.SetSessionModel("src", ModelChoice{Name: "openai", Model: "gpt-x"})
+	fork, err := eng.Fork(t.Context(), "src", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider, model := eng.SessionModel(fork.ID)
+	if provider != "openai" || model != "gpt-x" {
+		t.Fatalf("fork model = %s/%s", provider, model)
+	}
+}
+
 func TestRewindFailureSemanticsAndRetry(t *testing.T) {
 	t.Run("missing_blob_leaves_head_unchanged", func(t *testing.T) {
 		ws := t.TempDir()

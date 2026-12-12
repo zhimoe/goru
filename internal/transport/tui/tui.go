@@ -50,6 +50,17 @@ type slashCommand struct {
 
 var slashCommands = []slashCommand{
 	{"login", "", "Connect DeepSeek, OpenAI, or an OpenAI-compatible provider"},
+	{"status", "", "Show workspace, session, model, mode, and usage"},
+	{"session", "", "Show the current session summary"},
+	{"name", "<title>", "Rename the current session"},
+	{"new", "", "Start a new session"},
+	{"resume", "[id]", "Resume a saved session"},
+	{"rewind", "[message-id]", "Restore files and transcript to an earlier message"},
+	{"diff", "[staged|path]", "Show the workspace git diff"},
+	{"copy", "[last|user|tool|selection|code]", "Copy transcript text to the clipboard"},
+	{"tools", "[name]", "List active and deferred tools"},
+	{"trust", "[status|allow|deny]", "Show or update workspace trust"},
+	{"logout", "[provider]", "Remove a provider credential"},
 	{"model", "[provider] [model]", "Show or switch the active model"},
 	{"thinking", "[level]", "Set reasoning effort for this model"},
 	{"mode", "<ask|auto|plan|yolo>", "Switch the approval mode"},
@@ -110,12 +121,14 @@ type model struct {
 	historyDraft string
 
 	login     *loginWizard
+	picker    *pickerState
 	selection *selectionState
 
 	queue           []tea.Msg
 	shellCancel     context.CancelFunc
 	pendingApproval *approvalPromptMsg
 	pendingAsk      *askPromptMsg
+	nextCmd         tea.Cmd
 
 	evCh chan tea.Msg
 }
@@ -239,7 +252,7 @@ func (m *model) layout() {
 }
 
 func (m *model) menuItems() (menuKind, []menuItem) {
-	key := fmt.Sprintf("%t|%t|%t|%t|%s|%d|%d", m.login != nil, m.pendingApproval != nil, m.pendingAsk != nil,
+	key := fmt.Sprintf("%t|%t|%t|%t|%t|%s|%d|%d", m.login != nil, m.picker != nil, m.pendingApproval != nil, m.pendingAsk != nil,
 		m.autoClosed, m.input.Value(), m.input.Line(), m.input.Column())
 	if key == m.menuCacheKey {
 		return m.menuCacheKind, m.menuCacheItems
@@ -252,7 +265,7 @@ func (m *model) menuItems() (menuKind, []menuItem) {
 }
 
 func (m *model) computeMenu() (menuKind, []menuItem) {
-	if m.login != nil || m.pendingApproval != nil || m.pendingAsk != nil || m.autoClosed {
+	if m.login != nil || m.picker != nil || m.pendingApproval != nil || m.pendingAsk != nil || m.autoClosed {
 		return menuNone, nil
 	}
 	value := m.input.Value()
@@ -460,6 +473,9 @@ func (m *model) addUserMessage(text string) {
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.login != nil {
 		return m.updateLogin(msg)
+	}
+	if m.picker != nil {
+		return m.updatePicker(msg)
 	}
 
 	switch msg := msg.(type) {
@@ -806,7 +822,12 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			if quit {
 				return m, tea.Quit
 			}
-			return m, nil
+			if m.nextCmd != nil {
+				cmd := m.nextCmd
+				m.nextCmd = nil
+				return m, cmd
+			}
+			return m, waitEvent(m.ctx, m.evCh)
 		}
 		m.rememberInput(text)
 		m.addUserMessage(text)
@@ -1062,6 +1083,28 @@ func (m *model) handleSlash(line string) (quit bool) {
 		m.refreshViewport(true)
 	case "/help":
 		m.appendEntry(entry{kind: entryRaw, lines: helpLines(m.contentWidth())})
+	case "/status":
+		m.cmdStatus()
+	case "/session":
+		m.cmdSession()
+	case "/name":
+		m.cmdName(arg)
+	case "/new":
+		m.cmdNew()
+	case "/resume":
+		m.cmdResume(arg)
+	case "/rewind":
+		m.cmdRewind(arg)
+	case "/diff":
+		m.cmdDiff(arg)
+	case "/copy":
+		m.cmdCopy(arg)
+	case "/tools":
+		m.cmdTools(arg)
+	case "/trust":
+		m.cmdTrust(arg)
+	case "/logout":
+		m.cmdLogout(arg)
 	case "/login":
 		if m.busy || m.shellCancel != nil || m.pendingApproval != nil || m.pendingAsk != nil {
 			m.appendError("Finish or cancel the current turn before logging in")
@@ -1203,6 +1246,11 @@ func helpLines(width int) []string {
 	}
 	sections := []section{
 		{"Session", [][2]string{
+			{"/status · /session", "Show workspace and session status"},
+			{"/name <title>", "Rename the current session"},
+			{"/new", "Start a new session"},
+			{"/resume [id]", "Resume a saved session"},
+			{"/rewind [message-id]", "Restore files and transcript"},
 			{"/clear", "Clear the transcript"},
 			{"/compact", "Summarize older turns to free context"},
 			{"/fork [title]", "Fork this session"},
@@ -1210,11 +1258,16 @@ func helpLines(width int) []string {
 		}},
 		{"Model", [][2]string{
 			{"/login", "Connect DeepSeek, OpenAI, or an OpenAI-compatible endpoint"},
+			{"/logout [provider]", "Remove a stored provider credential"},
 			{"/model [provider] [model]", "Show or switch the active model"},
 			{"/thinking [level]", "Set reasoning effort for this model"},
 		}},
 		{"Work", [][2]string{
-			{"/mode <mode>", "Switch approval mode"},
+			{"/mode <ask|auto|plan|yolo>", "Switch approval mode"},
+			{"/diff [staged|path]", "Show the workspace git diff"},
+			{"/copy [last|user|tool|selection|code]", "Copy transcript text"},
+			{"/tools [name]", "List active and deferred tools"},
+			{"/trust [status|allow|deny]", "Show or update workspace trust"},
 			{"/expand [last|all|collapse]", "Expand or collapse thinking and tool output"},
 			{"/skills · /plugins · /mcp", "Inspect extensions"},
 			{"/audit · /doctor", "Inspect audit events and runtime health"},
@@ -1282,6 +1335,17 @@ func (m *model) View() tea.View {
 		v := tea.NewView(strings.Join(lines, "\n"))
 		v.AltScreen = true
 		v.WindowTitle = "goru · login"
+		v.MouseMode = tea.MouseModeNone
+		if theme.colorsOn {
+			v.BackgroundColor = lipgloss.Color(theme.background)
+			v.ForegroundColor = lipgloss.Color(theme.text)
+		}
+		return v
+	}
+	if m.picker != nil {
+		v := tea.NewView(m.pickerView(m.width, m.height))
+		v.AltScreen = true
+		v.WindowTitle = "goru · " + m.picker.title
 		v.MouseMode = tea.MouseModeNone
 		if theme.colorsOn {
 			v.BackgroundColor = lipgloss.Color(theme.background)

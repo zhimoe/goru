@@ -56,12 +56,17 @@ func RegisterGitAndPlan(reg *tools.Registry, opts Options) {
 		Risk:     protocol.RiskRead,
 		Parallel: true,
 		ExecuteFn: func(ctx context.Context, args map[string]any) (string, error) {
-			gArgs := []string{"diff"}
+			gArgs := []string{"--no-pager", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--relative"}
 			if staged, _ := args["staged"].(bool); staged {
 				gArgs = append(gArgs, "--cached")
 			}
+			gArgs = append(gArgs, "--")
 			if p := stringArg(args, "path"); p != "" {
-				gArgs = append(gArgs, "--", p)
+				rel, err := workspace.Relative(ws, p)
+				if err != nil || rel == "." || strings.HasPrefix(rel, "-") {
+					return "", fmt.Errorf("invalid diff path %q", p)
+				}
+				gArgs = append(gArgs, rel)
 			}
 			return runGit(ctx, gArgs...)
 		},

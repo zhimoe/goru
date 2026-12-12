@@ -56,6 +56,49 @@ func TestCommitScope(t *testing.T) {
 	}
 }
 
+func TestGitDiffHardening(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	ws := t.TempDir()
+	git := func(a ...string) string {
+		cmd := exec.Command("git", a...)
+		cmd.Dir = ws
+		b, e := cmd.CombinedOutput()
+		if e != nil {
+			t.Fatal(e, string(b))
+		}
+		return strings.TrimSpace(string(b))
+	}
+	git("init")
+	git("config", "user.name", "Test")
+	git("config", "user.email", "test@example.org")
+	if err := os.WriteFile(filepath.Join(ws, "a.txt"), []byte("one\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "a.txt")
+	git("commit", "-m", "one")
+	if err := os.WriteFile(filepath.Join(ws, "a.txt"), []byte("two\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	r := tools.NewRegistry()
+	RegisterGitAndPlan(r, Options{Workspace: ws})
+	diff, _ := r.Get("git_diff")
+	out, err := diff.Execute(t.Context(), map[string]any{"path": "a.txt"})
+	if err != nil || !strings.Contains(out, "+two") {
+		t.Fatalf("unstaged diff = %q, %v", out, err)
+	}
+	if _, err := diff.Execute(t.Context(), map[string]any{"path": "--output=evil"}); err == nil {
+		t.Fatal("option-like diff path must be rejected")
+	}
+	git("add", "a.txt")
+	out, err = diff.Execute(t.Context(), map[string]any{"staged": true})
+	if err != nil || !strings.Contains(out, "+two") {
+		t.Fatalf("staged diff = %q, %v", out, err)
+	}
+}
+
 func TestBackgroundJobScope(t *testing.T) {
 	mgr := NewShellManager()
 	defer mgr.CloseAll()

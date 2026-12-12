@@ -616,10 +616,13 @@ func (r *Runtime) SetThinkingLevel(sessionID, level string) (string, error) {
 			DefaultProvider: creds.DefaultProvider,
 			Providers:       maps.Clone(creds.Providers),
 		}
-		entry := next.Providers[provName]
-		entry.ReasoningEffort = level
-		next.Providers[provName] = entry
-		r.Credentials = next
+		if entry, ok := next.Providers[provName]; ok {
+			entry.ReasoningEffort = level
+			next.Providers[provName] = entry
+			r.Credentials = next
+		} else {
+			next = nil
+		}
 	}
 	r.mu.Unlock()
 	if next != nil {
