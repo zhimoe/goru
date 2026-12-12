@@ -65,6 +65,8 @@ var slashCommands = []slashCommand{
 	{"review", "[staged|path]", "Review the current diff in a read-only turn"},
 	{"tasks", "[list|log <id>|stop <id>]", "Manage background shell jobs"},
 	{"agents", "[list|report <id>|stop <id>]", "Manage child subagent sessions"},
+	{"search", "<query>", "Search the current session transcript"},
+	{"export", "[path.md|.jsonl|.html]", "Export the transcript into the workspace"},
 	{"model", "[provider] [model]", "Show or switch the active model"},
 	{"thinking", "[level]", "Set reasoning effort for this model"},
 	{"mode", "<ask|auto|plan|yolo>", "Switch the approval mode"},
@@ -1138,6 +1140,10 @@ func (m *model) handleSlash(line string) (quit bool) {
 		m.cmdTasks(arg)
 	case "/agents":
 		m.cmdAgents(arg)
+	case "/search":
+		m.cmdSearch(arg)
+	case "/export":
+		m.cmdExport(arg)
 	case "/login":
 		if m.busy || m.shellCancel != nil || m.pendingApproval != nil || m.pendingAsk != nil {
 			m.appendError("Finish or cancel the current turn before logging in")
@@ -1307,6 +1313,8 @@ func helpLines(width int) []string {
 			{"/review [staged|path]", "Read-only diff review"},
 			{"/tasks [list|log|stop]", "Manage background shell jobs"},
 			{"/agents [list|report|stop]", "Manage child subagent sessions"},
+			{"/search <query>", "Search the current transcript"},
+			{"/export [path]", "Export Markdown, JSONL, or HTML"},
 			{"/expand [last|all|collapse]", "Expand or collapse thinking and tool output"},
 			{"/skills · /plugins · /mcp", "Inspect extensions"},
 			{"/audit · /doctor", "Inspect audit events and runtime health"},
