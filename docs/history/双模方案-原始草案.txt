@@ -1,0 +1,231 @@
+# 双模 Agent（Coding + Cloud 办公）架构设计与开发实施方案
+
+> **文档定位**：本文件为可直接交付给本地 Coding Agent（如 `pi`、Claude Code、Codex CLI 等）执行的工程蓝图，包含系统架构、技术栈选型、核心协议、特性清单（P0-P2）与分阶段实施方案（含验收标准）。
+
+---
+
+## 1. 项目概述与核心设计原则
+
+### 1.1 目标定位
+构建一套**底层运行时统一、上层能力按场景解耦**的通用 Agent 系统，同时覆盖两大高频场景：
+1. **Coding 场景（本地/云端代码库）**：高精度局部代码编辑、AST/Ripgrep 检索、Git 感知、终端命令执行与测试驱动修复。
+2. **Cloud 办公场景（网页端异步协作）**：多模态文档解析与生成（DOCX/XLSX/PPTX/PDF）、联网调研与浏览器抓取、Python 数据分析与可视化、后台异步长任务执行与产物（Artifact）在线预览。
+
+### 1.2 核心架构原则
+* **Runtime 与 Surface 解耦**：Agent 核心只输出标准化事件流（Event Stream），CLI、Web 网页端（类 ChatGPT + Canvas）、API 均作为无状态/轻状态客户端接入。
+* **工具与技能按需加载（Progressive Disclosure）**：禁止将所有 Coding 和办公工具全量注入 System Prompt，通过 Skill Manifest 动态挂载。
+* **确定性护栏优先**：代码靠编译器/单测验证，办公靠 Schema/公式重算/引用溯源验证；高危操作强制走 HITL（Human-in-the-Loop）审批。
+* **后台异步优先**：所有任务默认运行在独立 Job Worker 中，断网或关闭浏览器不中断执行，支持重连恢复状态流。
+
+---
+
+## 2. 总体系统架构
+
+```text
++-----------------------------------------------------------------------+
+|                         Multi-Surface Clients                         |
+|   [ Web UI (Chat + Artifact Canvas) ]     [ Local CLI / TUI Client ]  |
++-----------------------------------+-----------------------------------+
+                                    | HTTP/REST + SSE (Event Stream)
++-----------------------------------v-----------------------------------+
+|                        Gateway & Session Layer                        |
+|  - Auth & RBAC         - Session / Thread Manager   - HITL Approval   |
+|  - File Upload / CDN   - Event Bus (Pub/Sub)        - Cost / Quota    |
++-----------------------------------+-----------------------------------+
+                                    | Job Queue (Async Background)
++-----------------------------------v-----------------------------------+
+|                         Agent Core Runtime                            |
+|  +------------------+  +-------------------+  +--------------------+  |
+|  | Planner & Loop   |  | Context & Memory  |  | Sub-agent Spawner  |  |
+|  | (ReAct / Steer)  |  | (Compaction/RAG)  |  | (Isolated Context) |  |
+|  +--------+---------+  +---------+---------+  +---------+----------+  |
+|           |                      |                      |             |
+|  +--------v----------------------v----------------------v----------+  |
+|  |               Dynamic Tool & Skill Registry (MCP)               |  |
+|  |  [Coding Skills]    [Office Skills]    [Web/Browser Skills]     |  |
+|  +--------------------------------+--------------------------------+  |
++-----------------------------------|-----------------------------------+
+                                    | Execution Provider Interface
++-----------------------------------v-----------------------------------+
+|                   Dual-Mode Sandbox & Workspace                       |
+|  +-----------------------------+   +-------------------------------+  |
+|  | Local Provider (Coding)     |   | Cloud Sandbox Provider        |  |
+|  | - Host FS (Worktree/Git)    |   | - Docker / MicroVM per Session|  |
+|  | - Process / cgroups Limits  |   | - Python Data/Office Worker   |  |
+|  +-----------------------------+   +-------------------------------+  |
++-----------------------------------------------------------------------+
+```
+
+---
+
+## 3. 推荐技术栈与 Monorepo 目录结构
+
+### 3.1 技术栈选型（兼顾开发效率与工程落地）
+* **Monorepo 管理**：`pnpm` + `Turborepo`
+* **核心运行时与后端**：TypeScript (Node.js 22+) + `Hono`（轻量高性能 HTTP/SSE 框架）
+* **LLM 适配层**：Vercel AI SDK 或自研统一 Provider Adapter（支持 OpenAI / Anthropic / Gemini / 本地 Ollama）
+* **数据库与队列**：
+  * 本地/单机部署：`SQLite` (Drizzle ORM) + 内存/SQLite 轻量队列
+  * 云端多租户：`PostgreSQL` + `Redis` (BullMQ)
+* **Web 前端**：`React 19` + `Vite` + `Tailwind CSS` + `shadcn/ui`（左侧对话流 + 右侧 Artifact/Diff 预览区）
+* **办公与数据沙盒镜像**：基于 `python:3.12-slim` 构建的 Docker 镜像，预装 `pandas`, `openpyxl`, `python-docx`, `python-pptx`, `pymupdf`, `matplotlib`, `playwright`, `ripgrep`, `git`。
+
+### 3.2 推荐目录结构
+```text
+dual-mode-agent/
+├── apps/
+│   ├── server/                 # Gateway API、SSE 事件流、任务调度
+│   ├── web/                    # 类 ChatGPT + Canvas 网页端
+│   └── cli/                    # 本地终端 Coding Agent CLI
+├── packages/
+│   ├── core/                   # Agent Loop、上下文压缩、Sub-agent、状态机
+│   ├── protocol/               # 前后端共享的 TypeScript 类型与 SSE 事件定义
+│   ├── sandbox/                # 执行环境抽象（LocalProvider / DockerProvider）
+│   ├── tools-coding/           # 文件读写、Diff/Patch、Ripgrep、Git、Shell
+│   ├── tools-office/           # 文档解析/生成、表格处理、Artifact 打包
+│   ├── tools-web/              # 联网搜索、网页正文提取、Playwright 浏览器
+│   └── skills/                 # 动态 Skill 注册表与 MCP 客户端适配
+├── docker/
+│   └── sandbox.Dockerfile      # 统一沙盒基础镜像（Node + Python + Office 依赖）
+├── docs/
+│   └── ARCHITECTURE.md
+├── package.json
+└── pnpm-workspace.yaml
+```
+
+---
+
+## 4. 完整特性清单（Feature Checklist）
+
+> **说明**：`[P0]` 为 MVP 核心闭环，`[P1]` 为双模完整能力，`[P2]` 为生产级治理与增强。
+
+### 4.1 运行时与沙盒（Runtime & Sandbox）
+- [ ] `[P0]` **ExecutionProvider 抽象接口**：统一 `exec()`, `readFile()`, `writeFile()`, `listDir()` 接口。
+- [ ] `[P0]` **LocalProvider（本地模式）**：绑定指定本地目录，支持路径逃逸拦截（Path Traversal Guard）与命令超时控制。
+- [ ] `[P1]` **DockerSandboxProvider（云端隔离模式）**：按 Session 挂载独立 Workspace Volume，限制 CPU/内存/磁盘配额与网络策略。
+- [ ] `[P1]` **后台异步任务引擎**：任务脱离 HTTP 请求运行，状态持久化至数据库，支持断线重连后从断点拉取历史事件流。
+- [ ] `[P2]` **工作区快照与回滚**：每次工具写入前自动生成轻量快照（或 Git commit），支持一键回滚到任意对话轮次。
+
+### 4.2 Coding 专属能力（`tools-coding`）
+- [ ] `[P0]` **精准局部编辑（Patch / Search-Replace）**：支持基于行号或精确上下文块的局部替换，禁止对大文件全量覆盖。
+- [ ] `[P0]` **高速代码检索**：封装 `ripgrep` 与 `glob` 文件树检索，自动忽略 `.gitignore` 内容。
+- [ ] `[P0]` **受控 Shell 执行**：支持流式输出 `stdout`/`stderr`，自动截断超长日志并保存完整日志到临时文件。
+- [ ] `[P1]` **Git 感知工具**：支持 `git status`、`git diff`、自动创建特性分支、独立 `git worktree` 隔离改动。
+- [ ] `[P1]` **验证闭环（Verify Loop）**：支持配置项目级验证命令（lint/typecheck/test），失败时自动回传错误栈驱动修复。
+
+### 4.3 Cloud 办公与多模态能力（`tools-office` & `tools-web`）
+- [ ] `[P0]` **文件上传与工作区挂载**：网页端支持拖拽上传 PDF/DOCX/XLSX/CSV/图片/代码包，自动落盘至当前 Session 工作区。
+- [ ] `[P0]` **联网搜索与正文提取**：接入搜索 API（Tavily / Serper / SearXNG）+ 网页去噪转 Markdown，保留引用来源 URL。
+- [ ] `[P1]` **办公文档读写引擎**：通过沙盒 Python 脚本实现 DOCX/XLSX/PPTX/PDF 的结构化解析、生成与 Excel 公式校验。
+- [ ] `[P1]` **Artifact 产物系统**：自动识别生成的报告、图表、表格、HTML 预览页，注册为 Artifact 并支持在线渲染与下载。
+- [ ] `[P1]` **无头浏览器（Browser Use）**：集成 Playwright，支持动态网页抓取、截图与多模态视觉检查。
+
+### 4.4 Agent 核心与上下文工程（`core` & `skills`）
+- [ ] `[P0]` **ReAct 执行循环与流式输出**：支持多步工具调用、最大步数限制（Max Steps）与随时打断（Abort/Steer）。
+- [ ] `[P0]` **动态 Skill 按需加载**：支持通过目录/Manifest 定义 Skill（如 `coding-expert`, `excel-analyst`, `deep-research`），按意图动态注入 Prompt 与工具集。
+- [ ] `[P1]` **上下文自动压缩（Compaction）**：当 Token 达到阈值（如 75%）时，自动裁剪旧工具大段输出并生成结构化阶段摘要。
+- [ ] `[P1]` **Sub-agent 委派机制**：主 Agent 可派生独立上下文的子 Agent 执行并行调研或大规模代码扫描，仅返回精简结论。
+- [ ] `[P1]` **分级权限与 HITL 审批**：工具标记风险等级（`read` / `write` / `destructive`）；高危操作暂停 Loop，等待前端确认或拒绝。
+- [ ] `[P2]` **MCP (Model Context Protocol) 接入**：原生支持挂载外部 MCP Server，扩展企业内部数据源。
+
+### 4.5 多端交互界面（`web` & `cli`）
+- [ ] `[P0]` **Web 网页端双栏布局**：左侧对话与工具调用折叠卡片（展示思考、命令、Diff），右侧 Artifact/文件树/在线预览区。
+- [ ] `[P0]` **本地 CLI 客户端**：复用同一套 Core/Server 协议，在终端提供类似 `pi` / Claude Code 的交互体验。
+- [ ] `[P1]` **实时纠偏（Steer）与审批弹窗**：任务运行中可随时追加指令纠偏，高危操作弹出 Diff/命令确认框。
+
+---
+
+## 5. 核心接口与事件协议设计（`packages/protocol`）
+
+### 5.1 统一事件流协议（SSE Event Schema）
+所有后端推送给 Web 和 CLI 的事件必须严格遵循以下联合类型：
+
+```typescript
+export type AgentEvent =
+  | { type: 'run.started'; runId: string; sessionId: string; timestamp: number }
+  | { type: 'message.delta'; role: 'assistant'; content: string }
+  | { type: 'thinking.delta'; content: string }
+  | { type: 'tool.call.start'; callId: string; name: string; args: Record<string, unknown>; riskLevel: 'read' | 'write' | 'destructive' }
+  | { type: 'tool.call.approval_required'; callId: string; reason: string; preview?: string }
+  | { type: 'tool.call.output'; callId: string; chunk: string; stream: 'stdout' | 'stderr' }
+  | { type: 'tool.call.end'; callId: string; ok: boolean; summary: string; durationMs: number }
+  | { type: 'artifact.created'; artifactId: string; path: string; mimeType: string; title: string }
+  | { type: 'run.completed'; runId: string; usage: { inputTokens: number; outputTokens: number } }
+  | { type: 'run.error'; runId: string; message: string; recoverable: boolean };
+```
+
+### 5.2 工具与沙盒抽象接口
+```typescript
+export interface ExecutionProvider {
+  readonly workspaceRoot: string;
+  readFile(relPath: string, range?: { startLine: number; endLine: number }): Promise<string>;
+  writeFile(relPath: string, content: string): Promise<void>;
+  exec(command: string, opts?: { timeoutMs?: number; cwd?: string; onOutput?: (chunk: string) => void }): Promise<{
+    exitCode: number;
+    stdout: string;
+    stderr: string;
+  }>;
+  destroy(): Promise<void>;
+}
+
+export interface AgentTool<TArgs = any> {
+  name: string;
+  description: string;
+  riskLevel: 'read' | 'write' | 'destructive';
+  parametersSchema: Record<string, unknown>; // JSON Schema / Zod
+  execute(args: TArgs, ctx: { sandbox: ExecutionProvider; signal: AbortSignal }): Promise<{
+    ok: boolean;
+    output: string;
+    artifacts?: Array<{ path: string; title: string; mimeType: string }>;
+  }>;
+}
+```
+
+---
+
+## 6. 分阶段开发实施方案（Roadmap）
+
+### Phase 1：骨架搭建与核心闭环（MVP - 本地 Coding + 基础对话）
+**目标**：跑通 Monorepo、`core` 循环、`LocalProvider` 与 `cli` / 基础 `web` 对话。
+1. 初始化 `pnpm` + `Turborepo` 仓库及 `tsconfig`、`vitest` 基础配置。
+2. 实现 `packages/protocol`：定义 `AgentEvent`、Session、Message 数据结构。
+3. 实现 `packages/sandbox` 的 `LocalProvider`（含路径安全校验与子进程超时控制）。
+4. 实现 `packages/tools-coding` 基础工具：`read_file`, `patch_file`, `list_files`, `ripgrep`, `run_shell`。
+5. 实现 `packages/core`：LLM 调用适配、ReAct 多步循环、AbortSignal 中断支持。
+6. 实现 `apps/server`（SQLite 持久化 + SSE 接口）与 `apps/cli` 最小可用版本。
+* **验收标准（DoD）**：在本地目录启动 CLI，能自主阅读代码库、修改指定文件、运行测试并流式输出全过程；单元测试覆盖 `LocalProvider` 路径逃逸拦截与 `patch_file` 边界场景。
+
+### Phase 2：Web 工作区、文件上传与 Cloud 办公能力
+**目标**：上线类 ChatGPT + Canvas 的网页端，打通文件上传、联网调研与文档处理。
+1. 构建 `docker/sandbox.Dockerfile`（集成 Python 数据分析与 Office 处理库），实现 `DockerSandboxProvider`。
+2. 实现 `packages/tools-web`：联网搜索工具 + 网页抓取转 Markdown 工具。
+3. 实现 `packages/tools-office`：文档解析（PDF/DOCX/XLSX）、Artifact 注册与产物导出。
+4. 实现 `apps/server` 文件上传/下载 API 与后台异步任务队列（断网重连可恢复事件流）。
+5. 开发 `apps/web`：左侧对话流（含工具调用状态卡片）+ 右侧文件树/Markdown/代码 Diff/HTML/图表预览区。
+* **验收标准（DoD）**：在网页端上传一份 Excel/CSV 或 PDF，要求 Agent 联网补充资料并生成一份带图表的 Markdown/DOCX 报告；刷新页面后任务仍在后台执行且可恢复查看最终产物并下载。
+
+### Phase 3：动态 Skill、上下文压缩与安全护栏
+**目标**：解决双模工具膨胀、长任务上下文溢出与高危操作风险。
+1. 实现 `packages/skills`：支持基于目录的 `SKILL.md` + 工具集声明，按任务意图动态加载（Coding 模式 vs Office 模式）。
+2. 在 `packages/core` 中实现上下文压缩（Compaction）：自动裁剪历史大段工具输出并生成摘要。
+3. 实现 HITL 审批状态机：`destructive` 工具暂停执行，推送 `tool.call.approval_required` 事件，前端点击批准/拒绝后继续。
+4. 实现 Sub-agent 委派工具（`delegate_task`），支持隔离上下文执行子任务。
+* **验收标准（DoD）**：连续执行 30+ 步复杂任务不触发上下文溢出；执行高危命令（如 `rm` 或外部写入）时能可靠暂停并等待前端确认。
+
+### Phase 4：工程打磨与生产增强
+**目标**：提升稳定性、可观测性与扩展性。
+1. 接入 Playwright 无头浏览器工具（支持动态网页与视觉自检）。
+2. 增加 MCP Client 支持，允许挂载外部工具服务。
+3. 完善 Token 统计、成本熔断、完整审计日志与工作区回滚功能。
+* **验收标准（DoD）**：通过端到端（E2E）集成测试，覆盖 Coding 修复任务与 Cloud 办公调研任务各至少 3 个完整用例。
+
+---
+
+## 7. 给本地开发 Agent 的执行规范（Agent Instructions）
+
+当你（本地 Coding Agent）依据本计划进行开发时，请严格遵守以下规则：
+1. **按 Phase 顺序推进**：每次只专注完成当前 Phase 的一个模块，完成后必须运行 `pnpm typecheck` 与 `pnpm test`，确保全绿后再进入下一步。
+2. **严禁破坏接口契约**：所有跨包数据结构必须先在 `packages/protocol` 中定义并导出，再在 `server`、`web`、`cli` 中引用。
+3. **安全优先**：`LocalProvider` 必须严格校验所有文件路径位于 `workspaceRoot` 之内；严禁将用户 API Key 或敏感环境变量直接打印到日志或事件流中。
+4. **可观测性**：关键工具调用和状态机流转必须输出结构化日志，便于排查异步任务与沙盒执行异常。
+5. **进度同步**：每完成一个 Checklist 条目，请在本文件的对应 `[ ]` 中更新为 `[x]`，并在提交信息中注明对应的 Phase 与模块名。
