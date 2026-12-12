@@ -9,16 +9,22 @@ Goru is a single-repo, pure-Go (`CGO_ENABLED=0`) Agent platform that powers two 
 
 - **Providers & Easy Login**: First-class native streaming SSE adapters for **DeepSeek**, **OpenAI**, and **Anthropic** (plus any OpenAI-compatible endpoint) with classified exponential-backoff retry & `Retry-After` support. Run `goru login` to select a provider and enter your API key (saved atomically with `0600` permissions).
 - **Unified Agent Engine**: Streaming text & thinking, parallel read-only / sequential write tool scheduling, mid-turn steering (`Steer`), cancellation (`Cancel`), auto/manual context compaction, loop guard, cost/turn budgets, file snapshots and `Rewind`, session `Fork`, `ask_question`, and `spawn_agent` subagents.
-- **Built-in Tools & Agent-Browser**: Filesystem (`read_file`, `write_file`, `edit_file`, `delete_file`, `move_file`, `list_dir`), `glob`, `grep`, sandboxed `run_command` (+ `bash_output`, `kill_shell`), `git_*`, `update_plan`, SSRF-safe `web_fetch` & `web_search`, Vercel `agent-browser` (`browser` tool with snapshot + `@e1` refs), `tool_search`, and `codemode`.
-- **MCP**: Stdio (sandboxed + process-group managed) and Streamable HTTP MCP client manager with deferred `tool_search` indexing, per-tool disable, confirmation gating, and hot reload.
+- **Built-in Tools & Agent-Browser**: Filesystem (`read_file`, `write_file`, `edit_file`, `delete_file`, `move_file`, `list_dir`), `glob`, `grep`, `run_command` with optional OS sandbox (+ `bash_output`, `kill_shell`), `git_*`, `update_plan`, `web_fetch` & `web_search`, Vercel `agent-browser` (`browser` tool with snapshot + `@e1` refs), `tool_search`, and `codemode`.
+- **MCP**: Stdio (optional OS sandbox + process-group management) and Streamable HTTP MCP client manager with deferred `tool_search` indexing, per-tool disable, confirmation gating, and hot reload.
 - **Sandboxed JS/TS Plugins (MoeJS)**: Pure-Go `moejs` runtime supporting `.js` and `.ts` plugins (`goru.registerTool`, `goru.on`, `goru.registerCommand`, `goru.log`) with memory limits, context timeouts, and deterministic hot reload — plus the `codemode` tool.
 - **Skills & Instructions**: Load Agent Skills (`SKILL.md`) with `load_skill` and read bundled text with `read_skill_resource`. Project skills, instructions (`GORU.md`, `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`), and Markdown commands are available in trusted workspaces.
 - **ACP**: Native Agent Client Protocol (`goru acp`) over stdio JSON-RPC 2.0 for Zed and ACP-compatible editors.
 - **Security, OS Sandbox & Audit**:
   - Permission modes (`ask`, `auto-edit`, `read-only`, `full-auto`) and `deny > ask > allow` rules. Always-allow grants are scoped to the current session. Read-only mode blocks write and exec tools before evaluating ask and allow rules.
-  - OS-level process sandbox on macOS with **Seatbelt** (`sandbox-exec`) and on Linux with **bubblewrap** (`bwrap`). Commands fail with a capability error when `--no-net` is requested and the sandbox is off or unavailable.
-  - Project trust gating (`goru trust`), real-time secret redaction, `<untrusted-data>` taint framing, and an append-only SQLite **Security Audit Log** (`goru audit` / `GET /api/v1/audit`).
+  - The process sandbox defaults to `off`. [Example configuration](config.example.json) requests `workspace-write`. Set `sandbox.require` to fail if the backend is unavailable. OS-level process sandbox on macOS with **Seatbelt** (`sandbox-exec`) and on Linux with **bubblewrap** (`bwrap`). Commands fail with a capability error when `--no-net` is requested and the sandbox is off or unavailable.
+  - Project trust gating (`goru trust`), best-effort redaction of event text and audit details, `<untrusted-data>` taint framing, and an append-only SQLite **Security Audit Log** (`goru audit` / `GET /api/v1/audit`).
 - **Embedded Web Terminal Chat UI**: Served directly from `goru serve` via `go:embed` with live WebSocket streaming, diff approval cards, session sidebar, `/doctor`, `/audit`, and `/mode`.
+
+Known credentials are scrubbed from trace inputs, tool argument values, audit details and oversized tool output before it is spilled. Event redaction works per chunk and may miss split secrets. Raw session history, uploads and published artifacts retain their contents. Treat these files and records as sensitive. Run one service instance per trusted workspace. Do not share a service token across tenants.
+
+## Workspace and configuration
+
+Use `--workspace` or the current directory to select a root. In global and trusted project configuration, omit `workspace` or use `.` to inherit the selected root. A conflicting root or unknown configuration key stops startup. Existing SQLite sessions are visible only under their recorded absolute workspace. Legacy audit records with no identifiable owner are retained in SQLite and excluded from workspace queries.
 
 ## Quick Start
 
@@ -40,6 +46,9 @@ go build -o bin/goru-server ./cmd/goru-server
 # 5. Headless / CI scripting
 ./bin/goru -p "Summarize this repository" --output-format json
 
+# Validate output against inline JSON Schema or a schema file
+./bin/goru --output-schema '{"type":"object","required":["summary"]}' -p 'Reply as JSON with a summary field'
+
 # 6. ACP mode for Zed / editors
 ./bin/goru acp
 
@@ -52,9 +61,15 @@ go build -o bin/goru-server ./cmd/goru-server
 
 Web Terminal reconnects to running turns and restores pending approvals and questions. The HTTP API exposes run IDs, terminal status and reconnect cursors. The default SQLite store keeps run records across restarts. See the [Web runtime API and deployment boundary](docs/runtime-roadmap.md#web-运行时首批交付).
 
+## Optional Web files
+
+Set a fixed `GORU_SERVE_TOKEN` and run `goru serve --files --workspace /path/to/work`. Use an Authorization bearer header for HTTP. Web Terminal accepts `#token=...` in the URL fragment and stores it in local storage. Use a dedicated browser profile. Query-string bearer tokens are rejected. The file panel supports upload, plain-text preview and download. Ask the agent to call `publish_artifact` after writing a file. Each session can hold 32 inputs and outputs combined, up to 8 MiB each. Sessions share a workspace. Keep secrets and service configuration outside it.
+
+See the [Office MCP example and file API](docs/runtime-roadmap.md#文件与月结报告) and the [Goru, Pi and Niya field tests](docs/cli-fieldtest.md).
+
 ## File Rewind
 
-`goru sessions rewind <session_id> <message_id>` restores recorded changes made through the built-in file tools and moves the session head to the target message. Snapshot blobs have an 8 MiB limit per file version. Rewind checks the required snapshots before restoring files and updates the session head only after every restoration succeeds. If a later file fails, earlier file changes can already be on disk. Shell operations are outside snapshot coverage.
+`goru sessions rewind <session_id> <message_id>` restores recorded changes made through the built-in file tools and moves the session head to the target message. Snapshot blobs have an 8 MiB limit per file version. Rewind checks the required snapshots before restoring files and updates the session head only after every restoration succeeds. If a later file fails, earlier file changes can already be on disk. Shell, uploads and external MCP operations are outside snapshot coverage. Check for external edits before rewinding. New built-in file edits prepare the before-image and permission bits before applying the change. A pending record may remain if completion cannot be persisted. Rewind checks the recorded content hash when available and reports partial progress. Older snapshots may lack hashes or permission metadata. Built-in file tools accept regular files inside the selected root, up to 8 MiB each.
 
 ## Documentation & Examples
 
@@ -62,6 +77,7 @@ Web Terminal reconnects to running turns and restores pending approvals and ques
 - [Codemode Tutorial & Demo](docs/codemode.md) runs locally with `go run ./examples/codemode` and needs no API key.
 - [Cloud Web and Coding CLI Roadmap](docs/runtime-roadmap.md) tracks runtime, office, browser, MCP, and extension work.
 - [GUI Kernel Roadmap](docs/gui-kernel-plan.md) tracks desktop integration work.
+- [Coding and Cloud capabilities](双模agent架构与能力清单.md) tracks current features and acceptance scenarios.
 - [Engineering Audit](工程审计.md) tracks outstanding acceptance criteria and verification results.
 
 ## Python Web App Glue SDK
