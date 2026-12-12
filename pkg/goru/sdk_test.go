@@ -145,8 +145,10 @@ func TestExternalSDKTurn(t *testing.T) {
 	}
 	defer ag.Close()
 
-	if err:=ag.RegisterTool(&goru.FuncTool{ToolName:"invalid",Risk:"typo"});err==nil{t.Fatal("invalid risk accepted")}
- called := false
+	if err := ag.RegisterTool(&goru.FuncTool{ToolName: "invalid", Risk: "typo"}); err == nil {
+		t.Fatal("invalid risk accepted")
+	}
+	called := false
 	ag.RegisterTool(&goru.FuncTool{
 		ToolName: "ext_echo",
 		ToolDesc: "Echo tool",
@@ -161,20 +163,44 @@ func TestExternalSDKTurn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunTurn: %v", err)
 	}
-	ctx:=t.Context()
- msgs,err:=ag.ListMessages(ctx,"ext-sess")
- if err!=nil||len(msgs)<2{t.Fatal(msgs,err)}
- if _,err:=ag.Fork(ctx,"ext-sess",msgs[0].ID,"fork");err!=nil{t.Fatal(err)}
- if _,err:=ag.Rewind(ctx,"ext-sess",msgs[0].ID);err!=nil{t.Fatal(err)}
- sess,err:=ag.CreateSession(ctx,"files")
- if err!=nil{t.Fatal(err)}
- if sessions,err:=ag.ListSessions(ctx,10);err!=nil||len(sessions)!=3{t.Fatal(sessions,err)}
- item,err:=ag.Upload(ctx,sess.ID,"sample.txt",[]byte("sample"))
- if err!=nil{t.Fatal(err)}
- if items,err:=ag.ListArtifacts(ctx,sess.ID);err!=nil||len(items)!=1{t.Fatal(items,err)}
- if _,data,err:=ag.GetArtifact(ctx,sess.ID,item.ID);err!=nil||string(data)!="sample"{t.Fatal(err)}
- if _,_,err:=ag.GetArtifact(ctx,"ext-sess",item.ID);err==nil{t.Fatal("foreign artifact")}
- if !called || trace.StopReason != "end_turn" || trace.Steps != 2 {
+	ctx := t.Context()
+	if s, err := ag.EnsureSession(ctx, "ext-sess", ""); err != nil || s.ID != "ext-sess" {
+		t.Fatal(s, err)
+	}
+	if !ag.Doctor().FilesEnabled || len(ag.MCPStatus()) != 0 {
+		t.Fatal("unexpected diagnostics")
+	}
+	msgs, err := ag.ListMessages(ctx, "ext-sess")
+	if err != nil || len(msgs) < 2 {
+		t.Fatal(msgs, err)
+	}
+	if _, err := ag.Fork(ctx, "ext-sess", msgs[0].ID, "fork"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ag.Rewind(ctx, "ext-sess", msgs[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	sess, err := ag.CreateSession(ctx, "files")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sessions, err := ag.ListSessions(ctx, 10); err != nil || len(sessions) != 3 {
+		t.Fatal(sessions, err)
+	}
+	item, err := ag.Upload(ctx, sess.ID, "sample.txt", []byte("sample"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if items, err := ag.ListArtifacts(ctx, sess.ID); err != nil || len(items) != 1 {
+		t.Fatal(items, err)
+	}
+	if _, data, err := ag.GetArtifact(ctx, sess.ID, item.ID); err != nil || string(data) != "sample" {
+		t.Fatal(err)
+	}
+	if _, _, err := ag.GetArtifact(ctx, "ext-sess", item.ID); err == nil {
+		t.Fatal("foreign artifact")
+	}
+	if !called || trace.StopReason != "end_turn" || trace.Steps != 2 {
 		t.Fatalf("unexpected result: called=%v trace=%+v", called, trace)
 	}
 }

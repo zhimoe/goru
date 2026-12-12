@@ -10,6 +10,7 @@ import (
 	"github.com/zhimoe/goru/internal/core/engine"
 	"github.com/zhimoe/goru/internal/core/runtime"
 	"github.com/zhimoe/goru/internal/llm"
+	"github.com/zhimoe/goru/internal/mcp"
 	"github.com/zhimoe/goru/internal/protocol"
 	"github.com/zhimoe/goru/internal/tools"
 )
@@ -308,7 +309,7 @@ type Session = protocol.Session
 type Artifact = protocol.Artifact
 
 func (a *Agent) CreateSession(ctx context.Context, title string) (Session, error) {
-	return a.rt.Engine.EnsureSession(ctx, "", title, "", "")
+	return a.EnsureSession(ctx, "", title)
 }
 
 func (a *Agent) ListSessions(ctx context.Context, limit int) ([]Session, error) {
@@ -346,3 +347,19 @@ func (a *Agent) GetArtifact(ctx context.Context, id, artifactID string) (Artifac
 	}
 	return a.rt.Store.GetArtifact(ctx, id, artifactID)
 }
+
+// EnsureSession opens an existing session or creates one with the requested id.
+func (a *Agent) EnsureSession(ctx context.Context, id, title string) (Session, error) {
+	return a.rt.Engine.EnsureSession(ctx, id, title, "", "")
+}
+
+// Compact summarizes older turns and returns the new branch head.
+func (a *Agent) Compact(ctx context.Context, id string) (string, error) {
+	return a.rt.Engine.Compact(ctx, id, nil)
+}
+
+type DoctorReport = runtime.DoctorReport
+type MCPServerStatus = mcp.ServerStatus
+
+func (a *Agent) Doctor() DoctorReport         { return a.rt.Doctor() }
+func (a *Agent) MCPStatus() []MCPServerStatus { return a.rt.MCP.Status() }
