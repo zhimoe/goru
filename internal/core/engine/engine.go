@@ -37,6 +37,8 @@ type TurnInput struct {
 	ApprovalHook     protocol.ApprovalHook
 	AskHook          protocol.AskHook
 	ReadOnly         bool
+	ExpandMentions   bool
+	Metadata         map[string]any
 	MaxTurns         int
 	Depth            int
 }

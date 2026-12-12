@@ -956,14 +956,15 @@ func (m *model) flushStream() {
 }
 
 type turnOptions struct {
-	ReadOnly     bool
-	ApprovalMode string
-	SystemExtra  string
-	Images       []protocol.ImageAttachment
+	ReadOnly       bool
+	ExpandMentions bool
+	ApprovalMode   string
+	SystemExtra    string
+	Images         []protocol.ImageAttachment
 }
 
 func (m *model) startTurn(prompt string) tea.Cmd {
-	return m.startTurnWithOptions(prompt, turnOptions{})
+	return m.startTurnWithOptions(prompt, turnOptions{ExpandMentions: true})
 }
 
 func (m *model) startTurnWithOptions(prompt string, opts turnOptions) tea.Cmd {
@@ -1001,14 +1002,15 @@ func (m *model) startTurnWithOptions(prompt string, opts turnOptions) tea.Cmd {
 			}
 		})
 		trace, err := m.rt.RunTurn(m.ctx, engine.TurnInput{
-			SessionID:    m.sessionID,
-			Prompt:       prompt,
-			Images:       opts.Images,
-			ReadOnly:     opts.ReadOnly,
-			ApprovalMode: opts.ApprovalMode,
-			SystemExtra:  opts.SystemExtra,
-			ApprovalHook: approvalHook,
-			AskHook:      askHook,
+			SessionID:      m.sessionID,
+			Prompt:         prompt,
+			Images:         opts.Images,
+			ReadOnly:       opts.ReadOnly,
+			ExpandMentions: opts.ExpandMentions,
+			ApprovalMode:   opts.ApprovalMode,
+			SystemExtra:    opts.SystemExtra,
+			ApprovalHook:   approvalHook,
+			AskHook:        askHook,
 		}, func(ev protocol.Event) {
 			post(eventMsg(ev))
 		})
@@ -1330,7 +1332,7 @@ func helpLines(width int) []string {
 			{"↑ · ↓", "Move lines; history when the prompt is empty"},
 			{"Ctrl+P · Ctrl+N", "Previous or next input history"},
 			{"Mouse drag", "Select transcript text and copy it"},
-			{"@path", "Mention a file; Tab completes workspace paths"},
+			{"@path", "Attach a workspace file; Tab completes paths"},
 			{"!command", "Run a local shell command"},
 		}},
 	}

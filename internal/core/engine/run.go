@@ -153,6 +153,7 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 		Role:      protocol.RoleUser,
 		Content:   in.Prompt,
 		Images:    in.Images,
+		Metadata:  in.Metadata,
 		CreatedAt: time.Now().UTC(),
 	}
 	if err := e.store.AppendMessage(turnCtx, userMsg); err != nil {

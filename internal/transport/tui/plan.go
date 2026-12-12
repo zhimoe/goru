@@ -86,9 +86,10 @@ func (m *model) cmdPlan(arg string) {
 		m.plan.draft = ""
 		m.addUserMessage("Plan: " + arg)
 		m.nextCmd = m.startTurnWithOptions(planPrompt(arg), turnOptions{
-			ReadOnly:     true,
-			ApprovalMode: "plan",
-			SystemExtra:  "You are in read-only plan mode. Inspect the codebase and produce a plan; do not edit files or run mutating commands.",
+			ReadOnly:       true,
+			ExpandMentions: true,
+			ApprovalMode:   "plan",
+			SystemExtra:    "You are in read-only plan mode. Inspect the codebase and produce a plan; do not edit files or run mutating commands.",
 		})
 	}
 }

@@ -130,9 +130,10 @@ func Run(ctx context.Context, rt *runtime.Runtime, opts Options) (protocol.TurnT
 
 	trace, err := rt.RunTurn(ctx, engine.TurnInput{
 		OutputSchema: schema, SessionID: opts.SessionID,
-		Prompt:       opts.Prompt,
-		Images:       opts.Images,
-		ApprovalHook: approvalHook,
+		Prompt:         opts.Prompt,
+		Images:         opts.Images,
+		ExpandMentions: true,
+		ApprovalHook:   approvalHook,
 	}, emit)
 
 	if format == "text" && finalText.Len() > 0 && !strings.HasSuffix(finalText.String(), "\n") {

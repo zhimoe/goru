@@ -508,6 +508,28 @@ func (r *Runtime) RunTurn(ctx context.Context, in engine.TurnInput, emit func(pr
 	}
 	in.SessionID = sessionID
 
+	if in.ExpandMentions {
+		expanded, meta, notices := r.expandMentions(sessionID, in.Prompt)
+		in.Prompt = expanded
+		if len(meta) > 0 {
+			if in.Metadata == nil {
+				in.Metadata = map[string]any{}
+			}
+			for k, v := range meta {
+				in.Metadata[k] = v
+			}
+		}
+		if emit != nil {
+			for _, notice := range notices {
+				emit(protocol.Event{
+					SessionID: sessionID,
+					Type:      protocol.EventNotice,
+					Payload:   map[string]any{"message": notice},
+				})
+			}
+		}
+	}
+
 	turnCtx := withTurnContext(ctx, turnContext{
 		sessionID: sessionID, allowed: in.AllowedTools,
 		approvalHook: in.ApprovalHook,
