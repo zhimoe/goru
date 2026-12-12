@@ -1,6 +1,5 @@
 {
   "default_provider": "deepseek",
-  "workspace": ".",
   "show_thoughts": true,
   "profiles": {
     "deepseek": {

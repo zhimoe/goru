@@ -3,7 +3,9 @@ package coding
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -14,10 +16,11 @@ import (
 	"github.com/bmatcuk/doublestar/v4"
 	"github.com/zhimoe/goru/internal/protocol"
 	"github.com/zhimoe/goru/internal/tools"
+	"github.com/zhimoe/goru/internal/workspace"
 )
 
 // RegisterSearch registers glob and grep tools.
-func RegisterSearch(reg *tools.Registry, workspace string) {
+func RegisterSearch(reg *tools.Registry, ws string) {
 	reg.Register(&tools.FuncTool{
 		ToolName: "glob",
 		ToolDesc: "Find files matching a glob pattern (supports **).",
@@ -33,19 +36,33 @@ func RegisterSearch(reg *tools.Registry, workspace string) {
 		Parallel: true,
 		ExecuteFn: func(_ context.Context, args map[string]any) (string, error) {
 			pat, _ := args["pattern"].(string)
-			base := resolvePath(workspace, stringArg(args, "path"))
-			matches, err := doublestar.Glob(os.DirFS(base), pat)
+			base, err := workspace.Relative(ws, stringArg(args, "path"))
 			if err != nil {
 				return "", err
 			}
-			const maxMatches = 200
+			root, err := os.OpenRoot(ws)
+			if err != nil {
+				return "", err
+			}
+			defer closeRoot(root)
+			sub, err := root.OpenRoot(base)
+			if err != nil {
+				return "", err
+			}
+			defer closeRoot(sub)
 			var b strings.Builder
-			for i, m := range matches {
-				if i >= maxMatches {
-					fmt.Fprintf(&b, "... (%d more matches)\n", len(matches)-maxMatches)
-					break
+			matches := 0
+			err = doublestar.GlobWalk(sub.FS(), pat, func(m string, _ fs.DirEntry) error {
+				if matches >= 200 {
+					b.WriteString("... (truncated)\n")
+					return fs.SkipAll
 				}
 				b.WriteString(m + "\n")
+				matches++
+				return nil
+			}, doublestar.WithNoFollow(), doublestar.WithFailOnIOErrors())
+			if err != nil && err != fs.SkipAll {
+				return "", err
 			}
 			if b.Len() == 0 {
 				return "(no matches)", nil
@@ -72,53 +89,62 @@ func RegisterSearch(reg *tools.Registry, workspace string) {
 			if pat == "" {
 				return "", fmt.Errorf("pattern is required")
 			}
-			target := resolvePath(workspace, stringArg(args, "path"))
-			if rgPath, err := exec.LookPath("rg"); err == nil {
-				cmd := exec.CommandContext(ctx, rgPath, "-n", "--max-count", "200", "--max-filesize", "1M", "--", pat, target)
-				out, err := cmd.CombinedOutput()
-				if err != nil && len(out) == 0 {
-					return "(no matches)", nil
-				}
-				return string(out), nil
+			target, err := workspace.Relative(ws, stringArg(args, "path"))
+			if err != nil {
+				return "", err
 			}
+			root, err := os.OpenRoot(ws)
+			if err != nil {
+				return "", err
+			}
+			defer closeRoot(root)
 			re, err := regexp.Compile(pat)
 			if err != nil {
 				return "", err
 			}
 			var b strings.Builder
 			hits := 0
-			_ = filepath.WalkDir(target, func(p string, d fs.DirEntry, err error) error {
-				if err != nil || hits >= 200 {
-					return nil
+			visit := func(path string) error {
+				if err := ctx.Err(); err != nil {
+					return err
 				}
-				if d.IsDir() {
-					name := d.Name()
-					if name == ".git" || name == "node_modules" || name == "vendor" {
-						return filepath.SkipDir
-					}
-					return nil
-				}
-				f, err := os.Open(p)
+				info, err := root.Lstat(path)
 				if err != nil {
+					return err
+				}
+				if !info.Mode().IsRegular() || info.Size() > 1<<20 {
 					return nil
+				}
+				f, err := root.Open(path)
+				if err != nil {
+					return err
 				}
 				defer f.Close()
 				sc := bufio.NewScanner(f)
-				lineNo := 0
-				for sc.Scan() {
-					lineNo++
-					line := sc.Text()
-					if re.MatchString(line) {
-						rel, _ := filepath.Rel(workspace, p)
-						fmt.Fprintf(&b, "%s:%d:%s\n", rel, lineNo, line)
+				sc.Buffer(nil, (1<<20)+1)
+				for line := 1; sc.Scan(); line++ {
+					if re.Match(sc.Bytes()) {
+						fmt.Fprintf(&b, "%s:%d:%s\n", path, line, sc.Text())
 						hits++
-						if hits >= 200 {
-							break
+						if hits >= 200 || b.Len() >= 1<<20 {
+							return fs.SkipAll
 						}
 					}
 				}
-				return nil
-			})
+				return sc.Err()
+			}
+			info, err := root.Stat(target)
+			if err != nil {
+				return "", err
+			}
+			if !info.IsDir() {
+				err = visit(target)
+			} else {
+				err = walkSearch(ctx, root, target, visit)
+			}
+			if err != nil && err != fs.SkipAll {
+				return "", err
+			}
 			if b.Len() == 0 {
 				return "(no matches)", nil
 			}
@@ -130,4 +156,65 @@ func RegisterSearch(reg *tools.Registry, workspace string) {
 func stringArg(args map[string]any, key string) string {
 	s, _ := args[key].(string)
 	return s
+}
+
+// Let ripgrep apply repository ignore rules, but never let an external process
+// open a user-selected filename for reading. Content always goes through Root.
+func walkSearch(ctx context.Context, root *os.Root, target string, visit func(string) error) error {
+	if rg, err := exec.LookPath("rg"); err == nil && target == "." {
+		cmd := exec.CommandContext(ctx, rg, "--no-config", "--files", "--null")
+		cmd.Dir = root.Name()
+		out, err := cmd.StdoutPipe()
+		if err != nil {
+			return err
+		}
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		reader := bufio.NewReader(out)
+		var scanErr error
+		for {
+			name, err := reader.ReadString(0)
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				scanErr = err
+				break
+			}
+			if scanErr = visit(strings.TrimSuffix(name, "\x00")); scanErr != nil {
+				break
+			}
+		}
+		if scanErr != nil {
+			_ = cmd.Process.Kill()
+		}
+		err = cmd.Wait()
+		if scanErr != nil {
+			return scanErr
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 {
+			return nil
+		}
+		return err
+	}
+	return fs.WalkDir(root.FS(), filepath.ToSlash(target), func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if d.IsDir() {
+			switch d.Name() {
+			case ".git", "node_modules", "vendor":
+				return fs.SkipDir
+			}
+			return nil
+		}
+		return visit(filepath.FromSlash(p))
+	})
 }

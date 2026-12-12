@@ -264,31 +264,29 @@ func Default() Config {
 // project config (.goru/config.json when trustProject is true).
 func Load(workspace string, configPath string, trustProject bool) (Config, *Credentials, error) {
 	cfg := Default()
-	if workspace != "" {
-		abs, err := filepath.Abs(workspace)
-		if err == nil {
-			cfg.Workspace = abs
-		} else {
-			cfg.Workspace = workspace
-		}
-	} else {
-		cwd, err := os.Getwd()
-		if err != nil {
-			return cfg, nil, fmt.Errorf("determine working directory: %w", err)
-		}
-		cfg.Workspace = cwd
+	root, err := filepath.Abs(workspace)
+	if err != nil {
+		return cfg, nil, fmt.Errorf("resolve workspace: %w", err)
 	}
-
+	cfg.Workspace = root
 	globalPath := cmp.Or(configPath, filepath.Join(ConfigDir(), "config.json"))
 	if err := mergeConfigFile(&cfg, globalPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return cfg, nil, fmt.Errorf("load config %s: %w", globalPath, err)
 	}
 
-	if trustProject && cfg.Workspace != "" {
+	if err := checkWorkspace(cfg.Workspace, root, globalPath); err != nil {
+		return cfg, nil, err
+	}
+	cfg.Workspace = root
+	if trustProject {
 		projPath := filepath.Join(cfg.Workspace, ".goru", "config.json")
 		if err := mergeConfigFile(&cfg, projPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return cfg, nil, fmt.Errorf("load project config %s: %w", projPath, err)
 		}
+		if err := checkWorkspace(cfg.Workspace, root, projPath); err != nil {
+			return cfg, nil, err
+		}
+		cfg.Workspace = root
 	}
 
 	creds, err := LoadCredentials()
@@ -342,6 +340,17 @@ func (c *Config) Validate() error {
 		return err
 	}
 	c.Permissions.Mode = mode
+	switch c.Sandbox.Mode {
+	case "", "off", "read-only", "workspace-write":
+	default:
+		return fmt.Errorf("invalid sandbox.mode %q", c.Sandbox.Mode)
+	}
+	if c.Server.Port < 0 || c.Server.Port > 65535 {
+		return fmt.Errorf("invalid server.port %d", c.Server.Port)
+	}
+	if c.Agent.MaxCostUSD < 0 {
+		return fmt.Errorf("invalid agent.max_cost_usd %v", c.Agent.MaxCostUSD)
+	}
 	if c.Agent.MaxParallelTools < 0 {
 		return fmt.Errorf("invalid agent.max_parallel_tools %d: must be >= 0", c.Agent.MaxParallelTools)
 	}
@@ -357,6 +366,19 @@ func (c *Config) Validate() error {
 	return nil
 }
 
+// Trust is resolved before reading project settings. Neither configuration layer
+// may redirect tools to a different root after that decision.
+func checkWorkspace(value, root, source string) error {
+	if value == "" || value == "." {
+		return nil
+	}
+	abs, err := filepath.Abs(value)
+	if err != nil || abs != root {
+		return fmt.Errorf("%s: workspace %q conflicts with %q; select the root with --workspace", source, value, root)
+	}
+	return nil
+}
+
 func mergeConfigFile(cfg *Config, path string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -365,7 +387,7 @@ func mergeConfigFile(cfg *Config, path string) error {
 	if len(strings.TrimSpace(string(data))) == 0 {
 		return nil
 	}
-	return json.Unmarshal(data, cfg)
+	return json.Unmarshal(data, cfg, json.RejectUnknownMembers(true))
 }
 
 // ResolveAPIKey finds the API key for a provider from credentials, env, or profile env.

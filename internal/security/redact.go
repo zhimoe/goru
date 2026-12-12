@@ -2,6 +2,7 @@ package security
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -33,7 +34,7 @@ func (r *Redactor) AddSecrets(values ...string) {
 	defer r.mu.Unlock()
 	for _, v := range values {
 		v = strings.TrimSpace(v)
-		if len(v) >= 8 {
+		if len(v) >= 8 && !slices.Contains(r.secrets, v) {
 			r.secrets = append(r.secrets, v)
 		}
 	}
@@ -70,17 +71,33 @@ func (r *Redactor) RedactMap(m map[string]any) map[string]any {
 	}
 	out := make(map[string]any, len(m))
 	for k, v := range m {
-		switch val := v.(type) {
-		case string:
-			redacted, _ := r.RedactString(val)
-			out[k] = redacted
-		case map[string]any:
-			out[k] = r.RedactMap(val)
-		default:
-			out[k] = v
-		}
+		out[k] = r.redactValue(v)
 	}
 	return out
+}
+
+func (r *Redactor) redactValue(v any) any {
+	switch val := v.(type) {
+	case string:
+		text, _ := r.RedactString(val)
+		return text
+	case map[string]any:
+		return r.RedactMap(val)
+	case []any:
+		out := slices.Clone(val)
+		for i, x := range val {
+			out[i] = r.redactValue(x)
+		}
+		return out
+	case []string:
+		out := slices.Clone(val)
+		for i, x := range val {
+			out[i], _ = r.RedactString(x)
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 // FrameUntrusted wraps external tool/web/MCP/plugin outputs to mitigate indirect prompt injection.

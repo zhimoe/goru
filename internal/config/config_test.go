@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -34,5 +36,36 @@ func TestConfigValidateBoundsAndModes(t *testing.T) {
 	cfg.Permissions.Mode = "turbo-mode"
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "permissions.mode") {
 		t.Fatalf("expected invalid permissions.mode error, got %v", err)
+	}
+}
+
+func TestConfigCannotRedirectWorkspace(t *testing.T) {
+	root, dir := t.TempDir(), t.TempDir()
+	t.Setenv("GORU_CONFIG_DIR", dir)
+	cfg, _, err := Load(root, filepath.Join("..", "..", "config.example.json"), false)
+	if err != nil || cfg.Workspace != root || cfg.Sandbox.Mode != "workspace-write" {
+		t.Fatalf("example: %q, %v", cfg.Workspace, err)
+	}
+	project := filepath.Join(root, ".goru")
+	if err := os.Mkdir(project, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, base := range []string{dir, project} {
+		file := filepath.Join(base, "config.json")
+		for _, bad := range []string{`{"workspace":"../other"}`, `{"agent":{"max_truns":2}}`, `{"sandbox":{"mode":"typo"}}`} {
+			if err := os.WriteFile(file, []byte(bad), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := Load(root, "", true); err == nil {
+				t.Fatalf("%s accepted %s", file, bad)
+			}
+		}
+		if err := os.WriteFile(file, []byte(`{"workspace":"."}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, _, err = Load(root, "", true)
+		if err != nil || cfg.Workspace != root {
+			t.Fatalf("workspace changed: %q %v", cfg.Workspace, err)
+		}
 	}
 }

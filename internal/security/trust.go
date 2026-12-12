@@ -18,7 +18,7 @@ func trustFilePath() string {
 	return filepath.Join(config.ConfigDir(), "trust.json")
 }
 
-// IsWorkspaceTrusted returns true if workspace (or an ancestor) is recorded in trust.json.
+// IsWorkspaceTrusted returns true if the exact absolute workspace path is recorded in trust.json.
 func IsWorkspaceTrusted(workspace string) bool {
 	abs, err := filepath.Abs(workspace)
 	if err != nil {

@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
+
 	"time"
 
 	"github.com/zhimoe/goru/internal/protocol"
@@ -45,6 +45,14 @@ CREATE TABLE IF NOT EXISTS messages (
 	created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, created_at);
+
+CREATE TABLE IF NOT EXISTS artifacts (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    metadata TEXT NOT NULL,
+    content BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_artifacts_session ON artifacts(session_id);
 
 CREATE TABLE IF NOT EXISTS blobs (
 	hash TEXT PRIMARY KEY,
@@ -102,7 +110,21 @@ CREATE INDEX IF NOT EXISTS idx_audit_session ON audit_events(session_id, timesta
 
 // SQLiteStore persists sessions, messages, snapshots, traces, and audit events in SQLite.
 type SQLiteStore struct {
-	db *sql.DB
+	db        *sql.DB
+	workspace string
+}
+
+// NewWorkspaceSQLite limits runtime queries to sessions belonging to one root.
+func NewWorkspaceSQLite(path, root string) (*SQLiteStore, error) {
+	if root == "" {
+		return nil, errors.New("missing SQLite workspace")
+	}
+	st, err := NewSQLite(path)
+	if err != nil {
+		return nil, err
+	}
+	st.workspace = root
+	return st, nil
 }
 
 func NewSQLite(dbPath string) (*SQLiteStore, error) {
@@ -117,6 +139,9 @@ func NewSQLite(dbPath string) (*SQLiteStore, error) {
 	}
 	// SQLite handles single-writer best with bounded pool + WAL + busy_timeout.
 	db.SetMaxOpenConns(4)
+	if dbPath == ":memory:" {
+		db.SetMaxOpenConns(1)
+	}
 	for _, pragma := range []string{
 		"PRAGMA journal_mode=WAL;",
 		"PRAGMA busy_timeout=5000;",
@@ -130,7 +155,48 @@ func NewSQLite(dbPath string) (*SQLiteStore, error) {
 	if _, err := db.Exec(sqliteSchema); err != nil {
 		return nil, errors.Join(fmt.Errorf("migrate sqlite schema: %w", err), db.Close())
 	}
+	if err := migrateWorkspace(db); err != nil {
+		return nil, errors.Join(fmt.Errorf("migrate workspace: %w", err), db.Close())
+	}
 	return &SQLiteStore{db: db}, nil
+}
+
+// Capture ownership once. Deleting a session or reusing its ID must never
+// move prior audit events to a different workspace.
+func migrateWorkspace(db *sql.DB) (err error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if e := tx.Rollback(); e != nil && !errors.Is(e, sql.ErrTxDone) {
+			err = errors.Join(err, e)
+		}
+	}()
+	var exists bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('audit_events') WHERE name='workspace')").Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		if _, err := tx.Exec("ALTER TABLE audit_events ADD COLUMN workspace TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("UPDATE audit_events SET workspace=COALESCE((SELECT workspace FROM sessions WHERE id=audit_events.session_id),'')"); err != nil {
+			return err
+		}
+	}
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('file_snapshots') WHERE name='pending')").Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		if _, err := tx.Exec("ALTER TABLE file_snapshots ADD COLUMN before_mode INTEGER"); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("ALTER TABLE file_snapshots ADD COLUMN pending INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *SQLiteStore) Close() error {
@@ -141,6 +207,9 @@ func (s *SQLiteStore) Close() error {
 }
 
 func (s *SQLiteStore) CreateSession(ctx context.Context, sess protocol.Session) error {
+	if s.workspace != "" && sess.Workspace != s.workspace {
+		return ErrNotFound
+	}
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO sessions (id, title, workspace, provider, model, head_event_id, parent_session, agent_profile, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -152,17 +221,25 @@ func (s *SQLiteStore) CreateSession(ctx context.Context, sess protocol.Session) 
 	return err
 }
 
+func (s *SQLiteStore) checkOwner(ctx context.Context, id string) error {
+	if s.workspace == "" {
+		return nil
+	}
+	_, err := s.GetSession(ctx, id)
+	return err
+}
+
 func (s *SQLiteStore) GetSession(ctx context.Context, id string) (protocol.Session, error) {
 	row := s.db.QueryRowContext(ctx,
 		`SELECT id, title, workspace, provider, model, head_event_id, parent_session, agent_profile, created_at, updated_at
-		 FROM sessions WHERE id = ?`, id)
+		 FROM sessions WHERE id = ? AND (?='' OR workspace=?)`, id, s.workspace, s.workspace)
 	return scanSession(row)
 }
 
 func (s *SQLiteStore) ListSessions(ctx context.Context, limit int) (out []protocol.Session, err error) {
 	query := `SELECT id, title, workspace, provider, model, head_event_id, parent_session, agent_profile, created_at, updated_at
-	          FROM sessions ORDER BY updated_at DESC`
-	var args []any
+	          FROM sessions WHERE (?='' OR workspace=?) ORDER BY updated_at DESC`
+	args := []any{s.workspace, s.workspace}
 	if limit > 0 {
 		query += " LIMIT ?"
 		args = append(args, limit)
@@ -187,12 +264,15 @@ func (s *SQLiteStore) ListSessions(ctx context.Context, limit int) (out []protoc
 }
 
 func (s *SQLiteStore) UpdateSession(ctx context.Context, sess protocol.Session) error {
+	if s.workspace != "" && sess.Workspace != s.workspace {
+		return ErrNotFound
+	}
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE sessions SET title=?, workspace=?, provider=?, model=?, head_event_id=?, parent_session=?, agent_profile=?, updated_at=?
-		 WHERE id=?`,
+		 WHERE id=? AND workspace=?`,
 		sess.Title, sess.Workspace, sess.Provider, sess.Model,
 		sess.HeadEventID, sess.ParentSession, sess.AgentProfile,
-		sess.UpdatedAt.UTC().Format(time.RFC3339Nano), sess.ID,
+		sess.UpdatedAt.UTC().Format(time.RFC3339Nano), sess.ID, sess.Workspace,
 	)
 	if err != nil {
 		return err
@@ -217,10 +297,20 @@ func (s *SQLiteStore) DeleteSession(ctx context.Context, id string) (err error) 
 			err = errors.Join(err, rbErr)
 		}
 	}()
+	if s.workspace != "" {
+		var found int
+		if err := tx.QueryRowContext(ctx, "SELECT 1 FROM sessions WHERE id=? AND workspace=?", id, s.workspace).Scan(&found); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			return err
+		}
+	}
 	for _, q := range []string{
 		`DELETE FROM messages WHERE session_id = ?`,
 		`DELETE FROM file_snapshots WHERE session_id = ?`,
 		`DELETE FROM traces WHERE session_id = ?`,
+		`DELETE FROM artifacts WHERE session_id = ?`,
 		`DELETE FROM turn_runs WHERE session_id = ?`,
 		`DELETE FROM sessions WHERE id = ?`,
 	} {
@@ -232,6 +322,9 @@ func (s *SQLiteStore) DeleteSession(ctx context.Context, id string) (err error) 
 }
 
 func (s *SQLiteStore) AppendMessage(ctx context.Context, msg protocol.Message) (err error) {
+	if err := s.checkOwner(ctx, msg.SessionID); err != nil {
+		return err
+	}
 	var imgJSON, tcJSON, trJSON, metaJSON string
 	if len(msg.Images) > 0 {
 		b, err := json.Marshal(msg.Images)
@@ -293,11 +386,14 @@ func (s *SQLiteStore) AppendMessage(ctx context.Context, msg protocol.Message) (
 func (s *SQLiteStore) GetMessage(ctx context.Context, id string) (protocol.Message, error) {
 	row := s.db.QueryRowContext(ctx,
 		`SELECT id, parent_id, session_id, role, content, thinking, images_json, tool_calls_json, tool_result_json, kind, metadata_json, created_at
-		 FROM messages WHERE id = ?`, id)
+		 FROM messages WHERE id = ? AND (?='' OR session_id IN (SELECT id FROM sessions WHERE workspace=?))`, id, s.workspace, s.workspace)
 	return scanMessage(row)
 }
 
 func (s *SQLiteStore) ListMessages(ctx context.Context, sessionID string) (out []protocol.Message, err error) {
+	if err := s.checkOwner(ctx, sessionID); err != nil {
+		return nil, err
+	}
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, parent_id, session_id, role, content, thinking, images_json, tool_calls_json, tool_result_json, kind, metadata_json, created_at
 		 FROM messages WHERE session_id = ? ORDER BY created_at ASC`, sessionID)
@@ -336,19 +432,7 @@ func (s *SQLiteStore) ListBranch(ctx context.Context, sessionID string, headID s
 	for _, m := range all {
 		byID[m.ID] = m
 	}
-	var rev []protocol.Message
-	seen := make(map[string]bool)
-	for cur != "" && !seen[cur] {
-		seen[cur] = true
-		m, ok := byID[cur]
-		if !ok {
-			break
-		}
-		rev = append(rev, m)
-		cur = m.ParentID
-	}
-	slices.Reverse(rev)
-	return rev, nil
+	return branch(sessionID, cur, byID)
 }
 
 func (s *SQLiteStore) PutBlob(ctx context.Context, data []byte) (string, error) {
@@ -366,28 +450,74 @@ func (s *SQLiteStore) GetBlob(ctx context.Context, hash string) ([]byte, error) 
 	return data, err
 }
 
-func (s *SQLiteStore) SaveFileSnapshot(ctx context.Context, snap protocol.FileSnapshot) error {
-	beforeExist, afterExist := 0, 0
-	if snap.BeforeExist {
-		beforeExist = 1
+func (s *SQLiteStore) snapshotTx(ctx context.Context, sid string, fn func(*sql.Tx) error) (err error) {
+	if err := s.checkOwner(ctx, sid); err != nil {
+		return err
 	}
-	if snap.AfterExist {
-		afterExist = 1
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
 	}
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO file_snapshots (id, session_id, message_id, path, before_hash, before_exist, after_hash, after_exist, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		snap.ID, snap.SessionID, snap.MessageID, snap.Path,
-		snap.BeforeHash, beforeExist, snap.AfterHash, afterExist,
-		snap.CreatedAt.UTC().Format(time.RFC3339Nano),
-	)
-	return err
+	defer func() {
+		if e := tx.Rollback(); e != nil && !errors.Is(e, sql.ErrTxDone) {
+			err = errors.Join(err, e)
+		}
+	}()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *SQLiteStore) SaveFileSnapshot(ctx context.Context, snaps ...protocol.FileSnapshot) error {
+	if len(snaps) == 0 {
+		return nil
+	}
+	return s.snapshotTx(ctx, snaps[0].SessionID, func(tx *sql.Tx) error {
+		for _, snap := range snaps {
+			if snap.SessionID != snaps[0].SessionID {
+				return errors.New("mixed-session snapshot group")
+			}
+			_, err := tx.ExecContext(ctx, `INSERT INTO file_snapshots (id,session_id,message_id,path,before_hash,before_exist,after_hash,after_exist,created_at,before_mode,pending)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?)`, snap.ID, snap.SessionID, snap.MessageID, snap.Path, snap.BeforeHash, snap.BeforeExist, snap.AfterHash, snap.AfterExist, snap.CreatedAt.UTC().Format(time.RFC3339Nano), snap.BeforeMode, snap.Pending)
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (s *SQLiteStore) FinishSnapshots(ctx context.Context, sid string, ids []string, applied bool) error {
+	query := "UPDATE file_snapshots SET pending=0 WHERE session_id=? AND id=? AND pending=1"
+	if !applied {
+		query = "DELETE FROM file_snapshots WHERE session_id=? AND id=? AND pending=1"
+	}
+	return s.snapshotTx(ctx, sid, func(tx *sql.Tx) error {
+		for _, id := range ids {
+			res, err := tx.ExecContext(ctx, query, sid, id)
+			if err != nil {
+				return err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if n != 1 {
+				return ErrNotFound
+			}
+		}
+		return nil
+	})
 }
 
 func (s *SQLiteStore) ListFileSnapshots(ctx context.Context, sessionID string) (out []protocol.FileSnapshot, err error) {
+	if err := s.checkOwner(ctx, sessionID); err != nil {
+		return nil, err
+	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, session_id, message_id, path, before_hash, before_exist, after_hash, after_exist, created_at
-		 FROM file_snapshots WHERE session_id = ? ORDER BY created_at ASC`, sessionID)
+		`SELECT id, session_id, message_id, path, before_hash, before_exist, after_hash, after_exist, created_at, before_mode, pending
+		 FROM file_snapshots WHERE session_id = ? ORDER BY rowid ASC`, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -400,7 +530,7 @@ func (s *SQLiteStore) ListFileSnapshots(ctx context.Context, sessionID string) (
 		var snap protocol.FileSnapshot
 		var bExist, aExist int
 		var ts string
-		if err := rows.Scan(&snap.ID, &snap.SessionID, &snap.MessageID, &snap.Path, &snap.BeforeHash, &bExist, &snap.AfterHash, &aExist, &ts); err != nil {
+		if err := rows.Scan(&snap.ID, &snap.SessionID, &snap.MessageID, &snap.Path, &snap.BeforeHash, &bExist, &snap.AfterHash, &aExist, &ts, &snap.BeforeMode, &snap.Pending); err != nil {
 			return nil, err
 		}
 		snap.BeforeExist = bExist != 0
@@ -416,6 +546,9 @@ func (s *SQLiteStore) ListFileSnapshots(ctx context.Context, sessionID string) (
 }
 
 func (s *SQLiteStore) SaveTrace(ctx context.Context, trace protocol.TurnTrace) error {
+	if err := s.checkOwner(ctx, trace.SessionID); err != nil {
+		return err
+	}
 	payload, err := json.Marshal(trace)
 	if err != nil {
 		return err
@@ -428,6 +561,9 @@ func (s *SQLiteStore) SaveTrace(ctx context.Context, trace protocol.TurnTrace) e
 }
 
 func (s *SQLiteStore) SaveTurnRun(ctx context.Context, run protocol.TurnRun) error {
+	if err := s.checkOwner(ctx, run.SessionID); err != nil {
+		return err
+	}
 	var finishedAt int64
 	if !run.FinishedAt.IsZero() {
 		finishedAt = run.FinishedAt.UnixNano()
@@ -440,6 +576,9 @@ func (s *SQLiteStore) SaveTurnRun(ctx context.Context, run protocol.TurnRun) err
 }
 
 func (s *SQLiteStore) GetTurnRun(ctx context.Context, sessionID, turnID string) (protocol.TurnRun, error) {
+	if err := s.checkOwner(ctx, sessionID); err != nil {
+		return protocol.TurnRun{}, err
+	}
 	var run protocol.TurnRun
 	var createdAt, finishedAt int64
 	query := `SELECT turn_id, session_id, status, stop_reason, created_at, finished_at FROM turn_runs WHERE session_id = ?`
@@ -464,6 +603,9 @@ func (s *SQLiteStore) GetTurnRun(ctx context.Context, sessionID, turnID string) 
 }
 
 func (s *SQLiteStore) ListTraces(ctx context.Context, sessionID string, limit int) (out []protocol.TurnTrace, err error) {
+	if err := s.checkOwner(ctx, sessionID); err != nil {
+		return nil, err
+	}
 	query := `SELECT payload_json FROM traces WHERE session_id = ? ORDER BY started_at DESC`
 	args := []any{sessionID}
 	if limit > 0 {
@@ -503,20 +645,20 @@ func (s *SQLiteStore) AppendAudit(ctx context.Context, evt protocol.AuditEvent) 
 		details = string(b)
 	}
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO audit_events (id, timestamp, session_id, turn_id, category, action, outcome, risk_level, actor, target, sandbox_mode, details_json)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO audit_events (id, timestamp, session_id, turn_id, category, action, outcome, risk_level, actor, target, sandbox_mode, details_json, workspace)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		evt.ID, evt.Timestamp.UTC().Format(time.RFC3339Nano), evt.SessionID, evt.TurnID,
-		evt.Category, evt.Action, evt.Outcome, evt.RiskLevel, evt.Actor, evt.Target, evt.SandboxMode, details,
+		evt.Category, evt.Action, evt.Outcome, evt.RiskLevel, evt.Actor, evt.Target, evt.SandboxMode, details, s.workspace,
 	)
 	return err
 }
 
 func (s *SQLiteStore) ListAudit(ctx context.Context, sessionID string, limit int) (out []protocol.AuditEvent, err error) {
 	query := `SELECT id, timestamp, session_id, turn_id, category, action, outcome, risk_level, actor, target, sandbox_mode, details_json
-	          FROM audit_events`
-	var args []any
+	          FROM audit_events WHERE (?='' OR workspace=?)`
+	args := []any{s.workspace, s.workspace}
 	if sessionID != "" {
-		query += " WHERE session_id = ?"
+		query += " AND session_id = ?"
 		args = append(args, sessionID)
 	}
 	query += " ORDER BY timestamp DESC"

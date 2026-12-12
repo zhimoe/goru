@@ -115,6 +115,11 @@ func IsReadOnlyAllowed(riskLevel string) bool {
 
 // Evaluate determines whether a tool call is allowed, denied, or requires human approval.
 func (p *PolicyEngine) Evaluate(sessionID, toolName, riskLevel string, args map[string]any) (Decision, string) {
+	return p.EvaluateTool(sessionID, toolName, riskLevel, args, false)
+}
+
+// EvaluateTool allows MCP configuration to waive only the mode's default prompt.
+func (p *PolicyEngine) EvaluateTool(sessionID, toolName, riskLevel string, args map[string]any, skipDefault bool) (Decision, string) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 
@@ -187,6 +192,9 @@ func (p *PolicyEngine) Evaluate(sessionID, toolName, riskLevel string, args map[
 		if p.hasSessionGrant(sessionID, toolName) {
 			return DecisionAllow, "session grant"
 		}
+		if skipDefault {
+			return DecisionAllow, "tool confirmation disabled"
+		}
 		return DecisionAsk, "exec requires approval in auto-edit mode"
 	default: // "ask"
 		if riskLevel == protocol.RiskRead {
@@ -194,6 +202,9 @@ func (p *PolicyEngine) Evaluate(sessionID, toolName, riskLevel string, args map[
 		}
 		if p.hasSessionGrant(sessionID, toolName) {
 			return DecisionAllow, "session grant"
+		}
+		if skipDefault {
+			return DecisionAllow, "tool confirmation disabled"
 		}
 		return DecisionAsk, "approval required"
 	}

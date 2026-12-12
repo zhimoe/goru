@@ -3,8 +3,10 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/zhimoe/goru/internal/security"
 	"github.com/zhimoe/goru/internal/store"
 	"github.com/zhimoe/goru/internal/tools"
+	"github.com/zhimoe/goru/internal/workspace"
 )
 
 func newTestEngineWithSQLite(t *testing.T, ws string) (*Engine, store.Store) {
@@ -418,5 +421,155 @@ func TestRepeatedToolErrorTriggersLoopDetected(t *testing.T) {
 	}
 	if trace.Steps != 4 {
 		t.Fatalf("expected loop stop after 4 failing steps, got %d", trace.Steps)
+	}
+}
+
+type failedJournal struct{ store.Store }
+
+func (failedJournal) SaveFileSnapshot(context.Context, ...protocol.FileSnapshot) error {
+	return errors.New("snapshot disk full")
+}
+
+func TestJournalBeforeMutationAndConflict(t *testing.T) {
+	ws := t.TempDir()
+	e, st := newTestEngineWithSQLite(t, ws)
+	head, msg := seedTwoMessageBranch(t, st, "journal")
+	ctx := context.WithValue(t.Context(), messageKey{}, msg)
+	path := filepath.Join(ws, "script")
+	change := workspace.Change{Path: path, Before: workspace.Image{Exists: true, Mode: 0751, Data: []byte("original")}, After: workspace.Image{Exists: true, Data: []byte("changed")}}
+	e.store = failedJournal{st}
+	if err := e.Journal(ctx, "journal", []workspace.Change{change}, func() error { t.Fatal("applied without snapshot"); return nil }); err == nil {
+		t.Fatal("missing journal error")
+	}
+	e.store = st
+	if err := e.Journal(ctx, "journal", []workspace.Change{change}, func() error {
+		snaps, err := st.ListFileSnapshots(ctx, "journal")
+		if err != nil || len(snaps) != 1 || !snaps[0].Pending {
+			t.Fatalf("missing pending intent: %+v %v", snaps, err)
+		}
+		return os.WriteFile(path, []byte("changed"), 0600)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("external"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Rewind(ctx, "journal", head); err == nil {
+		t.Fatal("overwrote external edit")
+	}
+	if content, err := os.ReadFile(path); err != nil || string(content) != "external" {
+		t.Fatalf("external content %q %v", content, err)
+	}
+	if err := os.WriteFile(path, []byte("changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := e.Rewind(ctx, "journal", head); n != 1 || err != nil {
+		t.Fatalf("rewind %d %v", n, err)
+	}
+	if content, err := os.ReadFile(path); err != nil || string(content) != "original" {
+		t.Fatalf("restored content %q %v", content, err)
+	}
+	if info, err := os.Stat(path); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0751 {
+		t.Fatalf("restored mode: %v %v", info, err)
+	}
+}
+
+func TestExplicitAskBeforeMCPDefaultAndRedaction(t *testing.T) {
+	ws := t.TempDir()
+	e, st := newTestEngineWithSQLite(t, ws)
+	const secret = "test-only-secret-value"
+	e.cfg.DataDir = ws
+	e.redactor = security.NewRedactor(secret)
+	e.policy = security.NewPolicyEngine(ws, config.PermissionsConfig{Mode: "auto-edit", Ask: []string{"lookup"}})
+	e.registry.Register(&tools.FuncTool{ToolName: "lookup", Risk: protocol.RiskExec, SkipConfirm: true, ExecuteFn: func(context.Context, map[string]any) (string, error) { return strings.Repeat("a", 42000) + secret, nil }})
+	seedTwoMessageBranch(t, st, "s")
+	nested := []string{secret}
+	tc := protocol.ToolCall{ID: "../../outside", Name: "lookup", Arguments: map[string]any{"rows": []any{map[string]any{"values": nested}}}}
+	ctx := t.Context()
+	denied, dt := e.ExecuteToolGate(ctx, "s", "t", tc, false, nil, nil)
+	if !denied.IsError || dt.Status != "denied" || denied.SpillPath != "" {
+		t.Fatal(dt)
+	}
+	approved := protocol.ApprovalHookFunc(func(context.Context, protocol.ApprovalRequest) (protocol.ApprovalDecision, error) {
+		return protocol.ApprovalDecision{Approved: true}, nil
+	})
+	res, tt := e.ExecuteToolGate(ctx, "s", "t", tc, false, approved, nil)
+	rel, err := filepath.Rel(filepath.Join(ws, "tool-output"), res.SpillPath)
+	if err != nil || !filepath.IsLocal(rel) || res.IsError {
+		t.Fatal(res.SpillPath, err, tt)
+	}
+	b, err := os.ReadFile(res.SpillPath)
+	if err != nil || strings.Contains(string(b), secret) || !strings.HasSuffix(string(b), "[REDACTED]") {
+		t.Fatal("spill not scrubbed", err)
+	}
+	tt.Error = secret
+	trace, _ := e.finishTurn(ctx, protocol.TurnTrace{SessionID: "s", TurnID: "t", UserInput: secret, Tools: []protocol.ToolTrace{tt}}, nil, errors.New(secret))
+	saved, err := st.ListTraces(ctx, "s", 1)
+	if err != nil || len(saved) != 1 || nested[0] != secret {
+		t.Fatal("lost trace or modified actual arguments", err)
+	}
+	for _, tr := range []protocol.TurnTrace{trace, saved[0]} {
+		if strings.Contains(protocol.MarshalJSONString(tr), secret) || tr.UserInput != "[REDACTED]" {
+			t.Fatal("trace leaked credentials")
+		}
+	}
+}
+
+type longTaskProvider struct{ steps, summaries int }
+
+func (*longTaskProvider) Name() string { return "long-task" }
+func (p *longTaskProvider) Stream(_ context.Context, req llm.Request, _ func(llm.Delta)) (llm.Response, error) {
+	if len(req.Tools) == 0 {
+		p.summaries++
+		if !strings.Contains(req.Messages[0].Content, "checkpoint-") {
+			return llm.Response{}, errors.New("no tool evidence")
+		}
+		return llm.Response{Text: "summary with evidence"}, nil
+	}
+	task := false
+	for _, m := range req.Messages {
+		if m.Content == "maintain this task" {
+			task = true
+		}
+	}
+	if !task {
+		return llm.Response{}, errors.New("task lost")
+	}
+	if p.steps > 0 {
+		n := len(req.Messages)
+		if n < 3 {
+			return llm.Response{}, errors.New("missing exchange")
+		}
+		call, res := req.Messages[n-2], req.Messages[n-1].ToolRes
+		if len(call.ToolCalls) != 1 || res == nil || call.ToolCalls[0].ID != res.ToolCallID || !strings.HasSuffix(res.Content, fmt.Sprintf("checkpoint-%d", p.steps)) {
+			return llm.Response{}, errors.New("lost or mismatched tool exchange")
+		}
+		if req.Messages[0].Kind == "compaction" && !strings.Contains(req.Messages[0].Content, "summary with evidence") {
+			return llm.Response{}, errors.New("summary failed")
+		}
+	}
+	if p.steps == 30 {
+		return llm.Response{Text: "done", StopReason: "end_turn"}, nil
+	}
+	p.steps++
+	return llm.Response{ToolCalls: []protocol.ToolCall{{ID: fmt.Sprint(p.steps), Name: "checkpoint"}}}, nil
+}
+func TestLongTaskPreservesTaskAndToolExchange(t *testing.T) {
+	e, st := newTestEngineWithSQLite(t, t.TempDir())
+	e.cfg.Agent.CompactThreshold = 600
+	p := &longTaskProvider{}
+	e.SetProvider("mock", "model", p)
+	count := 0
+	e.registry.Register(&tools.FuncTool{ToolName: "checkpoint", Risk: protocol.RiskRead, ExecuteFn: func(context.Context, map[string]any) (string, error) {
+		count++
+		return strings.Repeat("数据", 180) + fmt.Sprintf("checkpoint-%d", count), nil
+	}})
+	tr, err := e.RunTurn(t.Context(), TurnInput{SessionID: "long", Prompt: "maintain this task", MaxTurns: 32}, nil)
+	if err != nil || tr.StopReason != "end_turn" || count != 30 || p.summaries < 2 {
+		t.Fatalf("steps=%d summaries=%d err=%v stop=%s", count, p.summaries, err, tr.StopReason)
+	}
+	all, err := st.ListBranch(t.Context(), "long", "")
+	if err != nil || len(all) != 62+p.summaries {
+		t.Fatalf("branch messages=%d err=%v", len(all), err)
 	}
 }

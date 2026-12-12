@@ -134,6 +134,8 @@ type FileSnapshot struct {
 	SessionID   string    `json:"session_id"`
 	MessageID   string    `json:"message_id"`
 	Path        string    `json:"path"`
+	BeforeMode  *uint32   `json:"before_mode,omitempty"`
+	Pending     bool      `json:"pending,omitzero"`
 	BeforeHash  string    `json:"before_hash,omitempty"`
 	BeforeExist bool      `json:"before_exist"`
 	AfterHash   string    `json:"after_hash,omitempty"`
@@ -285,4 +287,17 @@ func MarshalJSONString(v any) string {
 		return "{}"
 	}
 	return string(b)
+}
+
+// Artifact describes a versioned file. The download always returns the bytes
+// registered under ID, even if the working copy is subsequently changed.
+type Artifact struct {
+	ID        string    `json:"id"`
+	SessionID string    `json:"session_id"`
+	Name      string    `json:"name"`
+	Path      string    `json:"path"`
+	Kind      string    `json:"kind"`
+	Size      int       `json:"size"`
+	SHA256    string    `json:"sha256"`
+	CreatedAt time.Time `json:"created_at"`
 }

@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"slices"
 
 	"github.com/zhimoe/goru/internal/protocol"
 )
@@ -33,8 +35,13 @@ type Store interface {
 	// Content-addressed blobs & file snapshots for crash-safe rewind
 	PutBlob(ctx context.Context, data []byte) (string, error)
 	GetBlob(ctx context.Context, hash string) ([]byte, error)
-	SaveFileSnapshot(ctx context.Context, snap protocol.FileSnapshot) error
+	SaveFileSnapshot(ctx context.Context, snaps ...protocol.FileSnapshot) error
+	FinishSnapshots(ctx context.Context, sessionID string, ids []string, applied bool) error
 	ListFileSnapshots(ctx context.Context, sessionID string) ([]protocol.FileSnapshot, error)
+
+	SaveArtifact(ctx context.Context, a protocol.Artifact, data []byte) error
+	ListArtifacts(ctx context.Context, sid string) ([]protocol.Artifact, error)
+	GetArtifact(ctx context.Context, sid, id string) (protocol.Artifact, []byte, error)
 
 	// Observability traces
 	SaveTrace(ctx context.Context, trace protocol.TurnTrace) error
@@ -52,4 +59,23 @@ type Store interface {
 func HashBytes(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
+}
+
+var ErrInvalidBranch = errors.New("invalid session branch")
+
+// A broken chain cannot safely serve as context or as a rewind plan.
+func branch(sessionID, head string, messages map[string]protocol.Message) ([]protocol.Message, error) {
+	var result []protocol.Message
+	seen := make(map[string]bool)
+	for head != "" {
+		msg, ok := messages[head]
+		if !ok || msg.SessionID != sessionID || seen[head] {
+			return nil, fmt.Errorf("%w: %s at message %s", ErrInvalidBranch, sessionID, head)
+		}
+		seen[head] = true
+		result = append(result, msg)
+		head = msg.ParentID
+	}
+	slices.Reverse(result)
+	return result, nil
 }

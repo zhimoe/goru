@@ -3,12 +3,14 @@ package tools
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"uuid"
 
 	"github.com/zhimoe/goru/internal/protocol"
 )
@@ -228,21 +230,32 @@ func NewToolSearchTool(reg *Registry) Tool {
 const maxInlineOutputBytes = 30 * 1024
 
 // SpillOutput writes oversized tool output (>30KB) to disk and returns a head/tail preview.
-func SpillOutput(dataDir, sessionID, callID, content string) (string, string) {
+func SpillOutput(dataDir, sessionID, content string) (string, string) {
 	if len(content) <= maxInlineOutputBytes {
 		return content, ""
 	}
-	dir := filepath.Join(dataDir, "tool-output", cmp.Or(sessionID, "default"))
 	var spillPath string
-	if err := os.MkdirAll(dir, 0o755); err == nil {
-		p := filepath.Join(dir, cmp.Or(callID, "out")+".txt")
-		if err := os.WriteFile(p, []byte(content), 0o600); err == nil {
-			spillPath = p
+	// Identifiers come from clients and model responses. Never use them as paths.
+	if dataDir != "" && os.MkdirAll(dataDir, 0700) == nil {
+		if root, err := os.OpenRoot(dataDir); err == nil {
+			defer root.Close()
+			dir := filepath.Join("tool-output", fmt.Sprintf("%x", sha256.Sum256([]byte(sessionID))))
+			if root.MkdirAll(dir, 0700) == nil {
+				path := filepath.Join(dir, uuid.New().String()+".txt")
+				if f, err := root.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600); err == nil {
+					_, writeErr := f.WriteString(content)
+					if closeErr := f.Close(); writeErr == nil && closeErr == nil {
+						spillPath = filepath.Join(dataDir, path)
+					} else {
+						_ = root.Remove(path)
+					}
+				}
+			}
 		}
 	}
 	head := content[:12000]
 	tail := content[len(content)-8000:]
-	preview := fmt.Sprintf("%s\n\n... [truncated %d bytes; full output saved to %s] ...\n\n%s",
-		head, len(content)-len(head)-len(tail), cmp.Or(spillPath, "(memory)"), tail)
+	preview := fmt.Sprintf("%s\n\n... [truncated %d bytes; full output: %s] ...\n\n%s",
+		head, len(content)-len(head)-len(tail), cmp.Or(spillPath, "(not saved)"), tail)
 	return preview, spillPath
 }
