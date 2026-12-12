@@ -60,8 +60,9 @@ func TestPolicyDevToolchainApproval(t *testing.T) {
 	ws := t.TempDir()
 	fullAuto := NewPolicyEngine(ws, config.PermissionsConfig{Mode: "full-auto"})
 	for _, command := range []string{
-		"go test ./...", "go test ./... -v", "go vet ./...", "gofmt -l .",
-		"python3 -m unittest -v", "node --test", "cargo test",
+		"go test ./...", "go test ./... -v 2>&1", "go vet ./...", "gofmt -l . 2>/dev/null",
+		"python3 -m unittest -v 2>&1", "node --test 2>&1", "cargo test",
+		"node --version", "python3 --version", "git --version", "cargo --version",
 	} {
 		if d, reason := fullAuto.Evaluate("s1", "run_command", protocol.RiskExec, map[string]any{"command": command}); d != DecisionAllow {
 			t.Fatalf("full-auto blocked %q: %s (%s)", command, d, reason)
@@ -70,7 +71,8 @@ func TestPolicyDevToolchainApproval(t *testing.T) {
 	// Interpreters, compound commands, and unknown tools still require review.
 	for _, command := range []string{
 		"python3 -c 'pass'", "sh -c 'true'", "node script.js",
-		"git status && go test ./...", "go run ./cmd", "rm -r -f /",
+		"git status && go test ./...", "go test ./... | tail -5",
+		"go test ./... > out.txt", "go run ./cmd", "rm -r -f /",
 	} {
 		if d, _ := fullAuto.Evaluate("s1", "run_command", protocol.RiskExec, map[string]any{"command": command}); d == DecisionAllow {
 			t.Fatalf("full-auto allowed review-required command %q", command)

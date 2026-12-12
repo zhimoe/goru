@@ -442,10 +442,18 @@ func splitShellSegments(cmd string) []string {
 // Auto-approval accepts simple argv only. Shell expansion and command
 // composition require review even if a leading command matches an allow rule.
 func needsShellReview(cmd string) bool {
-	if strings.ContainsAny(cmd, "&|;<>()$\x60\\\r\n\"'{}!%^") {
+	// Common diagnostic redirections do not change the command being run:
+	// stderr-to-stdout and writes to the null device are safe to ignore when
+	// classifying the underlying build/test command. Redirects to real files
+	// and pipes still require review.
+	cleaned := cmd
+	for _, redirect := range []string{"2>&1", "2> /dev/null", "2>/dev/null", "> /dev/null", ">/dev/null"} {
+		cleaned = strings.ReplaceAll(cleaned, redirect, "")
+	}
+	if strings.ContainsAny(cleaned, "&|;<>()$\x60\\\r\n\"'{}!%^") {
 		return true
 	}
-	words := strings.Fields(strings.ToLower(cmd))
+	words := strings.Fields(strings.ToLower(cleaned))
 	if len(words) == 0 {
 		return true
 	}
@@ -456,6 +464,9 @@ func needsShellReview(cmd string) bool {
 	case "ls", "pwd", "echo", "printf", "cat", "head", "tail", "wc", "stat", "date", "whoami", "true", "false", "uname", "which", "dir", "type", "grep":
 		return false
 	case "git":
+		if len(words) >= 2 && slices.Contains([]string{"--version", "version"}, words[1]) {
+			return false
+		}
 		if len(words) < 2 || !slices.Contains([]string{"status", "diff", "log", "show", "ls-files", "rev-parse"}, words[1]) {
 			return true
 		}
@@ -471,12 +482,21 @@ func needsShellReview(cmd string) bool {
 			"test", "build", "vet", "fmt", "mod", "list", "env", "version",
 		}, words[1])
 	case "python", "python3":
+		if len(words) >= 2 && slices.Contains([]string{"--version", "-V"}, words[1]) {
+			return false
+		}
 		return len(words) < 3 || words[1] != "-m" || !slices.Contains([]string{
 			"unittest", "pytest", "compileall",
 		}, words[2])
 	case "node":
+		if len(words) >= 2 && slices.Contains([]string{"--version", "-v"}, words[1]) {
+			return false
+		}
 		return len(words) < 2 || words[1] != "--test"
 	case "cargo":
+		if len(words) >= 2 && slices.Contains([]string{"--version", "-V"}, words[1]) {
+			return false
+		}
 		return len(words) < 2 || !slices.Contains([]string{
 			"test", "check", "build", "clippy", "fmt",
 		}, words[1])
