@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"github.com/zhimoe/goru/internal/config"
+	"github.com/zhimoe/goru/internal/sandbox"
 	"github.com/zhimoe/goru/internal/tools"
 	"net/http"
 	"net/http/httptest"
@@ -20,13 +21,15 @@ func TestChrome(t *testing.T) {
 	if bin == "" {
 		t.Skip("set GORU_TEST_BROWSER to an isolated agent-browser binary")
 	}
-	dir := t.TempDir()
 	home, err := os.MkdirTemp("/tmp", "goru-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(home)
+	dir := home
 	t.Setenv("HOME", home)
+	t.Setenv("TMPDIR", home)
+	sb := sandbox.New(dir, config.SandboxConfig{Mode: "workspace-write", Require: true})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/" {
 			http.Redirect(w, r, "/page", 302)
@@ -37,7 +40,7 @@ func TestChrome(t *testing.T) {
 	}))
 	defer srv.Close()
 	reg := tools.NewRegistry()
-	mgr := Register(reg, config.WebToolsConfig{BrowserEnabled: true, BrowserBinary: bin}, dir, true, func(context.Context) string { return "test" }, nil)
+	mgr := Register(reg, config.WebToolsConfig{BrowserEnabled: true, BrowserBinary: bin}, dir, true, func(context.Context) string { return "test" }, sb)
 	tool, _ := reg.Get("browser")
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()

@@ -162,15 +162,6 @@ func (s *Sandbox) buildSeatbeltProfile(mode string) string {
 	var b strings.Builder
 	b.WriteString("(version 1)\n")
 	b.WriteString("(allow default)\n")
-	// Deny reading sensitive credential directories.
-	home, _ := os.UserHomeDir()
-	if home != "" {
-		for _, secretDir := range []string{".ssh", ".aws", ".gnupg", ".config/goru/credentials.json"} {
-			p := filepath.Join(home, secretDir)
-			fmt.Fprintf(&b, "(deny file-read* (subpath %q))\n", p)
-			fmt.Fprintf(&b, "(deny file-write* (subpath %q))\n", p)
-		}
-	}
 	// Restrict writes to allowed roots only.
 	b.WriteString("(deny file-write*)\n")
 	b.WriteString("(allow file-write* (literal \"/dev/null\") (literal \"/dev/tty\"))\n")
@@ -186,6 +177,18 @@ func (s *Sandbox) buildSeatbeltProfile(mode string) string {
 			if abs, err := filepath.Abs(r); err == nil {
 				fmt.Fprintf(&b, "(allow file-write* (subpath %q))\n", abs)
 			}
+		}
+	}
+	// Seatbelt applies later matching rules first. Protect credentials even under writable roots.
+	home, _ := os.UserHomeDir()
+	if home != "" {
+		if real, err := filepath.EvalSymlinks(home); err == nil {
+			home = real
+		}
+		for _, secretDir := range []string{".ssh", ".aws", ".gnupg", ".config/goru"} {
+			p := filepath.Join(home, secretDir)
+			fmt.Fprintf(&b, "(deny file-read* (subpath %q))\n", p)
+			fmt.Fprintf(&b, "(deny file-write* (subpath %q))\n", p)
 		}
 	}
 	if s.Cfg.NoNetwork {
@@ -219,6 +222,9 @@ func (s *Sandbox) buildBwrapArgs(mode, name string, args []string) []string {
 		out = append(out, "--unshare-net")
 	}
 	if home, err := os.UserHomeDir(); err == nil {
+		if real, err := filepath.EvalSymlinks(home); err == nil {
+			home = real
+		}
 		for _, dir := range []string{".ssh", ".aws", ".gnupg", ".config/goru"} {
 			path := filepath.Join(home, dir)
 			if _, err := os.Stat(path); err == nil {

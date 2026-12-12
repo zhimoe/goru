@@ -10,7 +10,11 @@ import (
 
 func TestNativeBoundary(t *testing.T) {
 	ws := t.TempDir()
-	s := New(ws, config.SandboxConfig{Mode: "workspace-write", Require: true})
+	defaults := config.Default().Sandbox
+	if defaults.Mode != "workspace-write" || !defaults.Require {
+		t.Fatal("unsafe defaults")
+	}
+	s := New(ws, defaults)
 	if runtime.GOOS == "windows" {
 		if _, err := s.Command(t.Context(), "cmd", "/c", "echo unsafe"); err == nil {
 			t.Fatal("missing enforcement")
@@ -19,6 +23,20 @@ func TestNativeBoundary(t *testing.T) {
 	}
 	if !s.Detect().Available && os.Getenv("GORU_REQUIRE_NATIVE") == "" {
 		t.Skip("backend unavailable")
+	}
+	if st := s.Probe(); !st.Available {
+		t.Fatal(st)
+	}
+	alias := filepath.Join(t.TempDir(), "home")
+	if err := os.Symlink(ws, alias); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", alias)
+	if err := os.Mkdir(filepath.Join(ws, ".ssh"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".ssh", "fixture"), []byte("secret"), 0600); err != nil {
+		t.Fatal(err)
 	}
 	outside := filepath.Join(t.TempDir(), "outside")
 	run := func(script string, ok bool) {
@@ -33,6 +51,16 @@ func TestNativeBoundary(t *testing.T) {
 		}
 	}
 	run("echo yes > inside", true)
+	run("cat .ssh/fixture", false)
+	run("echo no > .ssh/fixture", false)
+	if runtime.GOOS == "linux" {
+		s.Cfg.NoNetwork = true
+		netns, err := os.Readlink("/proc/self/ns/net")
+		if err != nil {
+			t.Fatal(err)
+		}
+		run("test \"$(readlink /proc/self/ns/net)\" != '"+netns+"' && test \"$(ulimit -n)\" = 1024", true)
+	}
 	run("echo no > \"$1\"", false)
 	if _, err := os.Stat(outside); !os.IsNotExist(err) {
 		t.Fatal("wrote outside workspace")
