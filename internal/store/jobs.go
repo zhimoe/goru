@@ -42,6 +42,9 @@ func (s *SQLiteStore) Enqueue(ctx context.Context, j Job) (err error) {
 	if err := s.checkOwner(ctx, r.SessionID); err != nil {
 		return err
 	}
+	if err := r.Validate(); err != nil {
+		return err
+	}
 	data, err := json.Marshal(j)
 	if err != nil {
 		return err
@@ -98,6 +101,9 @@ func (s *SQLiteStore) Lease(ctx context.Context, j Job, owner string) error {
 }
 func (s *SQLiteStore) FinishJob(ctx context.Context, r protocol.TurnRun, owner string) (err error) {
 	if err := s.checkOwner(ctx, r.SessionID); err != nil {
+		return err
+	}
+	if err := r.Validate(); err != nil {
 		return err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)

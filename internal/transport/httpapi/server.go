@@ -145,10 +145,10 @@ type sessionState struct {
 }
 
 type turnSummary struct {
-	TurnID     string    `json:"turn_id"`
-	StopReason string    `json:"stop_reason"`
-	FinishedAt time.Time `json:"finished_at"`
-	DurationMS int64     `json:"duration_ms"`
+	TurnID     string              `json:"turn_id"`
+	StopReason protocol.StopReason `json:"stop_reason"`
+	FinishedAt time.Time           `json:"finished_at"`
+	DurationMS int64               `json:"duration_ms"`
 }
 
 func (b *sessionBroker) state() sessionState {
@@ -826,7 +826,8 @@ func (s *Server) startTurn(ctx context.Context, job store.Job, wait bool) (proto
 			}
 		}
 		runRecord.Status = protocol.TurnRunFinished
-		runRecord.StopReason, _ = done.Payload["stop_reason"].(string)
+		reason, _ := done.Payload["stop_reason"].(string)
+		runRecord.StopReason = protocol.StopReason(reason)
 		runRecord.FinishedAt = time.Now().UTC()
 		saveCtx, stop := context.WithTimeout(context.WithoutCancel(runCtx), 5*time.Second)
 		var saveErr error

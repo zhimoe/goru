@@ -112,6 +112,9 @@ func (r *Registry) Register(t Tool) error {
 	if t == nil || strings.TrimSpace(t.Name()) == "" {
 		return fmt.Errorf("tool name required")
 	}
+	if _, err := protocol.ParseRiskLevel(t.RiskLevel()); err != nil {
+		return err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.active[t.Name()] != nil || r.deferred[t.Name()] != nil {
@@ -158,6 +161,12 @@ func (r *Registry) ReplaceCatalog(old, next []*FuncTool, deferred func(string) b
 	}
 	seen := make(map[string]bool, len(next))
 	for _, tool := range next {
+		if tool == nil || strings.TrimSpace(tool.Name()) == "" {
+			return fmt.Errorf("tool name required")
+		}
+		if _, err := protocol.ParseRiskLevel(tool.RiskLevel()); err != nil {
+			return err
+		}
 		name := tool.Name()
 		current := r.active[name]
 		if current == nil {

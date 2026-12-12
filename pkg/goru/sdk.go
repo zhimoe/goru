@@ -13,6 +13,11 @@ import (
 	"github.com/zhimoe/goru/internal/tools"
 )
 
+type RiskLevel = protocol.RiskLevel
+type ToolStatus = protocol.ToolStatus
+type RunStatus = protocol.RunStatus
+type StopReason = protocol.StopReason
+
 // Risk levels classify the side-effect level of a custom Tool.
 const (
 	RiskRead  = protocol.RiskRead

@@ -480,6 +480,7 @@ func TestExplicitAskBeforeMCPDefaultAndRedaction(t *testing.T) {
 	const secret = "test-only-secret-value"
 	e.cfg.DataDir = ws
 	e.redactor = security.NewRedactor(secret)
+	e.auditor = &security.Auditor{Store: st, Redactor: e.redactor}
 	e.policy = security.NewPolicyEngine(ws, config.PermissionsConfig{Mode: "auto-edit", Ask: []string{"lookup"}})
 	e.registry.Register(&tools.FuncTool{ToolName: "lookup", Risk: protocol.RiskExec, SkipConfirm: true, ExecuteFn: func(context.Context, map[string]any) (string, error) { return strings.Repeat("a", 42000) + secret, nil }})
 	seedTwoMessageBranch(t, st, "s")
@@ -501,6 +502,10 @@ func TestExplicitAskBeforeMCPDefaultAndRedaction(t *testing.T) {
 	b, err := os.ReadFile(res.SpillPath)
 	if err != nil || strings.Contains(string(b), secret) || !strings.HasSuffix(string(b), "[REDACTED]") {
 		t.Fatal("spill not scrubbed", err)
+	}
+	audit, err := st.ListAudit(ctx, "s", 10)
+	if err != nil || len(audit) == 0 || strings.Contains(protocol.MarshalJSONString(audit), secret) {
+		t.Fatal("audit redaction", err)
 	}
 	tt.Error = secret
 	trace, _ := e.finishTurn(ctx, protocol.TurnTrace{SessionID: "s", TurnID: "t", UserInput: secret, Tools: []protocol.ToolTrace{tt}}, nil, errors.New(secret))
@@ -624,5 +629,41 @@ func TestCostStopPairsBatch(t *testing.T) {
 	partial, err := e.buildContextMessages(t.Context(), "s", msgs[2].ID)
 	if err != nil || len(partial) != 4 || partial[3].ToolRes.ToolCallID != "2" {
 		t.Error("fork repair", partial, err)
+	}
+}
+
+type splitProvider struct {
+	okProvider
+	secret string
+}
+
+func (p splitProvider) Stream(_ context.Context, _ llm.Request, emit func(llm.Delta)) (llm.Response, error) {
+	for _, ch := range "before " + p.secret + " after" {
+		emit(llm.Delta{Text: string(ch), Thinking: string(ch)})
+	}
+	return llm.Response{}, errors.New(p.secret)
+}
+
+func TestSplitSecrets(t *testing.T) {
+	for _, secret := range []string{"test-only-secret-value", "sk-" + strings.Repeat("x", 40), "Bearer abc123456789", "ghp_" + strings.Repeat("7", 30), "AKIA1234567890123456", "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----"} {
+		e, _ := newTestEngineWithSQLite(t, t.TempDir())
+		e.redactor = security.NewRedactor("test-only-secret-value")
+		e.SetProvider("test", "test", splitProvider{secret: secret})
+		seen := map[protocol.EventType]string{}
+		_, err := e.RunTurn(t.Context(), TurnInput{SessionID: "split", Prompt: "hello"}, func(ev protocol.Event) {
+			if txt, ok := ev.Payload["text"].(string); ok {
+				seen[ev.Type] += txt
+			}
+		})
+		if err == nil || strings.Contains(err.Error(), secret) {
+			t.Error("unredacted error")
+		}
+		for _, typ := range []protocol.EventType{protocol.EventTextDelta, protocol.EventThinkingDelta} {
+			got := seen[typ]
+			want, _ := e.redactor.RedactString("before " + secret + " after")
+			if got != want {
+				t.Errorf("%s: %q", typ, got)
+			}
+		}
 	}
 }

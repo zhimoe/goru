@@ -15,7 +15,7 @@ const (
 	EventTextDelta        EventType = "text_delta"
 	EventThinkingDelta    EventType = "thinking_delta"
 	EventToolCallStart    EventType = "tool_call_start"
-	EventToolCallProgress EventType = "tool_call_progress"
+	EventToolCallProgress EventType = "tool_call_progress" // Reserved for wire compatibility.
 	EventToolCallResult   EventType = "tool_call_result"
 	EventApprovalRequired EventType = "approval_required"
 	EventApprovalResolved EventType = "approval_resolved"
@@ -23,10 +23,10 @@ const (
 	EventAskResolved      EventType = "ask_resolved"
 	EventPlanUpdated      EventType = "plan_updated"
 	EventCompaction       EventType = "compaction"
-	EventSubagentUpdate   EventType = "subagent_update"
+	EventSubagentUpdate   EventType = "subagent_update" // Reserved for wire compatibility.
 	EventSteerInjected    EventType = "steer_injected"
 	EventUsage            EventType = "usage"
-	EventAudit            EventType = "audit"
+	EventAudit            EventType = "audit" // Reserved for wire compatibility.
 	EventNotice           EventType = "notice"
 	EventError            EventType = "error"
 	EventDone             EventType = "done"
@@ -71,7 +71,7 @@ type ToolCall struct {
 // ToolResult represents the output returned to the model for a ToolCall.
 type ToolResult struct {
 	Images     []ImageAttachment `json:"images,omitempty"`
-	Status     string            `json:"status,omitempty"`
+	Status     ToolStatus        `json:"status,omitempty"`
 	ExitCode   *int              `json:"exit_code,omitempty"`
 	TimedOut   bool              `json:"timed_out,omitzero"`
 	ToolCallID string            `json:"tool_call_id"`
@@ -153,10 +153,10 @@ type ToolTrace struct {
 	TimedOut   bool           `json:"timed_out,omitzero"`
 	CallID     string         `json:"call_id"`
 	ToolName   string         `json:"tool_name"`
-	RiskLevel  string         `json:"risk_level"`
+	RiskLevel  RiskLevel      `json:"risk_level"`
 	Args       map[string]any `json:"args,omitempty"`
 	DurationMS int64          `json:"duration_ms"`
-	Status     string         `json:"status"` // "ok" | "error" | "denied"
+	Status     ToolStatus     `json:"status"`
 	Error      string         `json:"error,omitempty"`
 }
 
@@ -170,7 +170,7 @@ type TurnTrace struct {
 	Steps      int         `json:"steps"`
 	Usage      Usage       `json:"usage"`
 	Tools      []ToolTrace `json:"tools,omitempty"`
-	StopReason string      `json:"stop_reason"`
+	StopReason StopReason  `json:"stop_reason"`
 	Error      string      `json:"error,omitempty"`
 	StartedAt  time.Time   `json:"started_at"`
 	FinishedAt time.Time   `json:"finished_at"`
@@ -179,12 +179,12 @@ type TurnTrace struct {
 
 // TurnRun identifies a turn accepted by the HTTP runtime across connections.
 type TurnRun struct {
-	TurnID     string    `json:"turn_id"`
-	SessionID  string    `json:"session_id"`
-	Status     string    `json:"status"`
-	StopReason string    `json:"stop_reason,omitempty"`
-	CreatedAt  time.Time `json:"created_at"`
-	FinishedAt time.Time `json:"finished_at,omitzero"`
+	TurnID     string     `json:"turn_id"`
+	SessionID  string     `json:"session_id"`
+	Status     RunStatus  `json:"status"`
+	StopReason StopReason `json:"stop_reason,omitempty"`
+	CreatedAt  time.Time  `json:"created_at"`
+	FinishedAt time.Time  `json:"finished_at,omitzero"`
 }
 
 const (

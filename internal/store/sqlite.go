@@ -576,6 +576,9 @@ func (s *SQLiteStore) SaveTurnRun(ctx context.Context, run protocol.TurnRun) err
 	if err := s.checkOwner(ctx, run.SessionID); err != nil {
 		return err
 	}
+	if err := run.Validate(); err != nil {
+		return err
+	}
 	var finishedAt int64
 	if !run.FinishedAt.IsZero() {
 		finishedAt = run.FinishedAt.UnixNano()

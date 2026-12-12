@@ -209,6 +209,9 @@ func (m *MemoryStore) SaveTrace(_ context.Context, trace protocol.TurnTrace) err
 }
 
 func (m *MemoryStore) SaveTurnRun(_ context.Context, run protocol.TurnRun) error {
+	if err := run.Validate(); err != nil {
+		return err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	runs := m.runs[run.SessionID]

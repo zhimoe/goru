@@ -156,6 +156,9 @@ func (p *PolicyEngine) SessionMode(id string) string {
 	return p.mode
 }
 func (p *PolicyEngine) EvaluateMode(mode, sessionID, toolName, riskLevel string, args map[string]any, skipDefault bool) (Decision, string) {
+	if _, err := protocol.ParseRiskLevel(riskLevel); err != nil {
+		return DecisionDeny, "invalid tool risk"
+	}
 	if mode == "" {
 		mode = p.SessionMode(sessionID)
 	}

@@ -499,8 +499,9 @@ func TestTurnRunAfterReopeningSQLite(t *testing.T) {
 	t.Cleanup(func() { reopened.Close() })
 	h := NewServer(&runtime.Runtime{Store: reopened}, "", false).Handler()
 	for _, tc := range []struct {
-		sid, id, status string
-		code            int
+		sid, id string
+		status  protocol.RunStatus
+		code    int
 	}{
 		{"session", "completed", protocol.TurnRunFinished, http.StatusOK},
 		{"session", "in-flight", protocol.TurnRunInterrupted, http.StatusOK},

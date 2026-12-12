@@ -17,7 +17,7 @@ import (
 
 	"github.com/zhimoe/goru/internal/config"
 	"github.com/zhimoe/goru/internal/llm"
-	"github.com/zhimoe/goru/internal/plugins"
+
 	"github.com/zhimoe/goru/internal/protocol"
 	"github.com/zhimoe/goru/internal/security"
 	"github.com/zhimoe/goru/internal/store"
@@ -46,6 +46,11 @@ type TurnInput struct {
 	Depth            int
 }
 
+// Hooks is the only extension capability required by the engine.
+type Hooks interface {
+	RunHooks(context.Context, string, map[string]any) (blocked bool, reason string)
+}
+
 // Engine is the transport-neutral Agent orchestrator shared by CLI TUI, headless,
 // HTTP+SSE/WS server, Web Terminal UI, JSON-RPC stdio, ACP, and Go/Python SDKs.
 type Engine struct {
@@ -62,7 +67,7 @@ type Engine struct {
 	policy   *security.PolicyEngine
 	redactor *security.Redactor
 	auditor  *security.Auditor
-	plugins  *plugins.Manager
+	plugins  Hooks
 
 	seq        atomic.Int64
 	activeMu   sync.Mutex
@@ -83,7 +88,7 @@ type Dependencies struct {
 	Policy       *security.PolicyEngine
 	Redactor     *security.Redactor
 	Auditor      *security.Auditor
-	Plugins      *plugins.Manager
+	Plugins      Hooks
 }
 
 func New(deps Dependencies) *Engine {
@@ -303,7 +308,6 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 		"model":    model,
 	})
 
-	// Plugin user_prompt hook.
 	if e.plugins != nil {
 		if blocked, reason := e.plugins.RunHooks(turnCtx, "user_prompt", map[string]any{
 			"session_id": sess.ID,
@@ -377,7 +381,7 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 				return e.finishTurn(turnCtx, trace, send, err)
 			}
 			headID = sm.ID
-			send(protocol.EventSteerInjected, map[string]any{"text": steerText})
+			send(protocol.EventSteerInjected, protocol.TextPayload(steerText))
 		}
 
 		history, err := e.buildContextMessages(turnCtx, sess.ID, headID)
@@ -423,22 +427,20 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 			req.ThinkingBudget = prof.ThinkingBudget
 		}
 
-		resp, err := prov.Stream(turnCtx, req, func(d llm.Delta) {
-			if d.Thinking != "" {
-				txt := d.Thinking
-				if e.redactor != nil {
-					txt, _ = e.redactor.RedactString(txt)
-				}
-				send(protocol.EventThinkingDelta, map[string]any{"text": txt})
+		text, thinking := e.redactor.Stream(), e.redactor.Stream()
+		emitText := func(kind protocol.EventType, chunk string) {
+			if chunk != "" {
+				send(kind, protocol.TextPayload(chunk))
 			}
-			if schema == nil && d.Text != "" {
-				txt := d.Text
-				if e.redactor != nil {
-					txt, _ = e.redactor.RedactString(txt)
-				}
-				send(protocol.EventTextDelta, map[string]any{"text": txt})
+		}
+		resp, err := prov.Stream(turnCtx, req, func(d llm.Delta) {
+			emitText(protocol.EventThinkingDelta, thinking.Push(d.Thinking))
+			if schema == nil {
+				emitText(protocol.EventTextDelta, text.Push(d.Text))
 			}
 		})
+		emitText(protocol.EventThinkingDelta, thinking.Flush())
+		emitText(protocol.EventTextDelta, text.Flush())
 		if err != nil {
 			// On context overflow, attempt emergency compaction once and retry step.
 			if apiErr, ok := errors.AsType[*llm.APIError](err); ok && !retriedOverflow && apiErr.Kind == llm.ErrKindContextOverflow {
@@ -455,12 +457,7 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 
 		previousInput = resp.Usage.InputTokens
 		trace.Usage.Add(resp.Usage)
-		send(protocol.EventUsage, map[string]any{
-			"input_tokens":  resp.Usage.InputTokens,
-			"output_tokens": resp.Usage.OutputTokens,
-			"cost_usd":      resp.Usage.CostUSD,
-			"total_cost":    trace.Usage.CostUSD,
-		})
+		send(protocol.EventUsage, protocol.UsagePayload(resp.Usage, trace.Usage.CostUSD))
 
 		if schema != nil && len(resp.ToolCalls) == 0 {
 			if err := validateOutput(schema, resp.Text); err != nil {
@@ -472,7 +469,7 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 				continue
 			}
 			validOutput = true
-			send(protocol.EventTextDelta, map[string]any{"text": resp.Text})
+			send(protocol.EventTextDelta, protocol.TextPayload(resp.Text))
 		}
 		// Persist assistant message.
 		asstMsg := protocol.Message{
@@ -491,7 +488,10 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 		headID = asstMsg.ID
 
 		if len(resp.ToolCalls) == 0 {
-			trace.StopReason = cmp.Or(resp.StopReason, "end_turn")
+			trace.StopReason, err = protocol.ParseStopReason(cmp.Or(resp.StopReason, "end_turn"))
+			if err != nil {
+				trace.StopReason = "other"
+			}
 			if state.Exhausted() {
 				trace.StopReason = "cost_limit"
 			}
@@ -557,7 +557,7 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 	if e.plugins != nil {
 		e.plugins.RunHooks(turnCtx, "stop", map[string]any{
 			"session_id":  sess.ID,
-			"stop_reason": trace.StopReason,
+			"stop_reason": string(trace.StopReason),
 		})
 	}
 	if !validOutput {
@@ -584,6 +584,9 @@ func (e *Engine) finishTurn(ctx context.Context, trace protocol.TurnTrace, send 
 	if e.redactor != nil {
 		trace.UserInput, _ = e.redactor.RedactString(trace.UserInput)
 		trace.Error, _ = e.redactor.RedactString(trace.Error)
+		if err != nil && trace.Error != err.Error() {
+			err = errors.New(trace.Error)
+		}
 		for i := range trace.Tools {
 			t := &trace.Tools[i]
 			t.Args = e.redactor.RedactMap(t.Args)
@@ -614,7 +617,7 @@ func (e *Engine) finishTurn(ctx context.Context, trace protocol.TurnTrace, send 
 	}
 	if send != nil {
 		send(protocol.EventDone, map[string]any{
-			"stop_reason":     trace.StopReason,
+			"stop_reason":     string(trace.StopReason),
 			"steps":           trace.Steps,
 			"duration_ms":     trace.DurationMS,
 			"usage":           trace.Usage,
@@ -636,11 +639,7 @@ func (e *Engine) ExecuteToolGate(
 ) (result protocol.ToolResult, trace protocol.ToolTrace) {
 	if send != nil {
 		defer func() {
-			send(protocol.EventToolCallResult, map[string]any{
-				"call_id": tc.ID, "tool_name": tc.Name, "is_error": result.IsError,
-				"duration_ms": result.DurationMS, "content": result.Content, "spill_path": result.SpillPath,
-				"status": trace.Status, "exit_code": result.ExitCode, "timed_out": result.TimedOut,
-			})
+			send(protocol.EventToolCallResult, protocol.ResultPayload(tc, result, trace.Status))
 		}()
 	}
 	start := time.Now()
@@ -658,9 +657,8 @@ func (e *Engine) ExecuteToolGate(
 		tTrace.DurationMS = time.Since(start).Milliseconds()
 		return protocol.ToolResult{ToolCallID: tc.ID, Name: tc.Name, Content: errMsg, IsError: true, DurationMS: tTrace.DurationMS}, tTrace
 	}
-	tTrace.RiskLevel = tool.RiskLevel()
+	tTrace.RiskLevel = protocol.RiskLevel(tool.RiskLevel())
 
-	// 1. Plugin before_tool hook.
 	if e.plugins != nil {
 		if blocked, reason := e.plugins.RunHooks(ctx, "before_tool", map[string]any{
 			"session_id": sessionID,
@@ -675,7 +673,6 @@ func (e *Engine) ExecuteToolGate(
 		}
 	}
 
-	// 2. Policy & ReadOnly check.
 	if readOnly && !security.IsReadOnlyAllowed(tool.RiskLevel()) {
 		reason := "read-only subagent cannot invoke mutating/exec tool"
 		e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "deny", tool.RiskLevel(), reason, tc.Arguments)
@@ -760,14 +757,8 @@ func (e *Engine) ExecuteToolGate(
 		e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "allow", tool.RiskLevel(), reason, tc.Arguments)
 	}
 
-	// 3. Execute tool.
 	if send != nil {
-		send(protocol.EventToolCallStart, map[string]any{
-			"call_id":    tc.ID,
-			"tool_name":  tc.Name,
-			"risk_level": tool.RiskLevel(),
-			"args":       tc.Arguments,
-		})
+		send(protocol.EventToolCallStart, protocol.CallPayload(tc, tool.RiskLevel()))
 	}
 
 	var out tools.Output
@@ -796,10 +787,13 @@ func (e *Engine) ExecuteToolGate(
 			CommandStatus() (string, int)
 		}](execErr); ok {
 			status, code := ce.CommandStatus()
-			res.Status = status
+			res.Status, _ = protocol.ParseToolStatus(status)
+			if res.Status == "" {
+				res.Status = "error"
+			}
 			res.ExitCode = new(code)
 			res.TimedOut = status == "timeout"
-			tTrace.Status = status
+			tTrace.Status = res.Status
 			tTrace.ExitCode = res.ExitCode
 			tTrace.TimedOut = res.TimedOut
 		}
@@ -838,7 +832,7 @@ func (e *Engine) ExecuteToolGate(
 			"duration":   dur,
 		})
 	}
-	e.recordAudit(ctx, sessionID, turnID, "tool", tc.Name, tTrace.Status, tool.RiskLevel(), tTrace.Error, tc.Arguments)
+	e.recordAudit(ctx, sessionID, turnID, "tool", tc.Name, string(tTrace.Status), tool.RiskLevel(), tTrace.Error, tc.Arguments)
 
 	return res, tTrace
 }
