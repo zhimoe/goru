@@ -1,4 +1,10 @@
+import json
 import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.error import HTTPError
 import secrets
 import socket
 import subprocess
@@ -12,20 +18,18 @@ from goru_sdk import GoruHTTPClient
 
 
 @contextmanager
-def serve(home, live=False, mcp=False):
+def serve(home):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     token = secrets.token_hex(24)
     env = dict(PATH=os.environ["PATH"], HOME=home, GORU_DATA_DIR=home, GORU_CONFIG_DIR=home,
                GORU_SERVE_TOKEN=token)
-    if live:
-        env["DEEPSEEK_API_KEY"] = os.environ["DEEPSEEK_API_KEY"]
+    env["DEEPSEEK_API_KEY"] = "local-fixture"
     args = [os.environ.get("GORU_TEST_BIN", "goru"), "serve", "--port", str(port),
-            "--workspace", home, "--files", "--approval", "auto-edit",
+            "--workspace", home, "--files", "--approval", "ask",
             "--provider", "deepseek", "--model", "deepseek-flash"]
-    if not mcp:
-        args.append("--no-mcp")
+    args.append("--no-mcp")
     client = GoruHTTPClient(f"http://127.0.0.1:{port}", token)
     with subprocess.Popen(args, env=env, stdout=subprocess.DEVNULL) as proc:
         try:
@@ -59,23 +63,78 @@ class TestHTTP(unittest.TestCase):
                 self.assertEqual(api.artifacts(sid), [item])
                 self.assertEqual(api.download(sid, item["id"]), b"first\x00")
 
-    @unittest.skipUnless(os.getenv("GORU_LIVE_WEB") == "1", "paid live test")
-    def test_live_report(self):
-        with tempfile.TemporaryDirectory() as home:
-            with serve(home, live=True) as api:
+    def test_duplicate_server(self):
+        with tempfile.TemporaryDirectory() as home, serve(home):
+            with self.assertRaisesRegex(RuntimeError, "server exited"):
+                with serve(home):
+                    self.fail("two workers serving the same workspace")
+
+    def test_turns(self):
+        with tempfile.TemporaryDirectory() as home, fixture(home), serve(home) as api:
+            sessions = [api.create_session()["id"] for _ in range(2)]
+            with ThreadPoolExecutor(2) as pool:
+                runs = list(pool.map(lambda sid: api.run_turn(sid, "hello"), sessions))
+            self.assertEqual([r["trace"]["session_id"] for r in runs], sessions)
+            with self.assertRaises(HTTPError) as failure:
+                api.run_turn(sessions[0], "fail")
+            failure.exception.close()
+            self.assertEqual(failure.exception.code, 500)
+
+            for action in ("cancel", "deny", "approve"):
                 sid = api.create_session()["id"]
-                item = api.upload(sid, "sales.csv", b"amount,status\n17,paid\n-4,paid\n7,pending\n")
-                prompt = (f"用 read_file 读取 {item['path']}，只合计 paid（含负数）。"
-                          "用 write_file 写 result.csv，表头 total，第二行只写整数。"
-                          "调用 publish_artifact 发布该文件后结束。不要执行命令。")
-                tid = api.run_turn(sid, prompt, wait=False)["trace"]["turn_id"]
-                deadline = time.monotonic() + 90
-                while api.run_status(sid, tid)["status"] == "running":
-                    if time.monotonic() > deadline:
-                        self.fail("turn timeout")
-                    time.sleep(0.25)
-            with serve(home) as api:
-                self.assertEqual(api.run_status(sid, tid)["status"], "finished")
-                outputs = [a for a in api.artifacts(sid) if a["kind"] == "output"]
-                self.assertEqual([a["name"] for a in outputs], ["result.csv"])
-                self.assertEqual(api.download(sid, outputs[0]["id"]).splitlines(), [b"total", b"13"])
+                tid = api.run_turn(sid, "write", wait=False)["trace"]["turn_id"]
+                pending = until(lambda: api.state(sid).get("pending_approvals"))
+                if action == "cancel":
+                    api.cancel(sid)
+                else:
+                    api.approve(pending[0]["payload"]["approval_id"], action == "approve")
+                until(lambda: api.run_status(sid, tid)["status"] == "finished")
+                self.assertEqual(Path(home, "out.txt").exists(), action == "approve")
+                if action == "cancel":
+                    self.assertEqual(api.run_status(sid, tid)["stop_reason"], "cancelled")
+
+
+def until(check):
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if value := check():
+            return value
+        time.sleep(0.03)
+    raise TimeoutError("turn state did not change")
+
+
+class Model(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        last = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["messages"][-1]
+        if last["content"] == "fail":
+            self.send_error(400)
+            return
+        delta = {"content": "ok"}
+        reason = "stop"
+        if last["content"] == "write":
+            reason = "tool_calls"
+            delta = {"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
+                      "function": {"name": "write_file", "arguments": json.dumps(
+                          {"path": "out.txt", "content": "ok"})}}]}
+        frame = {"choices": [{"delta": delta, "finish_reason": reason}]}
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        self.wfile.write(f"data: {json.dumps(frame)}\n\ndata: [DONE]\n\n".encode())
+
+
+@contextmanager
+def fixture(home):
+    with ThreadingHTTPServer(("127.0.0.1", 0), Model) as server:
+        url = f"http://127.0.0.1:{server.server_port}"
+        Path(home, "config.json").write_text(json.dumps({"profiles": {"deepseek": {"base_url": url}}}))
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield
+        finally:
+            server.shutdown()
+            thread.join()

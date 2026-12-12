@@ -4,10 +4,14 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"path/filepath"
+
 	"encoding/hex"
 	"encoding/json/v2"
 	"flag"
 	"fmt"
+	"github.com/gofrs/flock"
 	"io"
 	"net"
 	"net/http"
@@ -245,6 +249,31 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		fmt.Fprintln(stderr, "--files requires an explicit server token (set GORU_SERVE_TOKEN)")
 		return 2
 	}
+	// A second worker cannot route approvals or cancellation to the first.
+	// The kernel releases this advisory lock even on abnormal process exit.
+	if !opts.InMemoryStore {
+		db, err := filepath.EvalSymlinks(rt.Config.SessionDB)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		ws, err := filepath.EvalSymlinks(rt.Config.Workspace)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		lock := flock.New(fmt.Sprintf("%s.%x.serve.lock", db, sha256.Sum256([]byte(ws))))
+		locked, err := lock.TryLock()
+		if err != nil {
+			fmt.Fprintf(stderr, "serve lock: %v\n", err)
+			return 1
+		}
+		if !locked {
+			fmt.Fprintln(stderr, "another goru serve process owns this workspace and database")
+			return 1
+		}
+		defer lock.Close()
+	}
 	apiSrv := httpapi.NewServer(rt, authToken, !*noWeb && rt.Config.Server.EnableWebUI)
 	addr := net.JoinHostPort(bindHost, fmt.Sprintf("%d", bindPort))
 	httpSrv := &http.Server{
@@ -426,7 +455,7 @@ func runSessions(ctx context.Context, args []string, stdout, stderr io.Writer) i
 			fmt.Fprintln(stderr, "usage: goru sessions delete <session_id>")
 			return 2
 		}
-		if err := rt.Store.DeleteSession(ctx, rest[1]); err != nil {
+		if err := rt.DeleteSession(ctx, rest[1]); err != nil {
 			fmt.Fprintf(stderr, "error: %v\n", err)
 			return 1
 		}

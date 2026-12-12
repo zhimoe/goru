@@ -16,7 +16,7 @@ Cloud Web 面向远程工作区，Terminal TUI 面向开发者的本地仓库。
 | 浏览器 | `browser` 调用外部 `agent-browser`，支持打开、可访问性快照、点击、表单、截图和 JavaScript。 | 已按实例和会话分配名称，仍需回收浏览器进程。`open` 的 URL 检查覆盖初始入口，云 worker 仍需要独立的出口策略。产品还需要截图/下载产物、交互审批和用户接管。 |
 | 用户扩展 | 本机及受信任项目目录里的 JS/TS 插件可注册工具、钩子和 TUI 命令。用户可配置额外技能目录。重名检查、重载失败保留原 JS/TS 插件已有回归。 | 插件清单、稳定 ID 与 API 版本、启停、权限声明、扩展安装历史和 MCP 失败恢复。 |
 | SDK 与可观测性 | Go SDK 可注册工具、注入模型并运行轮次。Python SDK 支持 HTTP 或 stdio RPC。可查询追踪和审计。 | Go SDK 补齐会话和回退，Web/RPC/SDK 统一轮次选项、结构化输出、预算、错误和遥测。 |
-| 模型与成本 | 缓存读写、推理签名、按模型适配参数、配置单价、子任务费用汇总 | 真实模型长任务和账单核对 |
+| 模型与成本 | 缓存读写、推理签名、按模型适配参数、配置单价、子任务费用汇总 | 价格仅作估算 |
 | 安全与沙箱 | macOS Seatbelt、Linux bwrap、子进程环境白名单、精确会话授权 | Windows 后端、容器总量配额与出口实测 |
 | 会话与资源 | 会话级模型与模式、轮次级工具发现、后台命令归属、SQLite 队列与事件重放 | 独立进程 Worker、多实例交互路由 |
 | 工程质量 | 依赖边界、race、格式、文档引用和 Python 类型检查已接入 CI。 | MCP/browser/web/transport 集成测试、协议枚举、事件 Payload 类型化、errcheck/staticcheck 扩围、千行文件拆分。 |
@@ -109,7 +109,7 @@ prompt、turn.run 和 session/prompt 可带 output_schema，Go SDK 提供 RunStr
 }
 ```
 
-在 Web Terminal 上传 UTF-8 CSV，包含 team、amount、status 三列。要求 Agent 对上传路径调用 mcp__office__settlement，再分别对两个返回路径调用 publish_artifact。默认 ask 模式逐次审批。插件把 paid 退款合计到团队净额，排除 pending，拒绝未知状态、超过两位小数的金额以及不安全的团队名。输出为带公式和图表的 XLSX 与含来源路径和摘要的 DOCX。该样例不解析用户上传的二进制 Office 文件。[实测与复跑](cli-fieldtest.md)给出验收边界。
+在 Web Terminal 上传 UTF-8 CSV，包含 team、amount、status 三列。要求 Agent 对上传路径调用 mcp__office__settlement，再分别对两个返回路径调用 publish_artifact。默认 ask 模式逐次审批。插件把 paid 退款合计到团队净额，排除 pending，拒绝未知状态、超过两位小数的金额以及不安全的团队名。输出为带公式和图表的 XLSX 与含来源路径和摘要的 DOCX。该样例不解析用户上传的二进制 Office 文件。
 
 ## P0 上线基础
 

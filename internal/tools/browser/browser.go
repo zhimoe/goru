@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"github.com/zhimoe/goru/internal/sandbox"
 	"github.com/zhimoe/goru/internal/workspace"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"uuid"
 
@@ -30,10 +32,11 @@ func Available(binary string) (string, bool) {
 }
 
 // Register registers the `browser` tool powered by Vercel's `agent-browser` CLI.
-func Register(reg *tools.Registry, cfg config.WebToolsConfig, ws string, allowPrivate bool, sessionID func(context.Context) string, sb *sandbox.Sandbox) {
+func Register(reg *tools.Registry, cfg config.WebToolsConfig, ws string, allowPrivate bool, sessionID func(context.Context) string, sb *sandbox.Sandbox) *Manager {
 	if !cfg.BrowserEnabled {
-		return
+		return nil
 	}
+	mgr := &Manager{sessions: make(map[string]session)}
 	bin := cmp.Or(strings.TrimSpace(cfg.BrowserBinary), "agent-browser")
 	namespace := uuid.New().String()
 
@@ -58,7 +61,7 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, ws string, allowPr
 		Risk:      protocol.RiskExec,
 		Parallel:  false,
 		IsTainted: true,
-		ExecuteFn: func(ctx context.Context, args map[string]any) (string, error) {
+		ExecuteFn: func(ctx context.Context, args map[string]any) (output string, retErr error) {
 			binPath, ok := Available(bin)
 			if !ok {
 				return "", fmt.Errorf("agent-browser binary %q not found on PATH. Install with: npm install -g agent-browser && agent-browser install", bin)
@@ -78,7 +81,8 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, ws string, allowPr
 			if sid == "" {
 				return "", fmt.Errorf("browser requires an active Goru session")
 			}
-			cmdArgs := []string{"--session", browserSessionName(namespace, sid, sess)}
+			name := browserSessionName(namespace, sid, sess)
+			cmdArgs := []string{"--session", name}
 			if cfg.BrowserProvider != "" {
 				cmdArgs = append(cmdArgs, "-p", cfg.BrowserProvider)
 			}
@@ -86,6 +90,7 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, ws string, allowPr
 			if !allowPrivate && !cfg.BrowserEgressIsolated && action != "close" {
 				return "", fmt.Errorf("browser requires externally enforced network isolation (web.browser_egress_isolated) or explicit allow_private_net")
 			}
+			closeArgs := append(cmdArgs[:len(cmdArgs):len(cmdArgs)], "close")
 			var screenshot, tmp string
 			switch action {
 			case "open":
@@ -127,7 +132,7 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, ws string, allowPr
 				if err != nil {
 					return "", err
 				}
-				defer os.RemoveAll(dir)
+				defer func() { retErr = errors.Join(retErr, os.RemoveAll(dir)) }()
 				tmp = filepath.Join(dir, "capture.png")
 				cmdArgs = append(cmdArgs, "screenshot", tmp)
 				if full {
@@ -154,26 +159,50 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, ws string, allowPr
 
 			runCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 			defer cancel()
-			cmd, err := sb.Command(runCtx, binPath, cmdArgs...)
+			mgr.gate.RLock()
+			defer mgr.gate.RUnlock()
+			if mgr.closed {
+				return "", errors.New("browser manager closed")
+			}
+			run := func(ctx context.Context, action string, cmdArgs []string) (string, error) {
+				cmd, err := sb.Command(ctx, binPath, cmdArgs...)
+				if err != nil {
+					return "", err
+				}
+				cmd.Dir = ws
+				proc.ConfigureGroup(cmd)
+				buf := proc.NewBoundedBuffer(0)
+				cmd.Stdout = buf
+				cmd.Stderr = buf
+				err = cmd.Run()
+				out := buf.String()
+				if ctx.Err() != nil {
+					return "", ctx.Err()
+				}
+				if err != nil {
+					return "", fmt.Errorf("agent-browser %s failed: %w\n%s", action, err, string(out))
+				}
+				return out, nil
+			}
+			// A daemon may have started even if the client times out.
+			mgr.mu.Lock()
+			mgr.sessions[name] = session{sid, func(ctx context.Context) error { _, err := run(ctx, "close", closeArgs); return err }}
+			mgr.mu.Unlock()
+			out, err := run(runCtx, action, cmdArgs)
 			if err != nil {
 				return "", err
 			}
-			cmd.Dir = ws
-			proc.ConfigureGroup(cmd)
-			buf := proc.NewBoundedBuffer(0)
-			cmd.Stdout = buf
-			cmd.Stderr = buf
-			err = cmd.Run()
-			out := buf.String()
-			if err != nil {
-				return "", fmt.Errorf("agent-browser %s failed: %v\n%s", action, err, string(out))
+			if action == "close" {
+				mgr.mu.Lock()
+				delete(mgr.sessions, name)
+				mgr.mu.Unlock()
 			}
 			if screenshot != "" {
 				root, err := os.OpenRoot(ws)
 				if err != nil {
 					return "", err
 				}
-				defer root.Close()
+				defer func() { retErr = errors.Join(retErr, root.Close()) }()
 				rel, err := workspace.Relative(ws, tmp)
 				if err != nil {
 					return "", err
@@ -199,6 +228,45 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, ws string, allowPr
 			return strings.TrimSpace(out), nil
 		},
 	})
+	return mgr
+}
+
+type session struct {
+	id    string
+	close func(context.Context) error
+}
+
+type Manager struct {
+	gate     sync.RWMutex
+	closed   bool
+	mu       sync.Mutex
+	sessions map[string]session
+}
+
+// CloseSession releases all labels for one session, or shuts down the runtime for an empty id.
+func (m *Manager) CloseSession(id string) error {
+	if m == nil {
+		return nil
+	}
+	m.gate.Lock()
+	defer m.gate.Unlock()
+	if id == "" {
+		m.closed = true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var result error
+	for name, s := range m.sessions {
+		if id != "" && s.id != id {
+			continue
+		}
+		if err := s.close(ctx); err != nil {
+			result = errors.Join(result, err)
+			continue
+		}
+		delete(m.sessions, name)
+	}
+	return result
 }
 
 func browserSessionName(runtimeID, sessionID, label string) string {

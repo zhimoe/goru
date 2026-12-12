@@ -102,7 +102,7 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]string{"error": "session not found"})
 		return
 	}
-	if err := s.rt.Store.DeleteSession(r.Context(), id); err != nil {
+	if err := s.rt.DeleteSession(r.Context(), id); err != nil {
 		writeJSON(w, 500, map[string]string{"error": "delete failed"})
 		return
 	}
@@ -116,8 +116,6 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 	s.keyMu.Lock()
 	delete(s.keys, id)
 	s.keyMu.Unlock()
-	s.rt.Engine.ForgetSession(id)
-	s.rt.Shells.CloseSession(id)
 	w.WriteHeader(204)
 }
 

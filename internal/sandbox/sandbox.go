@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/zhimoe/goru/internal/config"
 )
@@ -63,6 +64,27 @@ func (s *Sandbox) Detect() Status {
 		st.Warning = "OS sandbox unavailable on " + runtime.GOOS
 	} else if st.Mode == "off" || st.Mode == "" {
 		st.Warning = "OS sandbox disabled"
+	}
+	return st
+}
+
+// Probe verifies that the installed backend can start in this environment.
+// In containers bwrap can be present while user namespaces are unavailable.
+func (s *Sandbox) Probe() Status {
+	st := s.Detect()
+	if !st.Available || st.Mode == "" || st.Mode == "off" {
+		return st
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd, err := s.Command(ctx, "/bin/sh", "-c", "exit 0")
+	if err == nil {
+		cmd.Dir = s.Workspace
+		err = cmd.Run()
+	}
+	if err != nil {
+		st.Available = false
+		st.Warning = fmt.Sprintf("%s execution probe failed: %v", st.Backend, err)
 	}
 	return st
 }
@@ -151,13 +173,7 @@ func (s *Sandbox) buildSeatbeltProfile(mode string) string {
 	}
 	// Restrict writes to allowed roots only.
 	b.WriteString("(deny file-write*)\n")
-	b.WriteString("(allow file-write* (literal \"/dev/null\") (literal \"/dev/tty\") (subpath \"/private/tmp\") (subpath \"/tmp\"))\n")
-	if tmp := os.TempDir(); tmp != "" {
-		if realTmp, err := filepath.EvalSymlinks(tmp); err == nil {
-			fmt.Fprintf(&b, "(allow file-write* (subpath %q))\n", realTmp)
-		}
-		fmt.Fprintf(&b, "(allow file-write* (subpath %q))\n", tmp)
-	}
+	b.WriteString("(allow file-write* (literal \"/dev/null\") (literal \"/dev/tty\"))\n")
 	if mode == "workspace-write" {
 		if s.Workspace != "" {
 			fmt.Fprintf(&b, "(allow file-write* (subpath %q))\n", s.Workspace)

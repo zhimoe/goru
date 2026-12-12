@@ -82,6 +82,7 @@ type Runtime struct {
 	Redactor     *security.Redactor
 	Auditor      *security.Auditor
 	Sandbox      *sandbox.Sandbox
+	Browsers     *browser.Manager
 	Shells       *coding.ShellManager
 	MCP          *mcp.Manager
 	Plugins      *plugins.Manager
@@ -97,7 +98,6 @@ type Runtime struct {
 	reloadMu     sync.Mutex
 }
 
-type sessionCtxKey struct{}
 type turnCtxKey struct{}
 
 type turnContext struct {
@@ -111,7 +111,6 @@ type turnContext struct {
 }
 
 func withTurnContext(ctx context.Context, tc turnContext) context.Context {
-	ctx = context.WithValue(ctx, sessionCtxKey{}, tc.sessionID)
 	return context.WithValue(ctx, turnCtxKey{}, tc)
 }
 
@@ -119,22 +118,26 @@ func turnContextFrom(ctx context.Context) turnContext {
 	if tc, ok := ctx.Value(turnCtxKey{}).(turnContext); ok {
 		return tc
 	}
-	return turnContext{sessionID: sessionIDFromCtx(ctx)}
+	return turnContext{}
 }
 
-// WithSessionID attaches the active session ID to context for tools like file snapshots and ask_question.
-func WithSessionID(ctx context.Context, sessionID string) context.Context {
-	return context.WithValue(tools.WithScope(ctx, sessionID, nil), sessionCtxKey{}, sessionID)
-}
+func sessionIDFromCtx(ctx context.Context) string { return turnContextFrom(ctx).sessionID }
 
-func sessionIDFromCtx(ctx context.Context) string {
-	if tc, ok := ctx.Value(turnCtxKey{}).(turnContext); ok && tc.sessionID != "" {
-		return tc.sessionID
+func (r *Runtime) DeleteSession(ctx context.Context, id string) error {
+	if id == "" {
+		return errors.New("session id required")
 	}
-	if v, ok := ctx.Value(sessionCtxKey{}).(string); ok {
-		return v
+	if err := r.Browsers.CloseSession(id); err != nil {
+		return err
 	}
-	return ""
+	if err := r.Store.DeleteSession(ctx, id); err != nil {
+		return err
+	}
+	r.Engine.ForgetSession(id)
+	if r.Shells != nil {
+		r.Shells.CloseSession(id)
+	}
+	return nil
 }
 
 // New constructs and initializes a complete Goru Runtime.
@@ -281,7 +284,7 @@ func (r *Runtime) registerBuiltinTools() {
 	coding.RegisterShell(r.Registry, r.Config.Workspace, r.Sandbox, r.Shells)
 	coding.RegisterGitAndPlan(r.Registry, codingOpts)
 	web.Register(r.Registry, r.Config.Web, r.Config.Permissions.AllowPrivateNet)
-	browser.Register(r.Registry, r.Config.Web, r.Config.Workspace, r.Config.Permissions.AllowPrivateNet, sessionIDFromCtx, r.Sandbox)
+	r.Browsers = browser.Register(r.Registry, r.Config.Web, r.Config.Workspace, r.Config.Permissions.AllowPrivateNet, sessionIDFromCtx, r.Sandbox)
 	r.skillTools = r.Skills.Tools()
 	if err := r.Registry.ReplaceExtensions(nil, r.skillTools, false); err != nil {
 		panic(err)
@@ -622,7 +625,7 @@ func (r *Runtime) Doctor() DoctorReport {
 		Model:            model,
 		APIKeyConfigured: cfg.ResolveAPIKey(creds, prov) != "",
 		ApprovalMode:     r.Policy.Mode(),
-		Sandbox:          r.Sandbox.Detect(),
+		Sandbox:          r.Sandbox.Probe(),
 		BrowserAvailable: bOK,
 		BrowserPath:      bPath,
 		ActiveTools:      len(active),
@@ -645,8 +648,9 @@ func (r *Runtime) Close() error {
 	if r.Plugins != nil {
 		r.Plugins.UnloadAll()
 	}
+	err := r.Browsers.CloseSession("")
 	if r.Store != nil {
-		return r.Store.Close()
+		return errors.Join(err, r.Store.Close())
 	}
-	return nil
+	return err
 }

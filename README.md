@@ -67,7 +67,7 @@ Web Terminal reconnects to running turns and restores pending approvals and ques
 
 Set a fixed `GORU_SERVE_TOKEN` and run `goru serve --files --workspace /path/to/work`. Use an Authorization bearer header for HTTP. Web Terminal accepts `#token=...` in the URL fragment and stores it in local storage. Use a dedicated browser profile. Query-string bearer tokens are rejected. The file panel supports upload, plain-text preview and download. Ask the agent to call `publish_artifact` after writing a file. Each session can hold 32 inputs and outputs combined, up to 8 MiB each. Sessions share a workspace. Keep secrets and service configuration outside it.
 
-See the [Office MCP example and file API](docs/runtime-roadmap.md#文件与月结报告) and the [Goru, Pi and Niya field tests](docs/cli-fieldtest.md).
+See the [Office MCP example and file API](docs/runtime-roadmap.md#文件与月结报告).
 
 ## File Rewind
 
