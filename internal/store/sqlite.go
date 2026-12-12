@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-
+	"strings"
 	"time"
 
 	"github.com/zhimoe/goru/internal/protocol"
@@ -138,7 +138,14 @@ func NewSQLite(dbPath string) (*SQLiteStore, error) {
 			return nil, fmt.Errorf("mkdir db dir: %w", err)
 		}
 	}
-	db, err := sql.Open("sqlite", dbPath)
+	// PRAGMAs like busy_timeout are connection-local, including on reconnect.
+	// Acquire the writer lock before a transaction reads its initial snapshot.
+	sep := "?"
+	if strings.Contains(dbPath, "?") {
+		sep = "&"
+	}
+	dsn := dbPath + sep + "_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_txlock=immediate"
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
@@ -147,15 +154,8 @@ func NewSQLite(dbPath string) (*SQLiteStore, error) {
 	if dbPath == ":memory:" {
 		db.SetMaxOpenConns(1)
 	}
-	for _, pragma := range []string{
-		"PRAGMA journal_mode=WAL;",
-		"PRAGMA busy_timeout=5000;",
-		"PRAGMA synchronous=NORMAL;",
-		"PRAGMA foreign_keys=ON;",
-	} {
-		if _, err := db.Exec(pragma); err != nil {
-			return nil, errors.Join(fmt.Errorf("exec %s: %w", pragma, err), db.Close())
-		}
+	if _, err := db.Exec("PRAGMA journal_mode=WAL"); err != nil {
+		return nil, errors.Join(err, db.Close())
 	}
 	if _, err := db.Exec(sqliteSchema); err != nil {
 		return nil, errors.Join(fmt.Errorf("migrate sqlite schema: %w", err), db.Close())

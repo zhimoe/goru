@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -175,4 +176,48 @@ func TestWorkspaceIsolation(t *testing.T) {
 			t.Fatalf("audit after reuse: %v, %v", events, err)
 		}
 	}
+}
+
+func TestConcurrentEventPersistence(t *testing.T) {
+	st, err := NewWorkspaceSQLite(filepath.Join(t.TempDir(), "events.db"), "ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := t.Context()
+	t.Run("connections", func(t *testing.T) {
+		for range 4 {
+			conn, err := st.db.Conn(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			var timeout, fk int
+			if err := conn.QueryRowContext(ctx, "PRAGMA busy_timeout").Scan(&timeout); err != nil || timeout != 5000 {
+				t.Errorf("timeout=%d err=%v", timeout, err)
+			}
+			if err := conn.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&fk); err != nil || fk != 1 {
+				t.Errorf("foreign_keys=%d err=%v", fk, err)
+			}
+		}
+	})
+	var wg sync.WaitGroup
+	for _, sid := range []string{"a", "b", "c", "d", "e", "f", "g", "h"} {
+		if err := st.CreateSession(ctx, protocol.Session{ID: sid, Workspace: "ws"}); err != nil {
+			t.Fatal(err)
+		}
+		wg.Go(func() {
+			for i := int64(1); i <= 128; i++ {
+				if err := st.AppendEvent(ctx, protocol.Event{SessionID: sid, Seq: i}); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+			replay, err := st.EventsAfter(ctx, sid, 1)
+			if err != nil || len(replay) != 127 {
+				t.Errorf("%s: %d events, %v", sid, len(replay), err)
+			}
+		})
+	}
+	wg.Wait()
 }

@@ -176,8 +176,9 @@ func (e *Engine) ExecuteToolGate(
 			CommandStatus() (string, int)
 		}](execErr); ok {
 			status, code := ce.CommandStatus()
-			res.Status, _ = protocol.ParseToolStatus(status)
-			if res.Status == "" {
+			parsed, parseErr := protocol.ParseToolStatus(status)
+			res.Status = parsed
+			if parseErr != nil {
 				res.Status = "error"
 			}
 			res.ExitCode = new(code)
