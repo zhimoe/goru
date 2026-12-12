@@ -11,7 +11,7 @@
 
 | 能力模块 | 现有能力 | 桌面集成缺口 |
 | :--- | :--- | :--- |
-| 长驻服务与双向控制 | `goru serve` 提供 HTTP、SSE、WebSocket、轮中插话、取消、审批和提问。SSE 支持从会话内存缓冲中续传。`goru rpc` 提供双向 stdio JSON-RPC 2.0。 | 消息排队、待审批和待提问状态恢复、WebSocket 续传、跨重启事件回放及 Origin 校验。 |
+| 长驻服务与双向控制 | `goru serve` 提供 HTTP、SSE、WebSocket、轮中插话、取消、审批和提问。SSE 和同源 WebSocket 支持续传，状态接口提供待处理交互。`goru rpc` 提供双向 stdio JSON-RPC 2.0。 | 消息排队、跨重启事件回放和桌面壳的 Origin 配置。 |
 | Go SDK | `pkg/goru` 支持自定义模型 provider、工具注册、运行轮次、插话和取消，可从外部 Go 模块使用。 | 会话与消息查询、回退、提问回调、逐轮配置及诊断接口。 |
 | OS 沙箱与脱敏 | macOS 支持 Seatbelt，Linux 支持 bubblewrap。显式请求网络隔离时，命令要求可用的 OS 沙箱。工具输出支持凭据脱敏。 | Windows 进程树管理和 OS 沙箱后端。 |
 | 文件快照与回退 | 内置文件工具记录快照，单个文件版本的 blob 上限为 8 MiB。HTTP `/rewind` 和 RPC `session.rewind` 在所需文件全部恢复后移动会话头。 | 大文件存储、命令修改覆盖、快照列表、Diff 预览及选择性回退。 |
@@ -84,10 +84,12 @@
 - [ ] **区分 `steer`（立即插话）与 `queue`（排队等待）**（`internal/core/engine/engine.go`, `internal/transport/httpapi/server.go`, `internal/transport/rpc/rpc.go`）
   - [ ] 当会话正在执行时，允许前端提交排队消息（`POST /api/v1/sessions/{id}/queue` 或 `prompt` 带 `mode: "queue" | "steer"`），当前 turn 结束后自动按 FIFO 顺序拉起下一条，并支持查看/取消队列中的消息。
 - [ ] **断线重连与待审批状态恢复**（`internal/transport/httpapi/server.go`）
-  - [ ] 新增 `GET /api/v1/sessions/{id}/state`（返回 `busy`、当前 `pending_approvals`、`pending_asks`、`queued_prompts`、`last_seq`），GUI 窗口刷新或 WebView 重连后可立即还原审批弹窗。
-  - [ ] 为 WebSocket 增加续传游标，将近期事件持久化到 SQLite，支持服务重启后的重放。
+  - [x] `GET /api/v1/sessions/{id}/state` 返回 `busy`、`pending_approvals`、`pending_asks`、`last_seq` 和运行摘要。
+  - [x] WebSocket 接受内存缓冲的续传游标。
+  - [ ] 持久化近期事件并支持服务重启后的重放，在状态接口展示排队的消息。
 - [ ] **本地服务安全加固**（`internal/transport/httpapi/server.go`）
-  - [ ] 移除 WebSocket 无条件 `InsecureSkipVerify: true`，改为可配置 `allowed_origins`（默认允许 `127.0.0.1` / `localhost` / `tauri://localhost` / `app://`）。
+  - [x] WebSocket 默认校验 Origin。
+  - [ ] 为桌面壳的可信自定义 Origin 提供配置。
   - [ ] 支持 `--port 0` 随机端口启动，并以 JSON 行打印实际监听地址与一次性 Token，方便桌面壳作为 sidecar 启动握手。
 
 ---

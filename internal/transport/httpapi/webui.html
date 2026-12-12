@@ -24,6 +24,7 @@
   .sess-item:hover, .sess-item.active { background: #1e293b; color: var(--fg); }
   .term-wrap { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
   #output { flex: 1; overflow-y: auto; padding: 16px 20px; font-size: 13.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
+  #pending { max-height: 40%; overflow-y: auto; padding: 0 20px; }
   .msg-user { color: var(--accent); margin: 12px 0 6px; font-weight: 600; }
   .msg-think { color: var(--muted); border-left: 2px solid #334155; padding-left: 10px; margin: 6px 0; font-style: italic; }
   .msg-asst { color: var(--fg); margin: 6px 0 12px; }
@@ -32,6 +33,7 @@
   .tool-res { color: var(--muted); margin-top: 4px; max-height: 180px; overflow-y: auto; }
   .approval-card { background: #1f1722; border: 1px solid var(--amber); border-radius: 6px; padding: 12px; margin: 10px 0; }
   .approval-diff { background: #0b0f17; padding: 8px; border-radius: 4px; overflow-x: auto; font-size: 12px; margin: 8px 0; color: #cbd5e1; }
+  .ask-answer { margin: 8px 6px 0 0; padding: 6px; font: inherit; }
   .btn { border: none; padding: 6px 12px; border-radius: 4px; cursor: pointer; font-family: var(--mono); font-size: 12px; margin-right: 6px; font-weight: 600; }
   .btn-ok { background: var(--green); color: #052e16; }
   .btn-always { background: var(--accent); color: #082f49; }
@@ -60,6 +62,7 @@
   </aside>
   <section class="term-wrap">
     <div id="output"></div>
+    <div id="pending" aria-label="Pending approvals and questions"></div>
     <div class="composer">
       <span class="prompt-sym">goru&gt;</span>
       <input id="input" placeholder="Ask anything, /help, /mode auto-edit, /audit, or press Enter..." autocomplete="off">
@@ -81,10 +84,16 @@ const token = () => localStorage.getItem('goru_token') || '';
 const headers = () => token() ? { 'Authorization': 'Bearer ' + token(), 'Content-Type': 'application/json' } : { 'Content-Type': 'application/json' };
 
 let currentSession = null, ws = null, activeAsstEl = null, activeThinkEl = null;
+let lastSeq = 0, selection = 0, connection = 0, reconnectDelay = 250;
+const pendingCards = new Map();
+const sessionURL = (id, action) => `/api/v1/sessions/${encodeURIComponent(id)}/${action}`;
+const setStatus = (text) => { document.getElementById('statusLeft').textContent = text; };
 
 async function api(path, opts = {}) {
   const res = await fetch(path, { ...opts, headers: { ...headers(), ...(opts.headers || {}) } });
-  return res.json();
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
 }
 
 function appendLine(cls, text) {
@@ -111,46 +120,120 @@ async function loadSessions() {
     await newSession();
     return;
   }
-  if (!currentSession) currentSession = sessions[0].id;
   for (const s of sessions) {
     const d = document.createElement('div');
-    d.className = 'sess-item' + (s.id === currentSession ? ' active' : '');
+    d.className = 'sess-item';
+    d.dataset.sessionId = s.id;
     d.textContent = s.title || s.id.slice(0, 8);
     d.onclick = () => selectSession(s.id);
     list.appendChild(d);
   }
-  if (!ws) connectWS(currentSession);
+  if (!currentSession) await selectSession(sessions[0].id);
+  markSelectedSession();
 }
 
 async function newSession() {
-  const s = await api('/api/v1/sessions', { method: 'POST', body: JSON.stringify({ title: 'Web Terminal' }) });
-  currentSession = s.id;
-  document.getElementById('output').innerHTML = '';
-  appendLine('msg-think', `Started session ${s.id}`);
-  connectWS(s.id);
-  loadSessions();
+  try {
+    const s = await api('/api/v1/sessions', { method: 'POST', body: JSON.stringify({ title: 'Web Terminal' }) });
+    await selectSession(s.id);
+    await loadSessions();
+  } catch (err) {
+    setStatus(err.message);
+  }
+}
+
+function markSelectedSession() {
+  for (const el of document.querySelectorAll('.sess-item')) {
+    el.classList.toggle('active', el.dataset.sessionId === currentSession);
+  }
 }
 
 async function selectSession(id) {
-  currentSession = id;
-  document.getElementById('output').innerHTML = '';
-  const data = await api(`/api/v1/sessions/${id}/messages`);
-  for (const m of (data.messages || [])) {
-    if (m.role === 'user') appendLine('msg-user', `goru> ${m.content}`);
-    else if (m.role === 'assistant' && m.content) appendLine('msg-asst', m.content);
+  const request = ++selection;
+  try {
+    const [data, state] = await Promise.all([api(sessionURL(id, 'messages')), api(sessionURL(id, 'state'))]);
+    if (request !== selection) return;
+    currentSession = id;
+    activeAsstEl = null;
+    activeThinkEl = null;
+    lastSeq = 0;
+    reconnectDelay = 250;
+    document.getElementById('output').replaceChildren();
+    document.getElementById('pending').replaceChildren();
+    pendingCards.clear();
+    for (const m of (data.messages || [])) {
+      if (m.role === 'user') appendLine('msg-user', `goru> ${m.content}`);
+      else if (m.role === 'assistant' && m.content) appendLine('msg-asst', m.content);
+    }
+    if (state.latest_run?.status === 'interrupted') setStatus('Interrupted');
+    else if (state.latest_run?.status === 'finished') setStatus(`Done (${state.latest_run.stop_reason})`);
+    else if (state.last_turn) setStatus(`Done (${state.last_turn.stop_reason}, ${state.last_turn.duration_ms}ms)`);
+    else setStatus('Ready');
+    markSelectedSession();
+    connectWS(id);
+  } catch (err) {
+    if (request === selection) setStatus(err.message);
   }
-  connectWS(id);
-  loadSessions();
 }
 
-function connectWS(id) {
-  if (ws) ws.close();
-  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const q = token() ? `?token=${encodeURIComponent(token())}` : '';
-  ws = new WebSocket(`${proto}//${location.host}/api/v1/sessions/${id}/ws${q}`);
-  ws.onopen = () => document.getElementById('wsState').style.color = 'var(--green)';
-  ws.onclose = () => document.getElementById('wsState').style.color = 'var(--red)';
-  ws.onmessage = (e) => handleEvent(JSON.parse(e.data));
+async function connectWS(id) {
+  const attempt = ++connection;
+  ws?.close();
+  ws = null;
+  const reconnect = (status) => {
+    if (attempt !== connection) return;
+    document.getElementById('wsState').style.color = 'var(--red)';
+    setStatus(status);
+    setTimeout(() => {
+      if (attempt === connection) connectWS(id);
+    }, reconnectDelay);
+    reconnectDelay = Math.min(reconnectDelay * 2, 8000);
+  };
+  const url = new URL(sessionURL(id, 'ws'), location.href);
+  url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  if (token()) {
+    try {
+      const grant = await api(sessionURL(id, 'ws-ticket'), { method: 'POST' });
+      if (attempt !== connection) return;
+      url.searchParams.set('ticket', grant.ticket);
+    } catch (err) {
+      reconnect(err.message);
+      return;
+    }
+  }
+  if (lastSeq) url.searchParams.set('last_seq', lastSeq);
+  const socket = new WebSocket(url);
+  ws = socket;
+  socket.onopen = () => {
+    if (ws !== socket) return;
+    document.getElementById('wsState').style.color = 'var(--green)';
+  };
+  socket.onclose = () => reconnect('Connection lost. Reconnecting…');
+  socket.onmessage = (e) => {
+    if (ws !== socket || attempt !== connection) return;
+    const ev = JSON.parse(e.data);
+    if (ev.type === 'resync_required') {
+      selectSession(id);
+      return;
+    }
+    if (ev.type === 'session_state') {
+      const state = ev.payload;
+      lastSeq = state.last_seq;
+      reconnectDelay = 250;
+      restorePending(state);
+      if (state.busy) setStatus('Turn running');
+      else if (state.latest_run?.status === 'interrupted') setStatus('Interrupted');
+      else if (state.latest_run?.status === 'finished') setStatus(`Done (${state.latest_run.stop_reason})`);
+      else {
+        const status = document.getElementById('statusLeft').textContent;
+        if (!status.startsWith('Done') && status !== 'Interrupted') setStatus('Ready');
+      }
+      return;
+    }
+    if (ev.seq <= lastSeq) return;
+    handleEvent(ev);
+    lastSeq = ev.seq;
+  };
 }
 
 function handleEvent(ev) {
@@ -179,6 +262,15 @@ function handleEvent(ev) {
     case 'approval_required':
       renderApproval(p);
       break;
+    case 'approval_resolved':
+      removePending(p.approval_id);
+      break;
+    case 'ask_required':
+      renderAsk(p);
+      break;
+    case 'ask_resolved':
+      removePending(p.ask_id);
+      break;
     case 'usage':
       document.getElementById('statusLeft').textContent = `Tokens in:${p.input_tokens} out:${p.output_tokens} · $${(p.total_cost || 0).toFixed(4)}`;
       break;
@@ -187,30 +279,88 @@ function handleEvent(ev) {
       break;
     case 'done':
       activeAsstEl = null; activeThinkEl = null;
-      document.getElementById('statusLeft').textContent = `Done (${p.stop_reason}, ${p.duration_ms}ms)`;
+      setStatus(p.error || `Done (${p.stop_reason}${p.duration_ms == null ? '' : `, ${p.duration_ms}ms`})`);
       break;
   }
 }
 
-function renderApproval(p) {
+function removePending(id) {
+  pendingCards.get(id)?.remove();
+  pendingCards.delete(id);
+}
+
+function restorePending(state) {
+  const ids = new Set();
+  for (const ev of state.pending_approvals) {
+    ids.add(ev.payload.approval_id);
+    renderApproval(ev.payload);
+  }
+  for (const ev of state.pending_asks) {
+    ids.add(ev.payload.ask_id);
+    renderAsk(ev.payload);
+  }
+  for (const id of pendingCards.keys()) {
+    if (!ids.has(id)) removePending(id);
+  }
+}
+
+function pendingCard(id, title) {
+  if (pendingCards.has(id)) return null;
   const card = document.createElement('div');
   card.className = 'approval-card';
-  card.innerHTML = `<div style="color:var(--amber);font-weight:700">Approval Required: ${p.tool_name} (${p.risk_level})</div>` +
-    (p.diff ? `<pre class="approval-diff"></pre>` : `<pre class="approval-diff">${JSON.stringify(p.args || {}, null, 2)}</pre>`);
-  if (p.diff) card.querySelector('.approval-diff').textContent = p.diff;
+  const heading = document.createElement('div');
+  heading.className = 'tool-head';
+  heading.textContent = title;
+  card.appendChild(heading);
+  document.getElementById('pending').appendChild(card);
+  pendingCards.set(id, card);
+  return card;
+}
+
+async function reply(card, path, data) {
+  const controls = [...card.querySelectorAll('input, button')];
+  for (const control of controls) control.disabled = true;
+  try {
+    await api(path, { method: 'POST', body: JSON.stringify(data) });
+  } catch (err) {
+    setStatus(err.message);
+    for (const control of controls) control.disabled = false;
+  }
+}
+
+function renderApproval(p) {
+  const card = pendingCard(p.approval_id, `Approval required · ${p.tool_name} (${p.risk_level})`);
+  if (!card) return;
+  const preview = document.createElement('pre');
+  preview.className = 'approval-diff';
+  preview.textContent = p.diff || JSON.stringify(p.args || {}, null, 2);
+  card.appendChild(preview);
   const row = document.createElement('div');
-  const decide = (approved, always) => {
-    ws.send(JSON.stringify({ type: 'approval', approval_id: p.approval_id, approved, always }));
-    row.textContent = approved ? (always ? '✓ Approved (always)' : '✓ Approved') : '✗ Denied';
-  };
+  const decide = (approved, always) => reply(card, `/api/v1/approvals/${encodeURIComponent(p.approval_id)}`, { approved, always_allow: always });
   const b1 = Object.assign(document.createElement('button'), { className: 'btn btn-ok', textContent: 'Allow', onclick: () => decide(true, false) });
-  const b2 = Object.assign(document.createElement('button'), { className: 'btn btn-always', textContent: 'Always', onclick: () => decide(true, true) });
+  const b2 = Object.assign(document.createElement('button'), { className: 'btn btn-always', textContent: 'Allow for session', onclick: () => decide(true, true) });
   const b3 = Object.assign(document.createElement('button'), { className: 'btn btn-no', textContent: 'Deny', onclick: () => decide(false, false) });
   row.append(b1, b2, b3);
   card.appendChild(row);
-  const out = document.getElementById('output');
-  out.appendChild(card);
-  out.scrollTop = out.scrollHeight;
+}
+
+function renderAsk(p) {
+  const card = pendingCard(p.ask_id, p.question);
+  if (!card) return;
+  const send = (answer) => reply(card, `/api/v1/asks/${encodeURIComponent(p.ask_id)}`, { answer });
+  for (const option of p.options || []) {
+    card.appendChild(Object.assign(document.createElement('button'), { className: 'btn pill', textContent: option, onclick: () => send(option) }));
+  }
+  const form = document.createElement('form');
+  const input = Object.assign(document.createElement('input'), { className: 'ask-answer', placeholder: 'Your answer', required: true });
+  input.setAttribute('aria-label', 'Your answer');
+  const submit = Object.assign(document.createElement('button'), { className: 'btn btn-ok', textContent: 'Answer' });
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    if (input.value.trim()) send(input.value.trim());
+  };
+  form.append(input, submit);
+  card.appendChild(form);
 }
 
 async function runSlash(cmd) {
@@ -236,9 +386,13 @@ function sendInput() {
   const inp = document.getElementById('input');
   const txt = inp.value.trim();
   if (!txt) return;
+  if (!txt.startsWith('/') && (!ws || ws.readyState !== WebSocket.OPEN)) {
+    setStatus('Waiting for connection');
+    return;
+  }
   inp.value = '';
   appendLine('msg-user', `goru> ${txt}`);
-  if (txt.startsWith('/')) { runSlash(txt); return; }
+  if (txt.startsWith('/')) { runSlash(txt).catch((err) => setStatus(err.message)); return; }
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify({ type: 'prompt', prompt: txt }));
   }
@@ -253,8 +407,8 @@ document.getElementById('input').addEventListener('keydown', (e) => {
   if (e.key === 'Escape') cancelTurn();
 });
 
-refreshDoctor();
-loadSessions();
+refreshDoctor().catch((err) => setStatus(err.message));
+loadSessions().catch((err) => setStatus(err.message));
 </script>
 </body>
 </html>

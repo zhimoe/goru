@@ -2,6 +2,7 @@ package security
 
 import (
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -55,7 +56,7 @@ func NewPolicyEngine(workspace string, cfg config.PermissionsConfig) *PolicyEngi
 	}
 	protected := make([]string, 0, len(cfg.ProtectedPaths))
 	for _, p := range cfg.ProtectedPaths {
-		protected = append(protected, config.ExpandHome(p))
+		protected = append(protected, policyPath(config.ExpandHome(p)))
 	}
 	return &PolicyEngine{
 		mode:          mode,
@@ -241,12 +242,12 @@ func (p *PolicyEngine) isProtectedPath(target string) bool {
 	}
 	for _, abs := range candidates {
 		for _, pat := range p.protected {
-			if ok, _ := doublestar.PathMatch(pat, abs); ok {
+			if ok, _ := doublestar.Match(pat, policyPath(abs)); ok {
 				return true
 			}
 			if p.workspace != "" {
 				if rel, err := filepath.Rel(p.workspace, abs); err == nil {
-					if ok, _ := doublestar.PathMatch(pat, rel); ok {
+					if ok, _ := doublestar.Match(pat, policyPath(rel)); ok {
 						return true
 					}
 				}
@@ -254,6 +255,15 @@ func (p *PolicyEngine) isProtectedPath(target string) bool {
 		}
 	}
 	return false
+}
+
+// Policy globs use slash separators in config on all platforms.
+func policyPath(path string) string {
+	path = filepath.ToSlash(path)
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(path)
+	}
+	return path
 }
 
 func (p *PolicyEngine) isInsideWorkspace(target string) bool {
@@ -314,7 +324,7 @@ func matchesAnyRule(rules []string, toolName string, args map[string]any) bool {
 				}
 			} else if targets := extractPathArgs(args); len(targets) > 0 {
 				for _, target := range targets {
-					if ok, _ := doublestar.PathMatch(pat, target); ok {
+					if ok, _ := doublestar.Match(filepath.ToSlash(pat), filepath.ToSlash(target)); ok {
 						return true
 					}
 				}

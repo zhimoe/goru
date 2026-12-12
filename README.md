@@ -12,7 +12,7 @@ Goru is a single-repo, pure-Go (`CGO_ENABLED=0`) Agent platform that powers two 
 - **Built-in Tools & Agent-Browser**: Filesystem (`read_file`, `write_file`, `edit_file`, `delete_file`, `move_file`, `list_dir`), `glob`, `grep`, sandboxed `run_command` (+ `bash_output`, `kill_shell`), `git_*`, `update_plan`, SSRF-safe `web_fetch` & `web_search`, Vercel `agent-browser` (`browser` tool with snapshot + `@e1` refs), `tool_search`, and `codemode`.
 - **MCP**: Stdio (sandboxed + process-group managed) and Streamable HTTP MCP client manager with deferred `tool_search` indexing, per-tool disable, confirmation gating, and hot reload.
 - **Sandboxed JS/TS Plugins (MoeJS)**: Pure-Go `moejs` runtime supporting `.js` and `.ts` plugins (`goru.registerTool`, `goru.on`, `goru.registerCommand`, `goru.log`) with memory limits, context timeouts, and deterministic hot reload — plus the `codemode` tool.
-- **Skills & Instructions**: Agent Skills (`SKILL.md`) discovery and `load_skill`, plus project instructions (`GORU.md`, `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`) and project Markdown commands in trusted workspaces.
+- **Skills & Instructions**: Load Agent Skills (`SKILL.md`) with `load_skill` and read bundled text with `read_skill_resource`. Project skills, instructions (`GORU.md`, `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`), and Markdown commands are available in trusted workspaces.
 - **ACP**: Native Agent Client Protocol (`goru acp`) over stdio JSON-RPC 2.0 for Zed and ACP-compatible editors.
 - **Security, OS Sandbox & Audit**:
   - Permission modes (`ask`, `auto-edit`, `read-only`, `full-auto`) and `deny > ask > allow` rules. Always-allow grants are scoped to the current session. Read-only mode blocks write and exec tools before evaluating ask and allow rules.
@@ -50,6 +50,8 @@ go build -o bin/goru-server ./cmd/goru-server
 
 `goru serve` binds to `127.0.0.1` by default. When binding to another interface, set `GORU_SERVE_TOKEN`, `server.bearer_token`, or `--token` to give clients a known bearer token. Without a configured token, the server generates an ephemeral one for non-loopback binds. Startup logs omit the token value.
 
+Web Terminal reconnects to running turns and restores pending approvals and questions. The HTTP API exposes run IDs, terminal status and reconnect cursors. The default SQLite store keeps run records across restarts. See the [Web runtime API and deployment boundary](docs/runtime-roadmap.md#web-运行时首批交付).
+
 ## File Rewind
 
 `goru sessions rewind <session_id> <message_id>` restores recorded changes made through the built-in file tools and moves the session head to the target message. Snapshot blobs have an 8 MiB limit per file version. Rewind checks the required snapshots before restoring files and updates the session head only after every restoration succeeds. If a later file fails, earlier file changes can already be on disk. Shell operations are outside snapshot coverage.
@@ -58,6 +60,7 @@ go build -o bin/goru-server ./cmd/goru-server
 
 - [JS/TS Plugin Development Guide (MoeJS)](docs/plugins.md) includes [JavaScript](examples/plugins/git_guard.js) and [TypeScript](examples/plugins/release_helper.ts) examples.
 - [Codemode Tutorial & Demo](docs/codemode.md) runs locally with `go run ./examples/codemode` and needs no API key.
+- [Cloud Web and Coding CLI Roadmap](docs/runtime-roadmap.md) tracks runtime, office, browser, MCP, and extension work.
 - [GUI Kernel Roadmap](docs/gui-kernel-plan.md) tracks desktop integration work.
 - [Engineering Audit](工程审计.md) tracks outstanding acceptance criteria and verification results.
 

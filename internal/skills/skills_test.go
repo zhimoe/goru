@@ -1,0 +1,64 @@
+package skills
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/zhimoe/goru/internal/tools"
+)
+
+func TestWorkspaceSkillTrustAndResources(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("GORU_CONFIG_DIR", configDir)
+	workspace := t.TempDir()
+	skillDir := filepath.Join(workspace, ".goru", "skills", "review-office-report")
+	write := func(path, content string) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(configDir, "skills", "review-office-report", "SKILL.md"), "Review a local report.")
+	write(filepath.Join(skillDir, "SKILL.md"), "Review the project report.")
+	write(filepath.Join(skillDir, "references", "checklist.md"), "Confirm figures against the original source.")
+	write(filepath.Join(skillDir, "oversized.md"), strings.Repeat("x", maxSkillTextBytes+1))
+	write(filepath.Join(skillDir, "binary.dat"), "\x00test")
+	outside := filepath.Join(workspace, "settings.txt")
+	write(outside, "not part of the skill")
+
+	untrusted := Discover(workspace, nil, false)
+	if s, ok := untrusted.Get("review-office-report"); !ok || s.Source != "user" || s.Body != "Review a local report." {
+		t.Fatalf("untrusted workspace replaced user skill: %+v", s)
+	}
+	trusted := Discover(workspace, nil, true)
+	if s, ok := trusted.Get("review-office-report"); !ok || s.Source != "workspace" || s.Body != "Review the project report." {
+		t.Fatalf("expected trusted workspace skill: %+v", s)
+	}
+	reg := tools.NewRegistry()
+	trusted.RegisterTool(reg)
+	tool, ok := reg.Get("read_skill_resource")
+	if !ok {
+		t.Fatal("read_skill_resource not registered")
+	}
+	read := func(path string) (string, error) {
+		return tool.Execute(t.Context(), map[string]any{"name": "review-office-report", "path": path})
+	}
+	if got, err := read("references/checklist.md"); err != nil || got != "Confirm figures against the original source." {
+		t.Fatalf("read reference: %q, %v", got, err)
+	}
+	for _, path := range []string{"../settings.txt", outside, "references", "oversized.md", "binary.dat"} {
+		if got, err := read(path); err == nil || got != "" {
+			t.Errorf("expected rejected resource %q, got %q, %v", path, got, err)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(skillDir, "linked.txt")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if got, err := read("linked.txt"); err == nil || got != "" {
+		t.Fatalf("resource escaped skill via symlink: %q, %v", got, err)
+	}
+}

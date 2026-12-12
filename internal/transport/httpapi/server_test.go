@@ -4,15 +4,20 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/coder/websocket"
 	"github.com/zhimoe/goru/internal/core/runtime"
 	"github.com/zhimoe/goru/internal/llm"
 	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/goru/internal/store"
 )
 
 type echoProvider struct{}
@@ -163,7 +168,7 @@ func TestSessionBrokerSlowConsumerRecoveryAndWatermark(t *testing.T) {
 	b.maxRing = 16
 	b.subBufSize = 2
 
-	ch, _, resync, unsub := b.subscribe(0)
+	ch, _, resync, initial, unsub := b.subscribe(0)
 	defer unsub()
 	if resync {
 		t.Fatalf("unexpected resync on initial subscribe")
@@ -187,17 +192,17 @@ func TestSessionBrokerSlowConsumerRecoveryAndWatermark(t *testing.T) {
 	if !closed {
 		t.Fatalf("expected slow subscriber channel to be closed on overflow")
 	}
-	if lastReceived != 2 {
-		t.Fatalf("expected lastReceived=2 before disconnect, got %d", lastReceived)
+	if lastReceived != initial.LastSeq+2 {
+		t.Fatalf("expected two received events before disconnect, got %d", lastReceived-initial.LastSeq)
 	}
 
 	// Reconnect from lastReceived=2 and recover events 3 and 4 (done) without resync.
-	_, replay, resync, unsub2 := b.subscribe(lastReceived)
+	_, replay, resync, _, unsub2 := b.subscribe(lastReceived)
 	defer unsub2()
 	if resync {
 		t.Fatalf("expected no resync when cursor is still within ring")
 	}
-	if len(replay) != 2 || replay[0].Seq != 3 || replay[1].Seq != 4 || replay[1].Type != protocol.EventDone {
+	if len(replay) != 2 || replay[0].Seq != lastReceived+1 || replay[1].Seq != lastReceived+2 || replay[1].Type != protocol.EventDone {
 		t.Fatalf("unexpected replay after reconnect: %+v", replay)
 	}
 
@@ -205,15 +210,16 @@ func TestSessionBrokerSlowConsumerRecoveryAndWatermark(t *testing.T) {
 	ba := newSessionBroker()
 	ba.maxRing = 4
 	ba.publish(protocol.Event{Seq: 10, SessionID: "A", Type: protocol.EventTextDelta})
+	cursor := ba.state().LastSeq
 	// Suppose session B consumed seqs 11..99 globally.
 	ba.publish(protocol.Event{Seq: 100, SessionID: "A", Type: protocol.EventDone})
-	_, replayA, resyncA, unsubA := ba.subscribe(10)
+	_, replayA, resyncA, _, unsubA := ba.subscribe(cursor)
 	defer unsubA()
 	if resyncA {
 		t.Fatalf("interleaved global sequence gap caused spurious resync")
 	}
-	if len(replayA) != 1 || replayA[0].Seq != 100 {
-		t.Fatalf("expected seq 100 replayed, got %+v", replayA)
+	if len(replayA) != 1 || replayA[0].Seq != cursor+1 {
+		t.Fatalf("expected next local sequence replayed, got %+v", replayA)
 	}
 
 	// 3. Truly evicted cursor triggers resync.
@@ -221,9 +227,282 @@ func TestSessionBrokerSlowConsumerRecoveryAndWatermark(t *testing.T) {
 	ba.publish(protocol.Event{Seq: 102, SessionID: "A"})
 	ba.publish(protocol.Event{Seq: 103, SessionID: "A"})
 	ba.publish(protocol.Event{Seq: 104, SessionID: "A"}) // evicts 10 and 100 (evictedSeq=100)
-	_, _, resyncExpired, unsubExp := ba.subscribe(10)
+	_, _, resyncExpired, _, unsubExp := ba.subscribe(cursor)
 	defer unsubExp()
 	if !resyncExpired {
 		t.Fatalf("expected resync=true for evicted cursor 10 (evictedSeq=%d)", ba.evictedSeq)
+	}
+}
+
+type interactiveProvider struct{}
+
+func (interactiveProvider) Name() string { return "interactive" }
+
+func (interactiveProvider) Stream(_ context.Context, req llm.Request, _ func(llm.Delta)) (llm.Response, error) {
+	var toolResults int
+	for _, msg := range req.Messages {
+		if msg.Role == protocol.RoleTool {
+			toolResults++
+		}
+	}
+	switch toolResults {
+	case 0:
+		return llm.Response{ToolCalls: []protocol.ToolCall{{ID: "ask", Name: "ask_question", Arguments: map[string]any{"question": "Which file?", "options": []any{"report"}}}}}, nil
+	case 1:
+		return llm.Response{ToolCalls: []protocol.ToolCall{{ID: "write", Name: "write_file", Arguments: map[string]any{"path": "report.txt", "content": "report"}}}}, nil
+	default:
+		return llm.Response{Text: "Finished", StopReason: "end_turn"}, nil
+	}
+}
+
+func TestWebSocketResumeAndPendingInteractions(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	rt, err := runtime.New(ctx, runtime.Options{
+		Workspace: t.TempDir(), InMemoryStore: true, ApprovalMode: "ask", DisableMCP: true, CustomProvider: interactiveProvider{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { rt.Close() })
+	for _, sid := range []string{"main", "other", "shutdown"} {
+		if _, err := rt.Engine.EnsureSession(ctx, sid, sid, "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	api := NewServer(rt, "test-token", true)
+	ts := httptest.NewServer(api.Handler())
+	t.Cleanup(ts.Close)
+	base := "ws" + strings.TrimPrefix(ts.URL, "http")
+	open := func(sid, origin string, seq int64) (*websocket.Conn, *http.Response, error) {
+		return websocket.Dial(ctx, base+fmt.Sprintf("/api/v1/sessions/%s/ws?last_seq=%d", sid, seq), &websocket.DialOptions{
+			HTTPHeader: http.Header{"Authorization": {"Bearer test-token"}, "Origin": {origin}},
+		})
+	}
+	if conn, res, err := open("main", "https://unrelated.invalid", 0); err == nil || res == nil || res.StatusCode != http.StatusForbidden {
+		if conn != nil {
+			conn.CloseNow()
+		}
+		t.Fatalf("cross-origin dial response = %v, error = %v", res, err)
+	}
+	dial := func(sid string, seq int64) *websocket.Conn {
+		conn, _, err := open(sid, ts.URL, seq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.CloseNow() })
+		return conn
+	}
+	read := func(conn *websocket.Conn, eventType protocol.EventType) protocol.Event {
+		for {
+			_, data, err := conn.Read(ctx)
+			if err != nil {
+				t.Fatalf("waiting for %s: %v", eventType, err)
+			}
+			var ev protocol.Event
+			if err := json.Unmarshal(data, &ev); err != nil {
+				t.Fatalf("decode WebSocket event: %v, body %q", err, data)
+			}
+			if ev.Type == eventType {
+				return ev
+			}
+		}
+	}
+	write := func(conn *websocket.Conn, message string) {
+		if err := conn.Write(ctx, websocket.MessageText, []byte(message)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	getState := func(sid string) sessionState {
+		var state sessionState
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/sessions/"+sid+"/state", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer test-token")
+		res, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("GET state: status %d", res.StatusCode)
+		}
+		if err := json.UnmarshalRead(res.Body, &state); err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	grantReq, err := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/v1/sessions/main/ws-ticket", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grantReq.Header.Set("Authorization", "Bearer test-token")
+	grantRes, err := ts.Client().Do(grantReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer grantRes.Body.Close()
+	var grant struct {
+		Ticket string `json:"ticket"`
+	}
+	if err := json.UnmarshalRead(grantRes.Body, &grant); err != nil || grantRes.StatusCode != http.StatusOK || grant.Ticket == "" {
+		t.Fatalf("issue WebSocket ticket: %d, %+v, %v", grantRes.StatusCode, grant, err)
+	}
+	dialTicket := func(sid string) (*websocket.Conn, *http.Response, error) {
+		return websocket.Dial(ctx, base+"/api/v1/sessions/"+sid+"/ws?ticket="+grant.Ticket, nil)
+	}
+	assertTicketDenied := func(sid string) {
+		c, res, err := dialTicket(sid)
+		if c != nil {
+			c.CloseNow()
+		}
+		if err == nil || res == nil || res.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("expected ticket rejection for %s: %v, %v", sid, res, err)
+		}
+	}
+	assertTicketDenied("other")
+	authorized, _, err := dialTicket("main")
+	if err != nil {
+		t.Fatalf("dial with session ticket: %v", err)
+	}
+	read(authorized, "session_state")
+	authorized.CloseNow()
+	assertTicketDenied("main")
+
+	conn := dial("main", 0)
+	read(conn, "session_state")
+	promptReq, err := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/v1/sessions/main/prompt", strings.NewReader(`{"prompt":"make a report"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	promptReq.Header.Set("Authorization", "Bearer test-token")
+	promptRes, err := ts.Client().Do(promptReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer promptRes.Body.Close()
+	var accepted struct {
+		Trace protocol.TurnTrace `json:"trace"`
+	}
+	if err := json.UnmarshalRead(promptRes.Body, &accepted); err != nil || promptRes.StatusCode != http.StatusAccepted || accepted.Trace.TurnID == "" {
+		t.Fatalf("start async turn: %d, %+v, %v", promptRes.StatusCode, accepted, err)
+	}
+	ask := read(conn, protocol.EventAskRequired)
+	if ask.Seq <= 0 || ask.Payload["question"] != "Which file?" {
+		t.Fatalf("invalid ask event: %+v", ask)
+	}
+	conn.CloseNow()
+	state := getState("main")
+	if !state.Busy || state.ActiveTurnID != accepted.Trace.TurnID || len(state.PendingAsks) != 1 || state.PendingAsks[0].ID != ask.ID ||
+		state.LatestRun == nil || state.LatestRun.Status != protocol.TurnRunRunning {
+		t.Fatalf("expected pending question after disconnect: %+v", state)
+	}
+	if state := getState("other"); len(state.PendingAsks) != 0 || len(state.PendingApprovals) != 0 {
+		t.Fatalf("unexpected interaction from another session: %+v", state)
+	}
+	conn = dial("main", ask.Seq-1)
+	if replay := read(conn, protocol.EventAskRequired); replay.ID != ask.ID || replay.Seq != ask.Seq {
+		t.Fatalf("incorrect replay: %+v, want %+v", replay, ask)
+	}
+	read(conn, "session_state")
+	write(conn, fmt.Sprintf(`{"type":"ask","ask_id":%q,"answer":"report"}`, ask.Payload["ask_id"]))
+	read(conn, "ask_resolved")
+	approval := read(conn, protocol.EventApprovalRequired)
+	conn.CloseNow()
+	state = getState("main")
+	if !state.Busy || len(state.PendingApprovals) != 1 || state.PendingApprovals[0].ID != approval.ID || len(state.PendingAsks) != 0 {
+		t.Fatalf("expected only the pending approval: %+v", state)
+	}
+	other := dial("other", 0)
+	read(other, "session_state")
+	write(other, fmt.Sprintf(`{"type":"approval","approval_id":%q,"approved":false}`, approval.Payload["approval_id"]))
+	write(other, `{"type":"prompt","prompt":"this interaction synchronizes the command order"}`)
+	read(other, protocol.EventAskRequired)
+	write(other, `{"type":"cancel"}`)
+	read(other, protocol.EventDone)
+
+	conn = dial("main", approval.Seq)
+	read(conn, "session_state")
+	write(conn, fmt.Sprintf(`{"type":"approval","approval_id":%q,"approved":true}`, approval.Payload["approval_id"]))
+	resolved := read(conn, protocol.EventApprovalResolved)
+	if resolved.Payload["approved"] != true {
+		t.Fatalf("expected approval only from the owning session: %+v", resolved)
+	}
+	done := read(conn, protocol.EventDone)
+	state = getState("main")
+	if done.Payload["stop_reason"] != "end_turn" || done.TurnID != accepted.Trace.TurnID || state.Busy || state.LastTurn == nil || state.LastTurn.TurnID != done.TurnID {
+		t.Fatalf("unexpected terminal state: %+v", done)
+	}
+	if state.LatestRun == nil || state.LatestRun.Status != protocol.TurnRunFinished || state.LatestRun.StopReason != "end_turn" || done.Payload["run_persisted"] != true {
+		t.Fatalf("unexpected persisted run: %+v", state.LatestRun)
+	}
+	stale := dial("main", 1)
+	read(stale, "resync_required")
+	read(stale, "session_state")
+
+	shutdownConn := dial("shutdown", 0)
+	read(shutdownConn, "session_state")
+	write(shutdownConn, `{"type":"prompt","prompt":"wait for operator"}`)
+	read(shutdownConn, protocol.EventAskRequired)
+	if err := api.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	state = getState("shutdown")
+	if state.Busy || state.LatestRun == nil || state.LatestRun.Status != protocol.TurnRunFinished || state.LatestRun.StopReason != "cancelled" {
+		t.Fatalf("shutdown did not record cancellation: %+v", state)
+	}
+}
+
+func TestTurnRunAfterReopeningSQLite(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "runtime.db")
+	db, err := store.NewSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	now := time.Now().UTC()
+	for _, id := range []string{"session", "another"} {
+		if err := db.CreateSession(ctx, protocol.Session{ID: id, CreatedAt: now, UpdatedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, run := range []protocol.TurnRun{
+		{TurnID: "completed", SessionID: "session", Status: protocol.TurnRunFinished, StopReason: "end_turn", CreatedAt: now, FinishedAt: now.Add(time.Second)},
+		{TurnID: "in-flight", SessionID: "session", Status: protocol.TurnRunRunning, CreatedAt: now.Add(time.Minute)},
+	} {
+		if err := db.SaveTurnRun(ctx, run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := store.NewSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reopened.Close() })
+	h := NewServer(&runtime.Runtime{Store: reopened}, "", false).Handler()
+	for _, tc := range []struct {
+		sid, id, status string
+		code            int
+	}{
+		{"session", "completed", protocol.TurnRunFinished, http.StatusOK},
+		{"session", "in-flight", protocol.TurnRunInterrupted, http.StatusOK},
+		{"another", "in-flight", "", http.StatusNotFound},
+	} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/sessions/"+tc.sid+"/runs/"+tc.id, nil))
+		if w.Code != tc.code {
+			t.Fatalf("GET %s/%s: %d, want %d, body %q", tc.sid, tc.id, w.Code, tc.code, w.Body.String())
+		}
+		if tc.code == http.StatusOK {
+			var run protocol.TurnRun
+			if err := json.UnmarshalRead(w.Body, &run); err != nil || run.Status != tc.status || run.TurnID != tc.id {
+				t.Fatalf("GET %s/%s: got %+v, want %q, err %v", tc.sid, tc.id, run, tc.status, err)
+			}
+		}
 	}
 }

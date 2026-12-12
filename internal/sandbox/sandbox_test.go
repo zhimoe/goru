@@ -19,10 +19,16 @@ func TestSandboxDetectAndWorkspaceWrite(t *testing.T) {
 	if runtime.GOOS == "darwin" && !st.Available {
 		t.Fatalf("expected seatbelt available on darwin")
 	}
+	if !st.Available {
+		if _, err := sb.Command(t.Context(), "echo", "hi"); err == nil {
+			t.Fatal("expected unsupported network isolation to reject the command")
+		}
+		return
+	}
 
 	// Verify we can write inside workspace under sandbox.
 	inside := filepath.Join(ws, "ok.txt")
-	cmd, err := sb.Command(t.Context(), "sh", "-c", "echo hi > "+inside)
+	cmd, err := sb.Command(t.Context(), "sh", "-c", `echo hi > "$1"`, "sh", inside)
 	if err != nil {
 		t.Fatalf("Command: %v", err)
 	}

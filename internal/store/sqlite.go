@@ -72,6 +72,16 @@ CREATE TABLE IF NOT EXISTS traces (
 );
 CREATE INDEX IF NOT EXISTS idx_traces_session ON traces(session_id, started_at DESC);
 
+CREATE TABLE IF NOT EXISTS turn_runs (
+	turn_id TEXT PRIMARY KEY,
+	session_id TEXT NOT NULL,
+	status TEXT NOT NULL,
+	stop_reason TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	finished_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_turn_runs_session ON turn_runs(session_id, created_at DESC);
+
 CREATE TABLE IF NOT EXISTS audit_events (
 	id TEXT PRIMARY KEY,
 	timestamp TEXT NOT NULL,
@@ -211,6 +221,7 @@ func (s *SQLiteStore) DeleteSession(ctx context.Context, id string) (err error) 
 		`DELETE FROM messages WHERE session_id = ?`,
 		`DELETE FROM file_snapshots WHERE session_id = ?`,
 		`DELETE FROM traces WHERE session_id = ?`,
+		`DELETE FROM turn_runs WHERE session_id = ?`,
 		`DELETE FROM sessions WHERE id = ?`,
 	} {
 		if _, err := tx.ExecContext(ctx, q, id); err != nil {
@@ -414,6 +425,42 @@ func (s *SQLiteStore) SaveTrace(ctx context.Context, trace protocol.TurnTrace) e
 		trace.TurnID, trace.SessionID, string(payload), trace.StartedAt.UTC().Format(time.RFC3339Nano),
 	)
 	return err
+}
+
+func (s *SQLiteStore) SaveTurnRun(ctx context.Context, run protocol.TurnRun) error {
+	var finishedAt int64
+	if !run.FinishedAt.IsZero() {
+		finishedAt = run.FinishedAt.UnixNano()
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO turn_runs (turn_id, session_id, status, stop_reason, created_at, finished_at)
+		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(turn_id) DO UPDATE SET
+		status = excluded.status, stop_reason = excluded.stop_reason, finished_at = excluded.finished_at`,
+		run.TurnID, run.SessionID, run.Status, run.StopReason, run.CreatedAt.UnixNano(), finishedAt)
+	return err
+}
+
+func (s *SQLiteStore) GetTurnRun(ctx context.Context, sessionID, turnID string) (protocol.TurnRun, error) {
+	var run protocol.TurnRun
+	var createdAt, finishedAt int64
+	query := `SELECT turn_id, session_id, status, stop_reason, created_at, finished_at FROM turn_runs WHERE session_id = ?`
+	args := []any{sessionID}
+	if turnID != "" {
+		query += ` AND turn_id = ?`
+		args = append(args, turnID)
+	}
+	query += ` ORDER BY created_at DESC LIMIT 1`
+	err := s.db.QueryRowContext(ctx, query, args...).Scan(&run.TurnID, &run.SessionID, &run.Status, &run.StopReason, &createdAt, &finishedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return protocol.TurnRun{}, ErrNotFound
+	}
+	if err != nil {
+		return protocol.TurnRun{}, err
+	}
+	run.CreatedAt = time.Unix(0, createdAt).UTC()
+	if finishedAt != 0 {
+		run.FinishedAt = time.Unix(0, finishedAt).UTC()
+	}
+	return run, nil
 }
 
 func (s *SQLiteStore) ListTraces(ctx context.Context, sessionID string, limit int) (out []protocol.TurnTrace, err error) {

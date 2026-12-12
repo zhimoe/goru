@@ -3,11 +3,17 @@ package httpapi
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
 	_ "embed"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,37 +24,60 @@ import (
 	"github.com/zhimoe/goru/internal/core/engine"
 	"github.com/zhimoe/goru/internal/core/runtime"
 	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/goru/internal/store"
 )
 
 //go:embed webui.html
 var webUIHTML []byte
 
 const (
-	ringBufferSize = 512
-	subQueueSize   = 128
+	ringBufferSize   = 512
+	subQueueSize     = 128
+	maxSocketTickets = 512
+	socketTicketTTL  = 30 * time.Second
 )
 
 type sessionBroker struct {
 	mu         sync.Mutex
-	busy       bool
+	activeTurn string
+	cancel     context.CancelFunc
 	maxRing    int
 	subBufSize int
 	evictedSeq int64
+	lastSeq    int64
 	ring       []protocol.Event
 	subs       map[chan protocol.Event]struct{}
+	pending    map[string]protocol.Event
 }
 
 func newSessionBroker() *sessionBroker {
+	// A fresh stream starts at a new cursor range, including after process restart.
+	startSeq := time.Now().UnixMicro()
 	return &sessionBroker{
 		maxRing:    ringBufferSize,
 		subBufSize: subQueueSize,
+		evictedSeq: startSeq,
+		lastSeq:    startSeq,
 		subs:       make(map[chan protocol.Event]struct{}),
+		pending:    make(map[string]protocol.Event),
 	}
 }
 
 func (b *sessionBroker) publish(ev protocol.Event) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.publishLocked(ev)
+}
+
+func (b *sessionBroker) publishLocked(ev protocol.Event) protocol.Event {
+	b.lastSeq++
+	ev.Seq = b.lastSeq
+	if ev.ID == "" {
+		ev.ID = uuid.New().String()
+	}
+	if ev.Timestamp.IsZero() {
+		ev.Timestamp = time.Now().UTC()
+	}
 	limit := b.maxRing
 	if limit <= 0 {
 		limit = ringBufferSize
@@ -56,9 +85,7 @@ func (b *sessionBroker) publish(ev protocol.Event) {
 	b.ring = append(b.ring, ev)
 	if len(b.ring) > limit {
 		evictCount := len(b.ring) - limit
-		if lastEvicted := b.ring[evictCount-1].Seq; lastEvicted > b.evictedSeq {
-			b.evictedSeq = lastEvicted
-		}
+		b.evictedSeq = b.ring[evictCount-1].Seq
 		b.ring = b.ring[evictCount:]
 	}
 	for ch := range b.subs {
@@ -70,9 +97,65 @@ func (b *sessionBroker) publish(ev protocol.Event) {
 			close(ch)
 		}
 	}
+	return ev
 }
 
-func (b *sessionBroker) subscribe(lastSeq int64) (ch chan protocol.Event, replay []protocol.Event, resync bool, unsub func()) {
+func (b *sessionBroker) publishPending(id string, ev protocol.Event) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.pending[id] = b.publishLocked(ev)
+}
+
+func (b *sessionBroker) resolvePending(id string, ev protocol.Event) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.pending, id)
+	b.publishLocked(ev)
+}
+
+type sessionState struct {
+	Busy             bool              `json:"busy"`
+	ActiveTurnID     string            `json:"active_turn_id,omitempty"`
+	LastSeq          int64             `json:"last_seq"`
+	PendingApprovals []protocol.Event  `json:"pending_approvals"`
+	PendingAsks      []protocol.Event  `json:"pending_asks"`
+	LastTurn         *turnSummary      `json:"last_turn,omitempty"`
+	LatestRun        *protocol.TurnRun `json:"latest_run,omitempty"`
+}
+
+type turnSummary struct {
+	TurnID     string    `json:"turn_id"`
+	StopReason string    `json:"stop_reason"`
+	FinishedAt time.Time `json:"finished_at"`
+	DurationMS int64     `json:"duration_ms"`
+}
+
+func (b *sessionBroker) state() sessionState {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.stateLocked()
+}
+
+func (b *sessionBroker) stateLocked() sessionState {
+	state := sessionState{
+		Busy: b.activeTurn != "", ActiveTurnID: b.activeTurn, LastSeq: b.lastSeq,
+		PendingApprovals: []protocol.Event{}, PendingAsks: []protocol.Event{},
+	}
+	for _, ev := range b.pending {
+		switch ev.Type {
+		case protocol.EventApprovalRequired:
+			state.PendingApprovals = append(state.PendingApprovals, ev)
+		case protocol.EventAskRequired:
+			state.PendingAsks = append(state.PendingAsks, ev)
+		}
+	}
+	bySequence := func(a, b protocol.Event) int { return cmp.Compare(a.Seq, b.Seq) }
+	slices.SortFunc(state.PendingApprovals, bySequence)
+	slices.SortFunc(state.PendingAsks, bySequence)
+	return state
+}
+
+func (b *sessionBroker) subscribe(lastSeq int64) (ch chan protocol.Event, replay []protocol.Event, resync bool, state sessionState, unsub func()) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	qSize := b.subBufSize
@@ -81,7 +164,7 @@ func (b *sessionBroker) subscribe(lastSeq int64) (ch chan protocol.Event, replay
 	}
 	ch = make(chan protocol.Event, qSize)
 	if lastSeq > 0 {
-		if b.evictedSeq > 0 && lastSeq < b.evictedSeq {
+		if lastSeq < b.evictedSeq || lastSeq > b.lastSeq {
 			resync = true
 		} else {
 			for _, ev := range b.ring {
@@ -92,11 +175,21 @@ func (b *sessionBroker) subscribe(lastSeq int64) (ch chan protocol.Event, replay
 		}
 	}
 	b.subs[ch] = struct{}{}
-	return ch, replay, resync, func() {
+	return ch, replay, resync, b.stateLocked(), func() {
 		b.mu.Lock()
 		delete(b.subs, ch)
 		b.mu.Unlock()
 	}
+}
+
+type pendingReply[T any] struct {
+	sessionID string
+	ch        chan T
+}
+
+type socketTicket struct {
+	sessionID string
+	expiresAt time.Time
 }
 
 // Server exposes the Goru Agent Kernel over HTTP + SSE + WebSocket and serves the embedded Web Terminal UI.
@@ -104,25 +197,57 @@ type Server struct {
 	rt          *runtime.Runtime
 	bearerToken string
 	enableWebUI bool
+	lifetime    context.Context
+	stop        context.CancelFunc
+	turnsMu     sync.Mutex
+	turns       sync.WaitGroup
+	stopped     chan struct{}
 
 	brokersMu sync.Mutex
 	brokers   map[string]*sessionBroker
 
 	approvalsMu sync.Mutex
-	approvals   map[string]chan protocol.ApprovalDecision
+	approvals   map[string]pendingReply[protocol.ApprovalDecision]
 
 	asksMu sync.Mutex
-	asks   map[string]chan protocol.AskResponse
+	asks   map[string]pendingReply[protocol.AskResponse]
+
+	ticketsMu sync.Mutex
+	tickets   map[string]socketTicket
 }
 
 func NewServer(rt *runtime.Runtime, bearerToken string, enableWebUI bool) *Server {
+	lifetime, stop := context.WithCancel(context.Background())
 	return &Server{
 		rt:          rt,
 		bearerToken: strings.TrimSpace(bearerToken),
 		enableWebUI: enableWebUI,
+		lifetime:    lifetime,
+		stop:        stop,
+		stopped:     make(chan struct{}),
 		brokers:     make(map[string]*sessionBroker),
-		approvals:   make(map[string]chan protocol.ApprovalDecision),
-		asks:        make(map[string]chan protocol.AskResponse),
+		approvals:   make(map[string]pendingReply[protocol.ApprovalDecision]),
+		asks:        make(map[string]pendingReply[protocol.AskResponse]),
+		tickets:     make(map[string]socketTicket),
+	}
+}
+
+// Shutdown closes streams and waits for active turns to record their terminal status.
+func (s *Server) Shutdown(ctx context.Context) error {
+	s.turnsMu.Lock()
+	if s.lifetime.Err() == nil {
+		s.stop()
+		go func() {
+			s.turns.Wait()
+			close(s.stopped)
+		}()
+	}
+	s.turnsMu.Unlock()
+	select {
+	case <-s.stopped:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -164,6 +289,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/sessions", s.auth(s.handleCreateSession))
 	mux.HandleFunc("GET /api/v1/sessions/{id}/messages", s.auth(s.handleListMessages))
 	mux.HandleFunc("GET /api/v1/sessions/{id}/traces", s.auth(s.handleListTraces))
+	mux.HandleFunc("GET /api/v1/sessions/{id}/state", s.auth(s.handleSessionState))
+	mux.HandleFunc("GET /api/v1/sessions/{id}/runs/{turnID}", s.auth(s.handleTurnRun))
 	mux.HandleFunc("POST /api/v1/sessions/{id}/prompt", s.auth(s.handlePrompt))
 	mux.HandleFunc("POST /api/v1/sessions/{id}/steer", s.auth(s.handleSteer))
 	mux.HandleFunc("POST /api/v1/sessions/{id}/cancel", s.auth(s.handleCancel))
@@ -171,6 +298,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/sessions/{id}/fork", s.auth(s.handleFork))
 	mux.HandleFunc("POST /api/v1/sessions/{id}/rewind", s.auth(s.handleRewind))
 	mux.HandleFunc("GET /api/v1/sessions/{id}/events", s.auth(s.handleSSE))
+	mux.HandleFunc("POST /api/v1/sessions/{id}/ws-ticket", s.auth(s.handleSocketTicket))
 	mux.HandleFunc("GET /api/v1/sessions/{id}/ws", s.auth(s.handleWS))
 
 	mux.HandleFunc("POST /api/v1/approvals/{id}", s.auth(s.handleApproval))
@@ -195,12 +323,46 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 				got = r.URL.Query().Get("token")
 			}
 			if subtle.ConstantTimeCompare([]byte(got), []byte(s.bearerToken)) != 1 {
-				writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
-				return
+				if r.Pattern != "GET /api/v1/sessions/{id}/ws" || !s.consumeSocketTicket(r.URL.Query().Get("ticket"), r.PathValue("id")) {
+					writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+					return
+				}
 			}
 		}
 		next(w, r)
 	}
+}
+
+func (s *Server) handleSocketTicket(w http.ResponseWriter, r *http.Request) {
+	sid := r.PathValue("id")
+	if _, err := s.rt.Store.GetSession(r.Context(), sid); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "session not found"})
+		return
+	}
+	now := time.Now()
+	token := rand.Text()
+	s.ticketsMu.Lock()
+	maps.DeleteFunc(s.tickets, func(_ string, ticket socketTicket) bool { return !now.Before(ticket.expiresAt) })
+	if len(s.tickets) >= maxSocketTickets {
+		s.ticketsMu.Unlock()
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "too many pending WebSocket tickets"})
+		return
+	}
+	s.tickets[token] = socketTicket{sessionID: sid, expiresAt: now.Add(socketTicketTTL)}
+	s.ticketsMu.Unlock()
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"ticket": token})
+}
+
+func (s *Server) consumeSocketTicket(token, sessionID string) bool {
+	s.ticketsMu.Lock()
+	defer s.ticketsMu.Unlock()
+	ticket, ok := s.tickets[token]
+	if !ok || ticket.sessionID != sessionID || !time.Now().Before(ticket.expiresAt) {
+		return false
+	}
+	delete(s.tickets, token)
+	return true
 }
 
 func (s *Server) handleDoctor(w http.ResponseWriter, _ *http.Request) {
@@ -305,25 +467,125 @@ func (s *Server) handleListTraces(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"traces": traces})
 }
 
-func (s *Server) startTurn(ctx context.Context, sid, prompt string, wait bool) (protocol.TurnTrace, int, error) {
+func (s *Server) handleSessionState(w http.ResponseWriter, r *http.Request) {
+	sid := r.PathValue("id")
+	if _, err := s.rt.Store.GetSession(r.Context(), sid); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "session not found"})
+		return
+	}
+	state := s.brokerFor(sid).state()
+	traces, err := s.rt.Store.ListTraces(r.Context(), sid, 1)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "could not load the latest turn"})
+		return
+	}
+	if len(traces) > 0 {
+		trace := traces[0]
+		state.LastTurn = &turnSummary{TurnID: trace.TurnID, StopReason: trace.StopReason, FinishedAt: trace.FinishedAt, DurationMS: trace.DurationMS}
+	}
+	run, err := s.getTurnRun(r.Context(), sid, "")
+	if err == nil {
+		state.LatestRun = &run
+	} else if !errors.Is(err, store.ErrNotFound) {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "could not load the latest run"})
+		return
+	}
+	writeJSON(w, http.StatusOK, state)
+}
+
+func (s *Server) handleTurnRun(w http.ResponseWriter, r *http.Request) {
+	run, err := s.getTurnRun(r.Context(), r.PathValue("id"), r.PathValue("turnID"))
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "run not found"})
+	case err != nil:
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "could not load the run"})
+	default:
+		writeJSON(w, http.StatusOK, run)
+	}
+}
+
+func (s *Server) getTurnRun(ctx context.Context, sid, turnID string) (protocol.TurnRun, error) {
 	broker := s.brokerFor(sid)
 	broker.mu.Lock()
-	if broker.busy {
+	defer broker.mu.Unlock()
+	run, err := s.rt.Store.GetTurnRun(ctx, sid, turnID)
+	if err == nil && run.Status == protocol.TurnRunRunning && broker.activeTurn != run.TurnID {
+		run.Status = protocol.TurnRunInterrupted
+	}
+	return run, err
+}
+
+func (s *Server) startTurn(ctx context.Context, sid, prompt string, wait bool) (protocol.TurnTrace, int, error) {
+	if sid == "" || strings.TrimSpace(sid) != sid {
+		return protocol.TurnTrace{}, http.StatusBadRequest, fmt.Errorf("invalid session ID")
+	}
+	if strings.TrimSpace(prompt) == "" {
+		return protocol.TurnTrace{}, http.StatusBadRequest, fmt.Errorf("prompt is required")
+	}
+	broker := s.brokerFor(sid)
+	broker.mu.Lock()
+	if broker.activeTurn != "" {
 		broker.mu.Unlock()
 		return protocol.TurnTrace{}, http.StatusConflict, fmt.Errorf("session %s is currently running a turn", sid)
 	}
-	broker.busy = true
+	s.turnsMu.Lock()
+	if s.lifetime.Err() != nil {
+		s.turnsMu.Unlock()
+		broker.mu.Unlock()
+		return protocol.TurnTrace{}, http.StatusServiceUnavailable, fmt.Errorf("server is shutting down")
+	}
+	s.turns.Add(1)
+	s.turnsMu.Unlock()
+	turnID := uuid.New().String()
+	parent := ctx
+	if !wait {
+		parent = context.Background()
+	}
+	runCtx, cancel := context.WithCancel(parent)
+	stopOnShutdown := context.AfterFunc(s.lifetime, cancel)
+	release := func() {
+		stopOnShutdown()
+		cancel()
+		s.turns.Done()
+	}
+	broker.activeTurn = turnID
+	broker.cancel = cancel
 	broker.mu.Unlock()
+	runRecord := protocol.TurnRun{TurnID: turnID, SessionID: sid, Status: protocol.TurnRunRunning, CreatedAt: time.Now().UTC()}
+	if err := s.rt.Store.SaveTurnRun(ctx, runRecord); err != nil {
+		defer release()
+		broker.mu.Lock()
+		broker.activeTurn = ""
+		broker.cancel = nil
+		broker.mu.Unlock()
+		msg, _ := s.rt.Redactor.RedactString(err.Error())
+		slog.Error("persist accepted run", "session_id", sid, "turn_id", turnID, "error", msg)
+		return protocol.TurnTrace{}, http.StatusInternalServerError, fmt.Errorf("could not persist the run")
+	}
 
-	approvalHook := protocol.ApprovalHookFunc(func(aCtx context.Context, req protocol.ApprovalRequest) (protocol.ApprovalDecision, error) {
+	approvalHook := protocol.ApprovalHookFunc(func(aCtx context.Context, req protocol.ApprovalRequest) (decision protocol.ApprovalDecision, err error) {
 		ch := make(chan protocol.ApprovalDecision, 1)
 		s.approvalsMu.Lock()
-		s.approvals[req.ID] = ch
+		s.approvals[req.ID] = pendingReply[protocol.ApprovalDecision]{sid, ch}
 		s.approvalsMu.Unlock()
+		broker.publishPending(req.ID, protocol.Event{
+			SessionID: sid,
+			TurnID:    req.TurnID,
+			Type:      protocol.EventApprovalRequired,
+			Payload: s.rt.Redactor.RedactMap(map[string]any{
+				"approval_id": req.ID, "tool_name": req.ToolName, "risk_level": req.RiskLevel,
+				"summary": req.Summary, "diff": req.Diff, "args": req.Args,
+			}),
+		})
 		defer func() {
 			s.approvalsMu.Lock()
 			delete(s.approvals, req.ID)
 			s.approvalsMu.Unlock()
+			broker.resolvePending(req.ID, protocol.Event{
+				SessionID: sid, TurnID: req.TurnID, Type: protocol.EventApprovalResolved,
+				Payload: map[string]any{"approval_id": req.ID, "approved": err == nil && decision.Approved, "always": decision.AlwaysAllow},
+			})
 		}()
 		select {
 		case <-aCtx.Done():
@@ -336,19 +598,20 @@ func (s *Server) startTurn(ctx context.Context, sid, prompt string, wait bool) (
 	askHook := protocol.AskHookFunc(func(aCtx context.Context, req protocol.AskRequest) (protocol.AskResponse, error) {
 		ch := make(chan protocol.AskResponse, 1)
 		s.asksMu.Lock()
-		s.asks[req.ID] = ch
+		s.asks[req.ID] = pendingReply[protocol.AskResponse]{sid, ch}
 		s.asksMu.Unlock()
 		defer func() {
 			s.asksMu.Lock()
 			delete(s.asks, req.ID)
 			s.asksMu.Unlock()
+			broker.resolvePending(req.ID, protocol.Event{
+				SessionID: sid, Type: "ask_resolved", Payload: map[string]any{"ask_id": req.ID},
+			})
 		}()
-		broker.publish(protocol.Event{
-			ID:        uuid.New().String(),
+		broker.publishPending(req.ID, protocol.Event{
 			SessionID: sid,
-			Timestamp: time.Now().UTC(),
 			Type:      protocol.EventAskRequired,
-			Payload:   map[string]any{"ask_id": req.ID, "question": req.Question, "options": req.Options},
+			Payload:   s.rt.Redactor.RedactMap(map[string]any{"ask_id": req.ID, "question": req.Question, "options": req.Options}),
 		})
 		select {
 		case <-aCtx.Done():
@@ -358,24 +621,62 @@ func (s *Server) startTurn(ctx context.Context, sid, prompt string, wait bool) (
 		}
 	})
 
-	run := func(runCtx context.Context) (protocol.TurnTrace, error) {
-		defer func() {
-			broker.mu.Lock()
-			broker.busy = false
-			broker.mu.Unlock()
-		}()
-		return s.rt.RunTurn(runCtx, engine.TurnInput{
+	run := func() (protocol.TurnTrace, error) {
+		defer release()
+		var done protocol.Event
+		trace, err := s.rt.RunTurn(runCtx, engine.TurnInput{
 			SessionID:    sid,
+			TurnID:       turnID,
 			Prompt:       prompt,
 			ApprovalHook: approvalHook,
 			AskHook:      askHook,
 		}, func(ev protocol.Event) {
-			broker.publish(ev)
+			// Publish interaction events from the hooks after their reply channels exist.
+			switch ev.Type {
+			case protocol.EventApprovalRequired, protocol.EventApprovalResolved:
+			case protocol.EventDone:
+				done = ev
+			default:
+				broker.publish(ev)
+			}
 		})
+		if done.Type == "" {
+			done = protocol.Event{
+				SessionID: sid, TurnID: turnID, Type: protocol.EventDone,
+				Payload: map[string]any{"stop_reason": "error", "trace_persisted": false},
+			}
+			if runCtx.Err() != nil {
+				done.Payload["stop_reason"] = "cancelled"
+			}
+			if err != nil {
+				msg, _ := s.rt.Redactor.RedactString(err.Error())
+				done.Payload["error"] = msg
+			}
+		}
+		runRecord.Status = protocol.TurnRunFinished
+		runRecord.StopReason, _ = done.Payload["stop_reason"].(string)
+		runRecord.FinishedAt = time.Now().UTC()
+		saveCtx, stop := context.WithTimeout(context.WithoutCancel(runCtx), 5*time.Second)
+		saveErr := s.rt.Store.SaveTurnRun(saveCtx, runRecord)
+		stop()
+		done.Payload["run_persisted"] = saveErr == nil
+		if saveErr != nil {
+			msg, _ := s.rt.Redactor.RedactString(saveErr.Error())
+			slog.Error("persist terminal run", "session_id", sid, "turn_id", turnID, "error", msg)
+			if err == nil {
+				err = fmt.Errorf("could not persist the terminal run")
+			}
+		}
+		broker.mu.Lock()
+		broker.activeTurn = ""
+		broker.cancel = nil
+		broker.publishLocked(done)
+		broker.mu.Unlock()
+		return trace, err
 	}
 
 	if wait {
-		trace, err := run(ctx)
+		trace, err := run()
 		if err != nil {
 			return trace, http.StatusInternalServerError, err
 		}
@@ -383,9 +684,9 @@ func (s *Server) startTurn(ctx context.Context, sid, prompt string, wait bool) (
 	}
 
 	go func() {
-		_, _ = run(context.Background())
+		_, _ = run()
 	}()
-	return protocol.TurnTrace{SessionID: sid}, http.StatusAccepted, nil
+	return protocol.TurnTrace{SessionID: sid, TurnID: turnID}, http.StatusAccepted, nil
 }
 
 func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
@@ -421,8 +722,24 @@ func (s *Server) handleSteer(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 	sid := r.PathValue("id")
-	ok := s.rt.Engine.Cancel(sid)
+	ok := s.cancelTurn(sid)
 	writeJSON(w, http.StatusOK, map[string]any{"cancelled": ok})
+}
+
+func (s *Server) cancelTurn(sid string) bool {
+	s.brokersMu.Lock()
+	broker := s.brokers[sid]
+	s.brokersMu.Unlock()
+	if broker != nil {
+		broker.mu.Lock()
+		cancel := broker.cancel
+		broker.mu.Unlock()
+		if cancel != nil {
+			cancel()
+			return true
+		}
+	}
+	return s.rt.Engine.Cancel(sid)
 }
 
 func (s *Server) handleCompact(w http.ResponseWriter, r *http.Request) {
@@ -475,14 +792,14 @@ func (s *Server) handleApproval(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.approvalsMu.Lock()
-	ch, ok := s.approvals[id]
+	pending, ok := s.approvals[id]
 	s.approvalsMu.Unlock()
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "approval not pending"})
 		return
 	}
 	select {
-	case ch <- dec:
+	case pending.ch <- dec:
 	default:
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -496,14 +813,14 @@ func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.asksMu.Lock()
-	ch, ok := s.asks[id]
+	pending, ok := s.asks[id]
 	s.asksMu.Unlock()
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "ask not pending"})
 		return
 	}
 	select {
-	case ch <- resp:
+	case pending.ch <- resp:
 	default:
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -511,38 +828,55 @@ func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	sid := r.PathValue("id")
-	flusher, ok := w.(http.Flusher)
+	_, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 		return
 	}
 	var lastSeq int64
 	if hdr := r.Header.Get("Last-Event-ID"); hdr != "" {
-		lastSeq, _ = strconv.ParseInt(hdr, 10, 64)
+		var err error
+		lastSeq, err = strconv.ParseInt(hdr, 10, 64)
+		if err != nil || lastSeq < 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid Last-Event-ID"})
+			return
+		}
 	}
 	broker := s.brokerFor(sid)
-	ch, replay, resync, unsub := broker.subscribe(lastSeq)
+	ch, replay, resync, _, unsub := broker.subscribe(lastSeq)
 	defer unsub()
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
+	deadline := http.NewResponseController(w)
 
-	writeEvent := func(ev protocol.Event) {
+	flush := func(data string) bool {
+		_ = deadline.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		defer deadline.SetWriteDeadline(time.Time{})
+		if _, err := io.WriteString(w, data); err != nil {
+			return false
+		}
+		return deadline.Flush() == nil
+	}
+	writeEvent := func(ev protocol.Event) bool {
 		b, err := json.Marshal(ev)
 		if err != nil {
-			return
+			return true
 		}
-		fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", ev.Seq, ev.Type, string(b))
-		flusher.Flush()
+		return flush(fmt.Sprintf("id: %d\nevent: %s\ndata: %s\n\n", ev.Seq, ev.Type, b))
 	}
 
 	if resync {
-		fmt.Fprintf(w, "event: resync_required\ndata: {\"session_id\":%q}\n\n", sid)
-		flusher.Flush()
+		data, _ := json.Marshal(map[string]string{"type": "resync_required", "session_id": sid})
+		if !flush(fmt.Sprintf("event: resync_required\ndata: %s\n\n", data)) {
+			return
+		}
 	}
 	for _, ev := range replay {
-		writeEvent(ev)
+		if !writeEvent(ev) {
+			return
+		}
 	}
 
 	heartbeat := time.NewTicker(20 * time.Second)
@@ -551,14 +885,19 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-s.lifetime.Done():
+			return
 		case <-heartbeat.C:
-			fmt.Fprint(w, ": ping\n\n")
-			flusher.Flush()
+			if !flush(": ping\n\n") {
+				return
+			}
 		case ev, ok := <-ch:
 			if !ok {
 				return
 			}
-			writeEvent(ev)
+			if !writeEvent(ev) {
+				return
+			}
 		}
 	}
 }
@@ -566,30 +905,63 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 // handleWS provides a real-time bidirectional WebSocket for Web Terminal Chat.
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	sid := r.PathValue("id")
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	lastSeq := int64(0)
+	if cursor := r.URL.Query().Get("last_seq"); cursor != "" {
+		var err error
+		lastSeq, err = strconv.ParseInt(cursor, 10, 64)
+		if err != nil || lastSeq < 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid last_seq"})
+			return
+		}
+	}
+	if _, err := s.rt.Store.GetSession(r.Context(), sid); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "session not found"})
+		return
+	}
+	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
 	}
 	defer conn.CloseNow()
+	stopOnShutdown := context.AfterFunc(s.lifetime, func() { _ = conn.CloseNow() })
+	defer stopOnShutdown()
 
 	ctx := r.Context()
 	broker := s.brokerFor(sid)
-	ch, _, _, unsub := broker.subscribe(0)
+	ch, replay, resync, state, unsub := broker.subscribe(lastSeq)
 	defer unsub()
+	if !state.Busy {
+		if run, err := s.getTurnRun(ctx, sid, ""); err == nil {
+			state.LatestRun = &run
+		}
+	}
 
-	var writeMu sync.Mutex
 	sendJSON := func(v any) error {
 		b, err := json.Marshal(v)
 		if err != nil {
 			return err
 		}
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		return conn.Write(ctx, websocket.MessageText, b)
+		writeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		return conn.Write(writeCtx, websocket.MessageText, b)
 	}
 
 	// Stream engine events to browser.
 	go func() {
+		defer conn.CloseNow()
+		if resync {
+			if sendJSON(map[string]any{"type": "resync_required", "session_id": sid}) != nil {
+				return
+			}
+		}
+		for _, ev := range replay {
+			if sendJSON(ev) != nil {
+				return
+			}
+		}
+		if sendJSON(map[string]any{"type": "session_state", "session_id": sid, "payload": state}) != nil {
+			return
+		}
 		for {
 			select {
 			case <-ctx.Done():
@@ -599,7 +971,9 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 					_ = conn.Close(websocket.StatusTryAgainLater, "slow consumer; reconnect to resume")
 					return
 				}
-				_ = sendJSON(ev)
+				if sendJSON(ev) != nil {
+					return
+				}
 			}
 		}
 	}()
@@ -631,24 +1005,24 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		case "steer":
 			s.rt.Engine.Steer(sid, cmd.Instruction)
 		case "cancel":
-			s.rt.Engine.Cancel(sid)
+			s.cancelTurn(sid)
 		case "approval":
 			s.approvalsMu.Lock()
-			ach, ok := s.approvals[cmd.ApprovalID]
+			pending, ok := s.approvals[cmd.ApprovalID]
 			s.approvalsMu.Unlock()
-			if ok {
+			if ok && pending.sessionID == sid {
 				select {
-				case ach <- protocol.ApprovalDecision{Approved: cmd.Approved, AlwaysAllow: cmd.Always}:
+				case pending.ch <- protocol.ApprovalDecision{Approved: cmd.Approved, AlwaysAllow: cmd.Always}:
 				default:
 				}
 			}
 		case "ask":
 			s.asksMu.Lock()
-			qch, ok := s.asks[cmd.AskID]
+			pending, ok := s.asks[cmd.AskID]
 			s.asksMu.Unlock()
-			if ok {
+			if ok && pending.sessionID == sid {
 				select {
-				case qch <- protocol.AskResponse{Answer: cmd.Answer}:
+				case pending.ch <- protocol.AskResponse{Answer: cmd.Answer}:
 				default:
 				}
 			}

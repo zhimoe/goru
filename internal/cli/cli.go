@@ -236,16 +236,24 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		ReadHeaderTimeout: 15 * time.Second,
 	}
 
-	go func() {
-		<-ctx.Done()
+	shutdownDone := make(chan struct{})
+	stopShutdown := context.AfterFunc(ctx, func() {
+		defer close(shutdownDone)
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+		if err := apiSrv.Shutdown(shutCtx); err != nil {
+			fmt.Fprintf(stderr, "runtime shutdown: %v\n", err)
+		}
 		_ = httpSrv.Shutdown(shutCtx)
-	}()
+	})
 
 	logServeStartup(stdout, fmt.Sprintf("http://%s", addr), authToken != "", generated)
 
-	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	err = httpSrv.ListenAndServe()
+	if !stopShutdown() {
+		<-shutdownDone
+	}
+	if err != nil && err != http.ErrServerClosed {
 		fmt.Fprintf(stderr, "serve error: %v\n", err)
 		return 1
 	}
@@ -484,8 +492,8 @@ func runInspect(ctx context.Context, what string, args []string, stdout, stderr 
 			fmt.Fprintf(stdout, "%-18s  transport=%-6s  connected=%-5v  tools=%d  %s\n", s.Name, s.Transport, s.Connected, s.ToolCount, s.Error)
 		}
 	case "skills":
-		for _, s := range rt.Skills.List() {
-			fmt.Fprintf(stdout, "%-20s  %s (%s)\n", s.Name, s.Description, s.Path)
+		for _, s := range rt.ListSkills() {
+			fmt.Fprintf(stdout, "%-20s  %s [%s] (%s)\n", s.Name, s.Description, s.Source, s.Path)
 		}
 	case "plugins":
 		for _, p := range rt.Plugins.List() {

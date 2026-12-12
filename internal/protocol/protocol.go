@@ -169,6 +169,22 @@ type TurnTrace struct {
 	DurationMS int64       `json:"duration_ms"`
 }
 
+// TurnRun identifies a turn accepted by the HTTP runtime across connections.
+type TurnRun struct {
+	TurnID     string    `json:"turn_id"`
+	SessionID  string    `json:"session_id"`
+	Status     string    `json:"status"`
+	StopReason string    `json:"stop_reason,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
+	FinishedAt time.Time `json:"finished_at,omitzero"`
+}
+
+const (
+	TurnRunRunning     = "running"
+	TurnRunFinished    = "finished"
+	TurnRunInterrupted = "interrupted"
+)
+
 // AuditEvent is an append-only security audit record.
 type AuditEvent struct {
 	ID          string         `json:"id"`

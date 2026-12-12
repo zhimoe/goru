@@ -196,7 +196,7 @@ func New(ctx context.Context, opts Options) (*Runtime, error) {
 	shells := coding.NewShellManager()
 	mcpMgr := mcp.NewManager(reg, sb, cfg.MCPServers)
 	plugMgr := plugins.NewManager(cfg.Plugins, reg, absWS, trusted, nil)
-	skillsMgr := skills.Discover(absWS, cfg.SkillsDirs)
+	skillsMgr := skills.Discover(absWS, cfg.SkillsDirs, trusted)
 	cmds := instructions.LoadCustomCommands(absWS, trusted)
 	subagents := instructions.LoadSubagentProfiles(absWS, trusted)
 
@@ -266,7 +266,7 @@ func (r *Runtime) registerBuiltinTools() {
 	coding.RegisterShell(r.Registry, r.Config.Workspace, r.Sandbox, r.Shells)
 	coding.RegisterGitAndPlan(r.Registry, codingOpts)
 	web.Register(r.Registry, r.Config.Web, r.Config.Permissions.AllowPrivateNet)
-	browser.Register(r.Registry, r.Config.Web, r.Config.Workspace, r.Config.Permissions.AllowPrivateNet)
+	browser.Register(r.Registry, r.Config.Web, r.Config.Workspace, r.Config.Permissions.AllowPrivateNet, sessionIDFromCtx)
 	r.Skills.RegisterTool(r.Registry)
 	r.Registry.Register(tools.NewToolSearchTool(r.Registry))
 
@@ -494,7 +494,7 @@ func (r *Runtime) Reload(ctx context.Context) error {
 	r.mu.RUnlock()
 
 	newCreds, credsErr := config.LoadCredentials()
-	newSkills := skills.Discover(ws, skillsDirs)
+	newSkills := skills.Discover(ws, skillsDirs, trusted)
 	newCmds := instructions.LoadCustomCommands(ws, trusted)
 	newSubagents := instructions.LoadSubagentProfiles(ws, trusted)
 
@@ -526,6 +526,14 @@ func (r *Runtime) SubagentProfile(name string) (instructions.SubagentProfile, bo
 	defer r.mu.RUnlock()
 	p, ok := r.Subagents[name]
 	return p, ok
+}
+
+// ListSkills returns the current skill catalog.
+func (r *Runtime) ListSkills() []skills.Skill {
+	r.mu.RLock()
+	m := r.Skills
+	r.mu.RUnlock()
+	return m.List()
 }
 
 // Doctor returns comprehensive diagnostics across providers, sandbox, browser, tools, plugins, and MCP.

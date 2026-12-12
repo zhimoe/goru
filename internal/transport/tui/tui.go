@@ -399,8 +399,8 @@ func (m *model) handleSlash(line string) (quit bool) {
 			m.appendSystem("Forked into session " + f.ID)
 		}
 	case "/skills":
-		for _, s := range m.rt.Skills.List() {
-			m.appendSystem(fmt.Sprintf("skill %-20s %s", s.Name, s.Description))
+		for _, s := range m.rt.ListSkills() {
+			m.appendSystem(fmt.Sprintf("skill %-20s %s [%s]", s.Name, s.Description, s.Source))
 		}
 	case "/plugins":
 		for _, p := range m.rt.Plugins.List() {

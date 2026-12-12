@@ -39,6 +39,9 @@ type Store interface {
 	// Observability traces
 	SaveTrace(ctx context.Context, trace protocol.TurnTrace) error
 	ListTraces(ctx context.Context, sessionID string, limit int) ([]protocol.TurnTrace, error)
+	SaveTurnRun(ctx context.Context, run protocol.TurnRun) error
+	// GetTurnRun returns the newest run for the session when turnID is empty.
+	GetTurnRun(ctx context.Context, sessionID, turnID string) (protocol.TurnRun, error)
 
 	// Security audit log
 	AppendAudit(ctx context.Context, evt protocol.AuditEvent) error

@@ -31,6 +31,7 @@ var ErrSessionBusy = errors.New("session is already running a turn")
 // TurnInput specifies a single turn executed by Engine.
 type TurnInput struct {
 	SessionID    string
+	TurnID       string
 	Prompt       string
 	Images       []protocol.ImageAttachment
 	SystemExtra  string
@@ -264,7 +265,10 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 		return protocol.TurnTrace{SessionID: sessID}, err
 	}
 
-	turnID := uuid.New().String()
+	turnID := in.TurnID
+	if turnID == "" {
+		turnID = uuid.New().String()
+	}
 	started := time.Now().UTC()
 	trace := protocol.TurnTrace{
 		TurnID:    turnID,

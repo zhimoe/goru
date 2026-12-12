@@ -3,10 +3,13 @@ package browser
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os/exec"
 	"strings"
 	"time"
+	"uuid"
 
 	"github.com/zhimoe/goru/internal/config"
 	"github.com/zhimoe/goru/internal/proc"
@@ -23,11 +26,12 @@ func Available(binary string) (string, bool) {
 }
 
 // Register registers the `browser` tool powered by Vercel's `agent-browser` CLI.
-func Register(reg *tools.Registry, cfg config.WebToolsConfig, workspace string, allowPrivate bool) {
+func Register(reg *tools.Registry, cfg config.WebToolsConfig, workspace string, allowPrivate bool, sessionID func(context.Context) string) {
 	if !cfg.BrowserEnabled {
 		return
 	}
 	bin := cmp.Or(strings.TrimSpace(cfg.BrowserBinary), "agent-browser")
+	namespace := uuid.New().String()
 
 	reg.Register(&tools.FuncTool{
 		ToolName: "browser",
@@ -42,7 +46,7 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, workspace string, 
 				"url":     map[string]any{"type": "string", "description": "Target URL (for action=open)"},
 				"ref":     map[string]any{"type": "string", "description": "Element ref like @e1 or CSS selector (for click/fill/type/get_text)"},
 				"value":   map[string]any{"type": "string", "description": "Text, key, JS expression, file path, or wait ms"},
-				"session": map[string]any{"type": "string", "description": "Optional browser session name for isolation"},
+				"session": map[string]any{"type": "string", "description": "Optional browser label within the current Goru session"},
 				"full":    map[string]any{"type": "boolean", "description": "Full page screenshot or full snapshot"},
 			},
 			"required": []string{"action"},
@@ -62,13 +66,17 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, workspace string, 
 			val, _ := args["value"].(string)
 			sess, _ := args["session"].(string)
 			full, _ := args["full"].(bool)
+			if strings.HasPrefix(ref, "-") || strings.HasPrefix(val, "--") || val == "-p" {
+				return "", fmt.Errorf("browser ref and value cannot supply command options")
+			}
 
-			var cmdArgs []string
+			sid := sessionID(ctx)
+			if sid == "" {
+				return "", fmt.Errorf("browser requires an active Goru session")
+			}
+			cmdArgs := []string{"--session", browserSessionName(namespace, sid, sess)}
 			if cfg.BrowserProvider != "" {
 				cmdArgs = append(cmdArgs, "-p", cfg.BrowserProvider)
-			}
-			if sess != "" {
-				cmdArgs = append(cmdArgs, "--session", sess)
 			}
 
 			switch action {
@@ -138,4 +146,10 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, workspace string, 
 			return strings.TrimSpace(string(out)), nil
 		},
 	})
+}
+
+func browserSessionName(runtimeID, sessionID, label string) string {
+	key := fmt.Sprintf("%q/%q/%q", runtimeID, sessionID, label)
+	hash := sha256.Sum256([]byte(key))
+	return "goru-" + hex.EncodeToString(hash[:16])
 }

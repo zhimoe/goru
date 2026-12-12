@@ -18,6 +18,7 @@ type MemoryStore struct {
 	blobs     map[string][]byte
 	snapshots map[string][]protocol.FileSnapshot
 	traces    map[string][]protocol.TurnTrace
+	runs      map[string][]protocol.TurnRun
 	audits    []protocol.AuditEvent
 }
 
@@ -29,6 +30,7 @@ func NewMemory() *MemoryStore {
 		blobs:     make(map[string][]byte),
 		snapshots: make(map[string][]protocol.FileSnapshot),
 		traces:    make(map[string][]protocol.TurnTrace),
+		runs:      make(map[string][]protocol.TurnRun),
 	}
 }
 
@@ -87,6 +89,7 @@ func (m *MemoryStore) DeleteSession(_ context.Context, id string) error {
 	delete(m.sessMsgs, id)
 	delete(m.snapshots, id)
 	delete(m.traces, id)
+	delete(m.runs, id)
 	return nil
 }
 
@@ -190,6 +193,29 @@ func (m *MemoryStore) SaveTrace(_ context.Context, trace protocol.TurnTrace) err
 	defer m.mu.Unlock()
 	m.traces[trace.SessionID] = append(m.traces[trace.SessionID], trace)
 	return nil
+}
+
+func (m *MemoryStore) SaveTurnRun(_ context.Context, run protocol.TurnRun) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	runs := m.runs[run.SessionID]
+	if i := slices.IndexFunc(runs, func(r protocol.TurnRun) bool { return r.TurnID == run.TurnID }); i >= 0 {
+		runs[i] = run
+		return nil
+	}
+	m.runs[run.SessionID] = append(runs, run)
+	return nil
+}
+
+func (m *MemoryStore) GetTurnRun(_ context.Context, sessionID, turnID string) (protocol.TurnRun, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, run := range slices.Backward(m.runs[sessionID]) {
+		if turnID == "" || run.TurnID == turnID {
+			return run, nil
+		}
+	}
+	return protocol.TurnRun{}, ErrNotFound
 }
 
 func (m *MemoryStore) ListTraces(_ context.Context, sessionID string, limit int) ([]protocol.TurnTrace, error) {
