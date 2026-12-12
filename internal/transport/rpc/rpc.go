@@ -230,7 +230,10 @@ func (s *Server) handleRequest(ctx context.Context, req jsonRPCMessage) {
 		reply(map[string]any{"session_id": sid, "trace": trace}, err)
 
 	case "turn.steer":
-		s.rt.Engine.Steer(str("session_id"), str("instruction"))
+		if err := s.rt.Engine.QueueSteer(ctx, str("session_id"), str("instruction")); err != nil {
+			reply(nil, err)
+			return
+		}
 		reply(map[string]any{"ok": true}, nil)
 
 	case "turn.cancel":

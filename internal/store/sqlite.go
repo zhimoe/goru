@@ -91,6 +91,8 @@ CREATE TABLE IF NOT EXISTS turn_runs (
 CREATE INDEX IF NOT EXISTS idx_turn_runs_session ON turn_runs(session_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS session_events(session_id TEXT NOT NULL,seq INTEGER NOT NULL,event BLOB NOT NULL,PRIMARY KEY(session_id,seq));
+CREATE TABLE IF NOT EXISTS queued_steers(id TEXT PRIMARY KEY,session_id TEXT NOT NULL,instruction TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_steer_session ON queued_steers(session_id);
 CREATE TABLE IF NOT EXISTS turn_jobs(session_id TEXT PRIMARY KEY,turn_id TEXT UNIQUE NOT NULL,payload BLOB NOT NULL, owner TEXT NOT NULL DEFAULT '',lease INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS request_keys(session_id TEXT NOT NULL,request_key TEXT NOT NULL,digest TEXT NOT NULL,turn_id TEXT NOT NULL,PRIMARY KEY(session_id,request_key));
 CREATE TABLE IF NOT EXISTS audit_events (
@@ -314,6 +316,7 @@ func (s *SQLiteStore) DeleteSession(ctx context.Context, id string) (err error) 
 		`DELETE FROM file_snapshots WHERE session_id = ?`,
 		`DELETE FROM traces WHERE session_id = ?`,
 		`DELETE FROM artifacts WHERE session_id = ?`,
+		`DELETE FROM queued_steers WHERE session_id = ?`,
 		`DELETE FROM turn_jobs WHERE session_id = ?`, `DELETE FROM request_keys WHERE session_id = ?`, `DELETE FROM session_events WHERE session_id = ?`,
 		`DELETE FROM turn_runs WHERE session_id = ?`,
 		`DELETE FROM sessions WHERE id = ?`,
@@ -376,6 +379,11 @@ func (s *SQLiteStore) AppendMessage(ctx context.Context, msg protocol.Message) (
 	)
 	if err != nil {
 		return err
+	}
+	if msg.Kind == "steer" {
+		if _, err = tx.ExecContext(ctx, "DELETE FROM queued_steers WHERE session_id=? AND id=?", msg.SessionID, msg.ID); err != nil {
+			return err
+		}
 	}
 	_, err = tx.ExecContext(ctx,
 		`UPDATE sessions SET head_event_id = ?, updated_at = ? WHERE id = ?`,

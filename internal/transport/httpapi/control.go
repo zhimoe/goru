@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -57,26 +58,33 @@ func (s *Server) admit(w http.ResponseWriter, r *http.Request) bool {
 			writeJSON(w, code, map[string]string{"error": err.Error()})
 			return false
 		}
-		r.Body = io.NopCloser(strings.NewReader(string(data)))
+		r.Body = io.NopCloser(bytes.NewReader(data))
 	}
 	return true
 }
 
 func deliver[T any](mu *sync.Mutex, pending map[string]pendingReply[T], id, sid string, value T) bool {
 	mu.Lock()
-	defer mu.Unlock()
 	p, ok := pending[id]
 	if !ok || sid != "" && sid != p.sessionID {
+		mu.Unlock()
+		return false
+	}
+	delete(pending, id)
+	mu.Unlock()
+	// Hooks use unbuffered channels. A successful send means the waiter
+	// actually received the decision before cancellation.
+	if p.done == nil {
 		return false
 	}
 	select {
 	case p.ch <- value:
-		delete(pending, id)
 		return true
-	default:
+	case <-p.done:
 		return false
 	}
 }
+
 func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	s.brokersMu.Lock()
@@ -105,6 +113,9 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 		}
 		delete(s.brokers, id)
 	}
+	s.keyMu.Lock()
+	delete(s.keys, id)
+	s.keyMu.Unlock()
 	s.rt.Engine.ForgetSession(id)
 	s.rt.Shells.CloseSession(id)
 	w.WriteHeader(204)

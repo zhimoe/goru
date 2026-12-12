@@ -217,7 +217,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		if m.pendingApproval != nil {
+		if m.pendingApproval != nil && key != "ctrl+c" {
 			switch strings.ToLower(key) {
 			case "y":
 				m.pendingApproval.reply <- protocol.ApprovalDecision{Approved: true}
@@ -316,10 +316,16 @@ func (m *model) flushStream() {
 
 func (m *model) startTurn(prompt string) {
 	m.busy = true
+	post := func(msg tea.Msg) {
+		select {
+		case m.evCh <- msg:
+		case <-m.ctx.Done():
+		}
+	}
 	go func() {
 		approvalHook := protocol.ApprovalHookFunc(func(ctx context.Context, req protocol.ApprovalRequest) (protocol.ApprovalDecision, error) {
 			ch := make(chan protocol.ApprovalDecision, 1)
-			m.evCh <- approvalPromptMsg{req: req, reply: ch}
+			post(approvalPromptMsg{req: req, reply: ch})
 			select {
 			case <-ctx.Done():
 				return protocol.ApprovalDecision{Approved: false}, ctx.Err()
@@ -329,7 +335,7 @@ func (m *model) startTurn(prompt string) {
 		})
 		askHook := protocol.AskHookFunc(func(ctx context.Context, req protocol.AskRequest) (protocol.AskResponse, error) {
 			ch := make(chan protocol.AskResponse, 1)
-			m.evCh <- askPromptMsg{req: req, reply: ch}
+			post(askPromptMsg{req: req, reply: ch})
 			select {
 			case <-ctx.Done():
 				return protocol.AskResponse{}, ctx.Err()
@@ -343,9 +349,9 @@ func (m *model) startTurn(prompt string) {
 			ApprovalHook: approvalHook,
 			AskHook:      askHook,
 		}, func(ev protocol.Event) {
-			m.evCh <- eventMsg(ev)
+			post(eventMsg(ev))
 		})
-		m.evCh <- turnDoneMsg{trace: trace, err: err}
+		post(turnDoneMsg{trace: trace, err: err})
 	}()
 }
 

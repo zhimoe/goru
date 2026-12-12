@@ -19,6 +19,14 @@ func TestBrowserBoundary(t *testing.T) {
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\nhead -c 400000 /dev/zero | tr '\\000' a"), 0700); err != nil {
 		t.Fatal(err)
 	}
+	blocked := tools.NewRegistry()
+	Register(blocked, config.WebToolsConfig{BrowserEnabled: true, BrowserBinary: bin}, ws, false, func(context.Context) string { return "s" }, nil)
+	guarded, _ := blocked.Get("browser")
+	for _, action := range []string{"eval", "click", "open"} {
+		if _, err := guarded.Execute(t.Context(), map[string]any{"action": action, "value": "x", "ref": "body", "url": "https://example.org"}); err == nil {
+			t.Error("missing egress policy", action)
+		}
+	}
 	r := tools.NewRegistry()
 	Register(r, config.WebToolsConfig{BrowserEnabled: true, BrowserBinary: bin}, ws, true, func(context.Context) string { return "s" }, nil)
 	tool, _ := r.Get("browser")

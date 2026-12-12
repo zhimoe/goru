@@ -598,3 +598,31 @@ func TestToolCancellationAndNoProgress(t *testing.T) {
 		t.Error("image ignored")
 	}
 }
+
+type costlyProvider struct{ alwaysToolProvider }
+
+func (costlyProvider) Stream(context.Context, llm.Request, func(llm.Delta)) (llm.Response, error) {
+	return llm.Response{Usage: protocol.Usage{CostUSD: 2}, ToolCalls: []protocol.ToolCall{{ID: "1", Name: "noop"}, {ID: "2", Name: "noop"}}}, nil
+}
+func TestCostStopPairsBatch(t *testing.T) {
+	e, st := newTestEngineWithSQLite(t, t.TempDir())
+	e.cfg.Agent.MaxCostUSD = 1
+	e.SetProvider("mock", "mock", costlyProvider{})
+	tr, err := e.RunTurn(t.Context(), TurnInput{SessionID: "s", Prompt: "test"}, nil)
+	if err != nil || tr.StopReason != "cost_limit" {
+		t.Fatal(tr, err)
+	}
+	msgs, err := st.ListBranch(t.Context(), "s", "")
+	if err != nil || len(msgs) != 4 {
+		t.Fatal(len(msgs), err)
+	}
+	for i, call := range msgs[1].ToolCalls {
+		if res := msgs[2+i].ToolRes; res == nil || res.ToolCallID != call.ID || !res.IsError {
+			t.Error(call, res)
+		}
+	}
+	partial, err := e.buildContextMessages(t.Context(), "s", msgs[2].ID)
+	if err != nil || len(partial) != 4 || partial[3].ToolRes.ToolCallID != "2" {
+		t.Error("fork repair", partial, err)
+	}
+}

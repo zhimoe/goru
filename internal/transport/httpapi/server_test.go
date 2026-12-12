@@ -393,7 +393,7 @@ func TestWebSocketResumeAndPendingInteractions(t *testing.T) {
 		t.Fatalf("start async turn: %d, %+v, %v", promptRes.StatusCode, accepted, err)
 	}
 	ask := read(conn, protocol.EventAskRequired)
-	if ask.Seq <= 0 || ask.Payload["question"] != "Which file?" {
+	if ask.TurnID != accepted.Trace.TurnID || ask.Seq <= 0 || ask.Payload["question"] != "Which file?" {
 		t.Fatalf("invalid ask event: %+v", ask)
 	}
 	conn.CloseNow()
@@ -421,6 +421,7 @@ func TestWebSocketResumeAndPendingInteractions(t *testing.T) {
 	other := dial("other", 0)
 	read(other, "session_state")
 	write(other, fmt.Sprintf(`{"type":"approval","approval_id":%q,"approved":false}`, approval.Payload["approval_id"]))
+	read(other, "command_error")
 	write(other, `{"type":"prompt","prompt":"this interaction synchronizes the command order"}`)
 	read(other, protocol.EventAskRequired)
 	write(other, `{"type":"cancel"}`)
@@ -538,9 +539,10 @@ func TestHTTPBoundaries(t *testing.T) {
 	if got := request("POST", "sessions", `{"title":"`+strings.Repeat("a", 4<<20)+`"}`).Code; got != 413 {
 		t.Error("body", got)
 	}
-	ch := make(chan protocol.AskResponse, 1)
-	ch <- protocol.AskResponse{}
-	srv.asks["busy"] = pendingReply[protocol.AskResponse]{"s", ch}
+	ch := make(chan protocol.AskResponse)
+	expired := make(chan struct{})
+	close(expired)
+	srv.asks["busy"] = pendingReply[protocol.AskResponse]{"s", ch, expired}
 	if got := request("POST", "asks/busy", `{"answer":"test"}`).Code; got != 409 {
 		t.Error("duplicate reply", got)
 	}
@@ -587,6 +589,9 @@ func TestSQLiteJobRecoveryAndReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	job := store.Job{Run: protocol.TurnRun{SessionID: "s", TurnID: "t", Status: "running", CreatedAt: now}, Prompt: "test", Key: "key", Digest: "digest"}
+	if err := db.QueueSteer(ctx, "s", "steer", "next"); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Enqueue(ctx, job); err != nil {
 		t.Fatal(err)
 	}
@@ -594,6 +599,16 @@ func TestSQLiteJobRecoveryAndReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	db = open()
+	pending, err := db.PendingSteers(ctx, "s")
+	if err != nil || len(pending) != 1 {
+		t.Fatal(pending, err)
+	}
+	if err := db.AppendMessage(ctx, protocol.Message{ID: pending[0].ID, Role: protocol.RoleUser, Kind: "steer", SessionID: "s", Content: pending[0].Content, CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := db.PendingSteers(ctx, "s"); err != nil || len(pending) != 0 {
+		t.Fatal(pending, err)
+	}
 	jobs, err := db.RecoverJobs(ctx)
 	if err != nil || len(jobs) != 1 || jobs[0].Prompt != "test" {
 		t.Fatal(jobs, err)
@@ -630,5 +645,108 @@ func TestSQLiteJobRecoveryAndReplay(t *testing.T) {
 	defer stop()
 	if resync || len(events) != 1 || events[0].Type != protocol.EventDone {
 		t.Fatal(events, resync)
+	}
+}
+
+func TestWorkerResumesOnlyUnclaimedJob(t *testing.T) {
+	ctx := t.Context()
+	ws := t.TempDir()
+	t.Setenv("GORU_DATA_DIR", t.TempDir())
+	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
+	open := func() *runtime.Runtime {
+		rt, err := runtime.New(ctx, runtime.Options{Workspace: ws, DisableMCP: true, CustomProvider: echoProvider{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rt
+	}
+	first := open()
+	if _, err := first.Engine.EnsureSession(ctx, "s", "test", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	job := store.Job{Run: protocol.TurnRun{SessionID: "s", TurnID: "queued", Status: protocol.TurnRunRunning, CreatedAt: time.Now().UTC()}, Prompt: "test", Key: digest("retry"), Digest: digest(protocol.MarshalJSONString([]string{"test", ""}))}
+	if err := first.Store.(store.JobStore).Enqueue(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rt := open()
+	defer rt.Close()
+	server := NewServer(rt, "", false)
+	defer server.Shutdown(ctx)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		run, err := server.getTurnRun(ctx, "s", "queued")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run.Status == "finished" {
+			if run.StopReason != "end_turn" {
+				t.Fatal(run)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(run)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	req := httptest.NewRequest("POST", "/api/v1/sessions/s/prompt", strings.NewReader(`{"prompt":"test","wait":true}`))
+	req.Header.Set("Idempotency-Key", "retry")
+	w := httptest.NewRecorder()
+	server.Handler().ServeHTTP(w, req)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"turn_id":"queued"`) {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	traces, err := rt.Store.ListTraces(ctx, "s", 10)
+	if err != nil || len(traces) != 1 {
+		t.Fatal(traces, err)
+	}
+}
+
+func TestSessionSettingsSnapshotAndLimits(t *testing.T) {
+	rt, err := runtime.New(t.Context(), runtime.Options{Workspace: t.TempDir(), InMemoryStore: true, DisableMCP: true, CustomProvider: echoProvider{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	for _, id := range []string{"a", "b"} {
+		if _, err := rt.Engine.EnsureSession(t.Context(), id, id, "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv := NewServer(rt, "", false)
+	defer srv.Shutdown(t.Context())
+	h := srv.Handler()
+	call := func(method, path, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(method, "/api/v1/"+path, strings.NewReader(body)))
+		return w
+	}
+	if w := call("POST", "mode", `{"session_id":"a","mode":"read-only"}`); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if rt.Policy.SessionMode("b") == "read-only" || rt.Policy.SessionMode("a") != "read-only" {
+		t.Fatal("global mode leak")
+	}
+	broker := srv.brokerFor("a")
+	broker.publish(protocol.Event{SessionID: "a", Type: protocol.EventTextDelta, Payload: map[string]any{"text": "first"}})
+	var snap struct {
+		LastSeq int64  `json:"last_seq"`
+		Draft   string `json:"draft"`
+	}
+	if err := json.Unmarshal(call("GET", "sessions/a/messages", "").Body.Bytes(), &snap); err != nil || snap.Draft != "first" {
+		t.Fatal(err, snap)
+	}
+	broker.publish(protocol.Event{SessionID: "a", Type: protocol.EventTextDelta, Payload: map[string]any{"text": "second"}})
+	_, events, resync, _, stop := broker.subscribe(snap.LastSeq)
+	defer stop()
+	if resync || len(events) != 1 || events[0].Payload["text"] != "second" {
+		t.Fatal(events, resync)
+	}
+	srv.rate = rateBudget{start: time.Now(), heavy: 12}
+	if w := call("POST", "sessions/b/prompt", "{}"); w.Code != 429 {
+		t.Error(w.Code)
 	}
 }

@@ -199,11 +199,11 @@ func (p *PolicyEngine) EvaluateMode(mode, sessionID, toolName, riskLevel string,
 	}
 	if toolName == "run_command" {
 		cmd, _ := args["command"].(string)
-		if needsShellReview(cmd) {
+		if needsShellReview(cmd) && !p.hasSessionGrant(sessionID, toolName, args) {
 			return DecisionAsk, "compound command, interpreter or destructive operation"
 		}
 	}
-	if toolName == "browser" && args["action"] == "eval" {
+	if toolName == "browser" && args["action"] == "eval" && !p.hasSessionGrant(sessionID, toolName, args) {
 		return DecisionAsk, "JavaScript can access browser data and network"
 	}
 	if matchesAnyRule(p.allowRules, toolName, args) {
@@ -344,6 +344,9 @@ func (p *PolicyEngine) isInsideWorkspace(target string) bool {
 
 func extractPathArgs(args map[string]any) []string {
 	var paths []string
+	if names, ok := args["paths"].([]string); ok {
+		paths = append(paths, names...)
+	}
 	if list, ok := args["paths"].([]any); ok {
 		for _, v := range list {
 			if path, ok := v.(string); ok {
@@ -443,12 +446,25 @@ func needsShellReview(cmd string) bool {
 	if len(words) == 0 {
 		return true
 	}
-	name := strings.TrimSuffix(filepath.Base(words[0]), ".exe")
+	// Unknown executables and wrappers can delegate to another command.
+	// Limit unattended execution to simple, recognized forms.
+	name := strings.TrimSuffix(words[0], ".exe")
 	switch name {
-	case "rm", "rmdir", "del", "erase", "format", "dd", "chmod", "chown", "sudo", "env", "exec", "eval", "xargs", "find", "sh", "bash", "zsh", "fish", "dash", "ksh", "cmd", "powershell", "pwsh", "node", "ruby", "perl", "php", "lua", "deno", "bun", "source", ".", "busybox":
+	case "ls", "pwd", "echo", "printf", "cat", "head", "tail", "wc", "stat", "date", "whoami", "true", "false", "uname", "which", "dir", "type", "grep":
+		return false
+	case "git":
+		if len(words) < 2 || !slices.Contains([]string{"status", "diff", "log", "show", "ls-files", "rev-parse"}, words[1]) {
+			return true
+		}
+		for _, arg := range words[2:] {
+			if strings.HasPrefix(arg, "--output") || arg == "--ext-diff" || arg == "--textconv" {
+				return true
+			}
+		}
+		return false
+	default:
 		return true
 	}
-	return strings.HasPrefix(name, "python") || strings.HasPrefix(name, "mkfs") || strings.Contains(name, "=")
 }
 
 func (p *PolicyEngine) ForgetSession(id string) {

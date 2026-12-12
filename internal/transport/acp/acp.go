@@ -251,7 +251,7 @@ func (s *Server) handle(ctx context.Context, req rpcFrame) {
 				},
 				"options": []map[string]string{
 					{"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"},
-					{"optionId": "allow_always", "name": "Allow always", "kind": "allow_always"},
+					{"optionId": "allow_always", "name": "Allow identical arguments this session", "kind": "allow_always"},
 					{"optionId": "reject_once", "name": "Reject", "kind": "reject_once"},
 				},
 			})
@@ -272,8 +272,8 @@ func (s *Server) handle(ctx context.Context, req rpcFrame) {
 		})
 
 		trace, err := s.rt.RunTurn(ctx, engine.TurnInput{
-			SessionID:    sid,
-			Prompt:       promptText,
+			SessionID: sid,
+			Prompt:    promptText, OutputSchema: engine.SchemaText(p["output_schema"]),
 			ApprovalHook: approvalHook,
 		}, func(ev protocol.Event) {
 			switch ev.Type {

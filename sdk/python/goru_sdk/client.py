@@ -226,12 +226,14 @@ class GoruHTTPClient:
             h["Authorization"] = f"Bearer {self.bearer_token}"
         return h
 
-    def _request(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
+    def _request(
+        self, method: str, path: str, body: dict[str, Any] | None = None, *, idempotency_key: str = ""
+    ) -> Any:
         data = json.dumps(body).encode("utf-8") if body is not None else None
         req = urllib.request.Request(
             f"{self.base_url}{path}",
             data=data,
-            headers=self._headers(),
+            headers={**self._headers(), **({"Idempotency-Key": idempotency_key} if idempotency_key else {})},
             method=method,
         )
         with urllib.request.urlopen(req, timeout=600) as resp:
@@ -246,11 +248,15 @@ class GoruHTTPClient:
     def list_sessions(self) -> list[dict[str, Any]]:
         return self._request("GET", "/api/v1/sessions").get("sessions") or []
 
-    def run_turn(self, session_id: str, prompt: str, wait: bool = True, output_schema: dict[str, Any] | None = None) -> dict[str, Any]:
+    def run_turn(
+        self, session_id: str, prompt: str, wait: bool = True,
+        output_schema: dict[str, Any] | None = None, *, idempotency_key: str = "",
+    ) -> dict[str, Any]:
         return self._request(
             "POST",
             f"/api/v1/sessions/{quote(session_id, safe='')}/prompt",
             {"prompt": prompt, "wait": wait, "output_schema": output_schema},
+            idempotency_key=idempotency_key,
         )
 
     def state(self, session_id: str) -> dict[str, Any]:

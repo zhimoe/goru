@@ -38,11 +38,11 @@ const (
 )
 
 type sessionBroker struct {
-	store      store.Store
-	sid        string
-	closed     bool
-	touched    time.Time
-	keys       map[string]requestKey
+	store   store.Store
+	sid     string
+	closed  bool
+	touched time.Time
+
 	mu         sync.Mutex
 	activeTurn string
 	cancel     context.CancelFunc
@@ -50,13 +50,14 @@ type sessionBroker struct {
 	subBufSize int
 	evictedSeq int64
 	lastSeq    int64
+	draft      strings.Builder
 	ring       []protocol.Event
 	subs       map[chan protocol.Event]struct{}
 	pending    map[string]protocol.Event
 }
 
 func newSessionBroker() *sessionBroker {
-	// A fresh stream starts at a new cursor range, including after process restart.
+	// Seed new streams above old cursors. brokerFor restores the persisted watermark.
 	startSeq := time.Now().UnixMicro()
 	return &sessionBroker{
 		maxRing:    ringBufferSize,
@@ -75,6 +76,14 @@ func (b *sessionBroker) publish(ev protocol.Event) {
 }
 
 func (b *sessionBroker) publishLocked(ev protocol.Event) protocol.Event {
+	switch ev.Type {
+	case protocol.EventTurnStart, protocol.EventToolCallStart, protocol.EventToolCallResult, protocol.EventDone:
+		b.draft.Reset()
+	case protocol.EventTextDelta:
+		if text, ok := ev.Payload["text"].(string); ok {
+			b.draft.WriteString(text)
+		}
+	}
 	b.lastSeq++
 	ev.Seq = b.lastSeq
 	if ev.ID == "" {
@@ -208,6 +217,7 @@ func (b *sessionBroker) subscribe(lastSeq int64) (ch chan protocol.Event, replay
 type pendingReply[T any] struct {
 	sessionID string
 	ch        chan T
+	done      <-chan struct{}
 }
 
 type socketTicket struct {
@@ -229,6 +239,8 @@ type Server struct {
 	turns       sync.WaitGroup
 	stopped     chan struct{}
 
+	keyMu     sync.Mutex
+	keys      map[string]map[string]requestKey
 	brokersMu sync.Mutex
 	brokers   map[string]*sessionBroker
 
@@ -254,10 +266,10 @@ func NewServer(rt *runtime.Runtime, bearerToken string, enableWebUI bool) *Serve
 		lifetime:    lifetime,
 		stop:        stop,
 		stopped:     make(chan struct{}),
-		brokers:     make(map[string]*sessionBroker),
-		approvals:   make(map[string]pendingReply[protocol.ApprovalDecision]),
-		asks:        make(map[string]pendingReply[protocol.AskResponse]),
-		tickets:     make(map[string]socketTicket),
+		brokers:     make(map[string]*sessionBroker), keys: make(map[string]map[string]requestKey),
+		approvals: make(map[string]pendingReply[protocol.ApprovalDecision]),
+		asks:      make(map[string]pendingReply[protocol.AskResponse]),
+		tickets:   make(map[string]socketTicket),
 	}
 	if q, ok := rt.Store.(store.JobStore); ok && rt.Engine != nil {
 		s.jobs = q
@@ -287,6 +299,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 			s.turns.Wait()
 			s.brokersMu.Lock()
 			clear(s.brokers)
+			s.keyMu.Lock()
+			clear(s.keys)
+			s.keyMu.Unlock()
 			s.brokersMu.Unlock()
 			close(s.stopped)
 		}()
@@ -310,7 +325,7 @@ func (s *Server) brokerFor(sessionID string) *sessionBroker {
 				continue
 			}
 			old.mu.Lock()
-			if old.activeTurn == "" && len(old.subs) == 0 && len(old.pending) == 0 && len(old.keys) == 0 {
+			if old.activeTurn == "" && len(old.subs) == 0 && len(old.pending) == 0 {
 				old.closed = true
 				delete(s.brokers, id)
 			}
@@ -319,7 +334,7 @@ func (s *Server) brokerFor(sessionID string) *sessionBroker {
 		b = newSessionBroker()
 		b.store = s.rt.Store
 		b.sid = sessionID
-		b.keys = map[string]requestKey{}
+
 		if events, err := b.store.EventsAfter(s.lifetime, sessionID, 0); err == nil && len(events) > 0 {
 			b.lastSeq = events[0].Seq
 			b.evictedSeq = b.lastSeq
@@ -465,6 +480,10 @@ func (s *Server) handleSwitchModel(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	if _, err := s.rt.Store.GetSession(r.Context(), body.Session); err != nil {
+		writeJSON(w, 400, map[string]string{"error": "valid session_id required"})
+		return
+	}
 	if err := s.rt.SwitchSessionModel(body.Session, body.Provider, body.Model); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
@@ -480,6 +499,10 @@ func (s *Server) handleSetMode(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.UnmarshalRead(r.Body, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if _, err := s.rt.Store.GetSession(r.Context(), body.Session); err != nil {
+		writeJSON(w, 400, map[string]string{"error": "valid session_id required"})
 		return
 	}
 	if err := s.rt.Policy.SetSessionMode(body.Session, body.Mode); err != nil {
@@ -528,12 +551,20 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	sid := r.PathValue("id")
+	b := s.brokerFor(sid)
+	b.mu.Lock()
 	msgs, err := s.rt.Store.ListBranch(r.Context(), sid, "")
+	cursor := b.lastSeq
+	draft := b.draft.String()
+	if len(msgs) > 0 && msgs[len(msgs)-1].Role == protocol.RoleAssistant {
+		draft = ""
+	}
+	b.mu.Unlock()
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"messages": msgs})
+	writeJSON(w, http.StatusOK, map[string]any{"messages": msgs, "last_seq": cursor, "draft": draft})
 }
 
 func (s *Server) handleListTraces(w http.ResponseWriter, r *http.Request) {
@@ -613,7 +644,9 @@ func (s *Server) startTurn(ctx context.Context, job store.Job, wait bool) (proto
 	if job.Key != "" && !recovering {
 		job.Digest = digest(protocol.MarshalJSONString([]string{prompt, job.Schema}))
 		job.Key = digest(job.Key)
-		prev := broker.keys[job.Key]
+		s.keyMu.Lock()
+		prev := s.keys[sid][job.Key]
+		s.keyMu.Unlock()
 		if s.jobs != nil {
 			turn, hash, err := s.jobs.LookupKey(ctx, sid, job.Key)
 			if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -674,12 +707,19 @@ func (s *Server) startTurn(ctx context.Context, job store.Job, wait bool) (proto
 		runRecord = job.Run
 	} else if persistErr == nil {
 		job.Run = runRecord
+		job.Mode = s.rt.Policy.SessionMode(sid)
+		job.Provider, job.Model = s.rt.Engine.SessionModel(sid)
 		if s.jobs != nil {
 			persistErr = s.jobs.Enqueue(ctx, job)
 		} else {
 			persistErr = s.rt.Store.SaveTurnRun(ctx, runRecord)
 			if persistErr == nil && job.Key != "" {
-				broker.keys[job.Key] = requestKey{turnID, job.Digest}
+				s.keyMu.Lock()
+				if s.keys[sid] == nil {
+					s.keys[sid] = map[string]requestKey{}
+				}
+				s.keys[sid][job.Key] = requestKey{turnID, job.Digest}
+				s.keyMu.Unlock()
 			}
 		}
 	}
@@ -700,7 +740,7 @@ func (s *Server) startTurn(ctx context.Context, job store.Job, wait bool) (proto
 	approvalHook := protocol.ApprovalHookFunc(func(aCtx context.Context, req protocol.ApprovalRequest) (decision protocol.ApprovalDecision, err error) {
 		ch := make(chan protocol.ApprovalDecision)
 		s.approvalsMu.Lock()
-		s.approvals[req.ID] = pendingReply[protocol.ApprovalDecision]{sid, ch}
+		s.approvals[req.ID] = pendingReply[protocol.ApprovalDecision]{sid, ch, aCtx.Done()}
 		s.approvalsMu.Unlock()
 		broker.publishPending(req.ID, protocol.Event{
 			SessionID: sid,
@@ -731,7 +771,7 @@ func (s *Server) startTurn(ctx context.Context, job store.Job, wait bool) (proto
 	askHook := protocol.AskHookFunc(func(aCtx context.Context, req protocol.AskRequest) (protocol.AskResponse, error) {
 		ch := make(chan protocol.AskResponse)
 		s.asksMu.Lock()
-		s.asks[req.ID] = pendingReply[protocol.AskResponse]{sid, ch}
+		s.asks[req.ID] = pendingReply[protocol.AskResponse]{sid, ch, aCtx.Done()}
 		s.asksMu.Unlock()
 		defer func() {
 			s.asksMu.Lock()
@@ -759,7 +799,7 @@ func (s *Server) startTurn(ctx context.Context, job store.Job, wait bool) (proto
 		trace, err := s.rt.RunTurn(runCtx, engine.TurnInput{
 			SessionID:    sid,
 			TurnID:       turnID,
-			OutputSchema: job.Schema, Prompt: prompt,
+			OutputSchema: job.Schema, Prompt: prompt, Model: job.Model, ExpectedProvider: job.Provider, ApprovalMode: job.Mode,
 			ApprovalHook: approvalHook,
 			AskHook:      askHook,
 		}, func(ev protocol.Event) {
@@ -877,7 +917,10 @@ func (s *Server) handleSteer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	s.rt.Engine.Steer(sid, body.Instruction)
+	if err := s.rt.Engine.QueueSteer(r.Context(), sid, body.Instruction); err != nil {
+		writeJSON(w, 409, map[string]string{"error": "could not queue steer"})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -1156,16 +1199,24 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		switch cmd.Type {
 		case "prompt":
 			if _, status, err := s.startTurn(ctx, store.Job{Run: protocol.TurnRun{SessionID: sid}, Prompt: cmd.Prompt}, false); err != nil && status == http.StatusConflict {
-				s.rt.Engine.Steer(sid, cmd.Prompt)
+				if err := s.rt.Engine.QueueSteer(ctx, sid, cmd.Prompt); err != nil {
+					_ = sendJSON(map[string]any{"type": "command_error", "error": "steer rejected"})
+				}
 			}
 		case "steer":
-			s.rt.Engine.Steer(sid, cmd.Instruction)
+			if err := s.rt.Engine.QueueSteer(ctx, sid, cmd.Instruction); err != nil {
+				_ = sendJSON(map[string]any{"type": "command_error", "error": "steer rejected"})
+			}
 		case "cancel":
 			s.cancelTurn(sid)
 		case "approval":
-			deliver(&s.approvalsMu, s.approvals, cmd.ApprovalID, sid, protocol.ApprovalDecision{Approved: cmd.Approved, AlwaysAllow: cmd.Always})
+			if !deliver(&s.approvalsMu, s.approvals, cmd.ApprovalID, sid, protocol.ApprovalDecision{Approved: cmd.Approved, AlwaysAllow: cmd.Always}) {
+				_ = sendJSON(map[string]any{"type": "command_error", "error": "approval no longer pending"})
+			}
 		case "ask":
-			deliver(&s.asksMu, s.asks, cmd.AskID, sid, protocol.AskResponse{Answer: cmd.Answer})
+			if !deliver(&s.asksMu, s.asks, cmd.AskID, sid, protocol.AskResponse{Answer: cmd.Answer}) {
+				_ = sendJSON(map[string]any{"type": "command_error", "error": "question no longer pending"})
+			}
 		}
 	}
 }

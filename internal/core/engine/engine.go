@@ -29,19 +29,21 @@ var ErrSessionBusy = errors.New("session is already running a turn")
 
 // TurnInput specifies a single turn executed by Engine.
 type TurnInput struct {
-	OutputSchema string
-	Model        string
-	AllowedTools []string
-	SessionID    string
-	TurnID       string
-	Prompt       string
-	Images       []protocol.ImageAttachment
-	SystemExtra  string
-	ApprovalHook protocol.ApprovalHook
-	AskHook      protocol.AskHook
-	ReadOnly     bool
-	MaxTurns     int
-	Depth        int
+	ExpectedProvider string
+	ApprovalMode     string
+	OutputSchema     string
+	Model            string
+	AllowedTools     []string
+	SessionID        string
+	TurnID           string
+	Prompt           string
+	Images           []protocol.ImageAttachment
+	SystemExtra      string
+	ApprovalHook     protocol.ApprovalHook
+	AskHook          protocol.AskHook
+	ReadOnly         bool
+	MaxTurns         int
+	Depth            int
 }
 
 // Engine is the transport-neutral Agent orchestrator shared by CLI TUI, headless,
@@ -124,9 +126,20 @@ func (e *Engine) ActiveModel() (providerName, model string) {
 
 // Steer enqueues a mid-turn instruction that is injected at the next step boundary.
 func (e *Engine) Steer(sessionID, instruction string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := e.QueueSteer(ctx, sessionID, instruction); err != nil {
+		slog.Error("queue steer", "error", err)
+	}
+}
+func (e *Engine) QueueSteer(ctx context.Context, sessionID, instruction string) error {
+	if q, ok := e.store.(store.SteerQueue); ok {
+		return q.QueueSteer(ctx, sessionID, uuid.New().String(), instruction)
+	}
 	e.activeMu.Lock()
 	defer e.activeMu.Unlock()
 	e.steerQueue[sessionID] = append(e.steerQueue[sessionID], instruction)
+	return nil
 }
 
 func (e *Engine) drainSteer(sessionID string) []string {
@@ -164,7 +177,7 @@ func (e *Engine) EnsureSession(ctx context.Context, sessionID, title, parentSess
 	if sessionID == "" {
 		sessionID = uuid.New().String()
 	}
-	provName, model := e.ActiveModel()
+	provName, model := e.SessionModel(sessionID)
 	now := time.Now().UTC()
 	s := protocol.Session{
 		ID:            sessionID,
@@ -199,6 +212,9 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 	sysPrompt := e.systemPrompt
 	e.mu.RUnlock()
 
+	if in.ExpectedProvider != "" && provName != in.ExpectedProvider {
+		return protocol.TurnTrace{}, fmt.Errorf("queued provider is no longer active")
+	}
 	if prov == nil {
 		return protocol.TurnTrace{}, fmt.Errorf("no LLM provider configured (run `goru login` or set API key)")
 	}
@@ -272,6 +288,9 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 	}
 
 	state := &TurnState{ID: turnID, ModelChoice: ModelChoice{prov, provName, model}, Send: send, usage: &trace.Usage, limit: e.cfg.Agent.MaxCostUSD, Mode: e.policy.SessionMode(sessID)}
+	if state.Mode != "read-only" && in.ApprovalMode != "" {
+		state.Mode = in.ApprovalMode
+	}
 	if parent := CurrentTurn(ctx); parent != nil {
 		state.Mode = parent.Mode
 		if parent.limit > 0 {
@@ -333,9 +352,20 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 		}
 
 		// Inject any queued mid-turn steer messages.
-		for _, steerText := range e.drainSteer(sess.ID) {
-			sm := protocol.Message{
-				ID:        uuid.New().String(),
+		var pending []protocol.Message
+		if q, ok := e.store.(store.SteerQueue); ok {
+			pending, err = q.PendingSteers(turnCtx, sess.ID)
+			if err != nil {
+				return e.finishTurn(turnCtx, trace, send, err)
+			}
+		} else {
+			for _, text := range e.drainSteer(sess.ID) {
+				pending = append(pending, protocol.Message{ID: uuid.New().String(), Content: text})
+			}
+		}
+		for _, item := range pending {
+			steerText := item.Content
+			sm := protocol.Message{ID: item.ID,
 				ParentID:  headID,
 				SessionID: sess.ID,
 				Role:      protocol.RoleUser,
@@ -603,7 +633,16 @@ func (e *Engine) ExecuteToolGate(
 	readOnly bool,
 	approvalHook protocol.ApprovalHook,
 	send func(protocol.EventType, map[string]any),
-) (protocol.ToolResult, protocol.ToolTrace) {
+) (result protocol.ToolResult, trace protocol.ToolTrace) {
+	if send != nil {
+		defer func() {
+			send(protocol.EventToolCallResult, map[string]any{
+				"call_id": tc.ID, "tool_name": tc.Name, "is_error": result.IsError,
+				"duration_ms": result.DurationMS, "content": result.Content, "spill_path": result.SpillPath,
+				"status": trace.Status, "exit_code": result.ExitCode, "timed_out": result.TimedOut,
+			})
+		}()
+	}
 	start := time.Now()
 	tTrace := protocol.ToolTrace{
 		CallID:   tc.ID,
@@ -801,16 +840,6 @@ func (e *Engine) ExecuteToolGate(
 	}
 	e.recordAudit(ctx, sessionID, turnID, "tool", tc.Name, tTrace.Status, tool.RiskLevel(), tTrace.Error, tc.Arguments)
 
-	if send != nil {
-		send(protocol.EventToolCallResult, map[string]any{
-			"call_id":     tc.ID,
-			"tool_name":   tc.Name,
-			"is_error":    res.IsError,
-			"duration_ms": dur,
-			"content":     res.Content,
-			"spill_path":  res.SpillPath, "status": tTrace.Status, "exit_code": res.ExitCode, "timed_out": res.TimedOut,
-		})
-	}
 	return res, tTrace
 }
 

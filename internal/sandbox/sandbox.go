@@ -51,6 +51,10 @@ func (s *Sandbox) Detect() Status {
 		}
 	case "linux":
 		if _, err := exec.LookPath("bwrap"); err == nil {
+			if _, err := exec.LookPath("prlimit"); err != nil {
+				st.Warning = "Linux sandbox requires prlimit"
+				return st
+			}
 			st.Backend = "bwrap"
 			st.Available = true
 		}
@@ -112,6 +116,19 @@ func (s *Sandbox) command(ctx context.Context, name string, args ...string) (*ex
 		sbArgs := append([]string{"-p", profile, name}, args...)
 		return exec.CommandContext(ctx, "sandbox-exec", sbArgs...), nil
 	case "bwrap":
+		for _, dir := range append([]string{s.Workspace}, s.Cfg.WriteRoots...) {
+			abs, err := filepath.Abs(config.ExpandHome(dir))
+			if err != nil {
+				return nil, err
+			}
+			real, err := filepath.EvalSymlinks(abs)
+			if err != nil {
+				return nil, err
+			}
+			if real == "/" {
+				return nil, fmt.Errorf("cannot mount host root in sandbox")
+			}
+		}
 		bwrapArgs := s.buildBwrapArgs(mode, name, args)
 		return exec.CommandContext(ctx, "bwrap", bwrapArgs...), nil
 	default:

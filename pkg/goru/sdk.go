@@ -97,6 +97,11 @@ type Provider interface {
 	Stream(ctx context.Context, req ModelRequest, onDelta func(ModelDelta)) (ModelResponse, error)
 }
 
+// ToolOutput supports inline model images in addition to text.
+type ToolOutput = tools.Output
+type ImageAttachment = protocol.ImageAttachment
+type ToolResult = protocol.ToolResult
+
 // Tool is the public interface for custom Go tools registered on an embedded Agent.
 type Tool interface {
 	Name() string
@@ -110,6 +115,7 @@ type Tool interface {
 
 // FuncTool is a struct-based Tool helper for external Go SDK consumers.
 type FuncTool struct {
+	OutputFn   func(context.Context, map[string]any) (ToolOutput, error)
 	ToolName   string
 	ToolDesc   string
 	ToolParams map[string]any
@@ -126,7 +132,18 @@ func (f *FuncTool) RiskLevel() string          { return cmp.Or(f.Risk, RiskExec)
 func (f *FuncTool) ParallelSafe() bool         { return f.Parallel }
 func (f *FuncTool) Tainted() bool              { return f.IsTainted }
 func (f *FuncTool) Execute(ctx context.Context, args map[string]any) (string, error) {
+	if f.OutputFn != nil {
+		out, err := f.OutputFn(ctx, args)
+		return out.Text, err
+	}
 	return f.ExecuteFn(ctx, args)
+}
+func (f *FuncTool) ExecuteOutput(ctx context.Context, args map[string]any) (ToolOutput, error) {
+	if f.OutputFn != nil {
+		return f.OutputFn(ctx, args)
+	}
+	text, err := f.Execute(ctx, args)
+	return ToolOutput{Text: text}, err
 }
 
 // Options configures an embedded Goru Agent instance using only public SDK types.
@@ -194,6 +211,14 @@ func (t toolAdapter) ParallelSafe() bool         { return t.inner.ParallelSafe()
 func (t toolAdapter) Tainted() bool              { return t.inner.Tainted() }
 func (t toolAdapter) Execute(ctx context.Context, args map[string]any) (string, error) {
 	return t.inner.Execute(ctx, args)
+}
+
+func (t toolAdapter) ExecuteOutput(ctx context.Context, args map[string]any) (ToolOutput, error) {
+	if st, ok := t.inner.(tools.StructuredTool); ok {
+		return st.ExecuteOutput(ctx, args)
+	}
+	text, err := t.Execute(ctx, args)
+	return ToolOutput{Text: text}, err
 }
 
 var _ tools.Tool = toolAdapter{}

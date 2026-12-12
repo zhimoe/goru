@@ -14,6 +14,7 @@ import (
 type Job struct {
 	Run                         protocol.TurnRun
 	Prompt, Schema, Key, Digest string
+	Mode, Provider, Model       string
 }
 type JobStore interface {
 	Enqueue(context.Context, Job) error
@@ -144,4 +145,37 @@ func (s *SQLiteStore) RecoverJobs(ctx context.Context) ([]Job, error) {
 		return nil, err
 	}
 	return jobs, tx.Commit()
+}
+
+// AppendMessage consumes the row with the same ID in the message transaction.
+type SteerQueue interface {
+	QueueSteer(context.Context, string, string, string) error
+	PendingSteers(context.Context, string) ([]protocol.Message, error)
+}
+
+func (s *SQLiteStore) QueueSteer(ctx context.Context, sid, id, text string) error {
+	if _, err := s.GetSession(ctx, sid); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, "INSERT INTO queued_steers(id,session_id,instruction) VALUES(?,?,?)", id, sid, text)
+	return err
+}
+func (s *SQLiteStore) PendingSteers(ctx context.Context, sid string) ([]protocol.Message, error) {
+	if err := s.checkOwner(ctx, sid); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, "SELECT id,instruction FROM queued_steers WHERE session_id=? ORDER BY rowid", sid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []protocol.Message
+	for rows.Next() {
+		var msg protocol.Message
+		if err := rows.Scan(&msg.ID, &msg.Content); err != nil {
+			return nil, err
+		}
+		list = append(list, msg)
+	}
+	return list, rows.Err()
 }

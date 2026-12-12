@@ -248,7 +248,7 @@ async function selectSession(id) {
     refreshFiles();
     activeAsstEl = null;
     activeThinkEl = null;
-    lastSeq = state.last_seq;
+    lastSeq = data.last_seq ?? state.last_seq;
     reconnectDelay = 250;
     document.getElementById('output').replaceChildren();
     document.getElementById('pending').replaceChildren();
@@ -258,6 +258,7 @@ async function selectSession(id) {
       if (m.role === 'user') appendLine('msg-user', `goru> ${m.content}`);
       else if (m.role === 'assistant' && m.content) appendLine('msg-asst', m.content);
     }
+    if (data.draft) activeAsstEl = appendLine('msg-asst', data.draft);
     if (state.latest_run?.status === 'interrupted') setStatus('Interrupted');
     else if (state.latest_run?.status === 'finished') setStatus(`Done (${state.latest_run.stop_reason})`);
     else if (state.last_turn) setStatus(`Done (${state.last_turn.stop_reason}, ${state.last_turn.duration_ms}ms)`);
@@ -305,6 +306,7 @@ async function connectWS(id) {
   socket.onmessage = (e) => {
     if (ws !== socket || attempt !== connection) return;
     const ev = JSON.parse(e.data);
+    if (ev.type === 'command_error') { setStatus(ev.error); return; }
     if (ev.type === 'resync_required') {
       selectSession(id);
       return;
