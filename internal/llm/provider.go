@@ -117,6 +117,10 @@ func EstimateCost(model string, u protocol.Usage) float64 {
 	m := strings.ToLower(model)
 	var inPerM, outPerM, cachePerM float64
 	switch {
+	case strings.Contains(m, "deepseek-v4-pro"):
+		inPerM, outPerM, cachePerM = 1.32, 3.96, 0.044
+	case strings.Contains(m, "deepseek-flash"):
+		inPerM, outPerM, cachePerM = 0.30, 1.20, 0.006
 	case strings.Contains(m, "deepseek-reasoner"):
 		inPerM, outPerM, cachePerM = 0.55, 2.19, 0.14
 	case strings.Contains(m, "deepseek"):

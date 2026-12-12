@@ -32,6 +32,7 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 		prov, provName, model = parent.Provider, parent.Name, parent.Model
 	}
 	model = cmp.Or(in.Model, model)
+	prof, hasProfile := e.cfg.Profiles[provName]
 	sysPrompt := e.systemPrompt
 	e.mu.RUnlock()
 
@@ -238,7 +239,7 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 		if correction != nil {
 			req.Tools = nil
 		}
-		if prof, ok := e.cfg.Profiles[provName]; ok {
+		if hasProfile {
 			req.MaxTokens = prof.MaxTokens
 			req.Temperature = prof.Temperature
 			req.ReasoningEffort = prof.ReasoningEffort

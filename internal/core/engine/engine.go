@@ -118,6 +118,17 @@ func (e *Engine) SetSystemPrompt(prompt string) {
 	e.systemPrompt = prompt
 }
 
+// SetProfile updates the provider profile used to build the next request.
+// Callers must not change profiles while a turn is running.
+func (e *Engine) SetProfile(name string, prof config.ProviderProfile) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.cfg.Profiles == nil {
+		e.cfg.Profiles = make(map[string]config.ProviderProfile)
+	}
+	e.cfg.Profiles[name] = prof
+}
+
 func (e *Engine) ActiveModel() (providerName, model string) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()

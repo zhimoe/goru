@@ -4,15 +4,18 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-
 	"strings"
+	"time"
+	"unicode/utf8"
 	"uuid"
 
-	"charm.land/bubbles/v2/textinput"
+	"charm.land/bubbles/v2/key"
+	"charm.land/bubbles/v2/textarea"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/glamour/v2"
 	"charm.land/lipgloss/v2"
+	xansi "github.com/charmbracelet/x/ansi"
+	"github.com/zhimoe/goru/internal/config"
 	"github.com/zhimoe/goru/internal/core/engine"
 	"github.com/zhimoe/goru/internal/core/runtime"
 	"github.com/zhimoe/goru/internal/protocol"
@@ -31,6 +34,38 @@ type askPromptMsg struct {
 	req   protocol.AskRequest
 	reply chan protocol.AskResponse
 }
+type shellDone struct {
+	output string
+	err    error
+	idx    int
+	dur    time.Duration
+}
+type tickMsg time.Time
+
+type slashCommand struct {
+	name string
+	args string
+	desc string
+}
+
+var slashCommands = []slashCommand{
+	{"login", "", "Connect DeepSeek, OpenAI, or an OpenAI-compatible provider"},
+	{"model", "[provider] [model]", "Show or switch the active model"},
+	{"thinking", "[level]", "Set reasoning effort for this model"},
+	{"mode", "<ask|auto-edit|read-only|full-auto>", "Switch the approval mode"},
+	{"expand", "[last|all|collapse]", "Expand or collapse thinking and tool output"},
+	{"compact", "", "Summarize older turns to free context"},
+	{"fork", "[title]", "Fork this session"},
+	{"clear", "", "Clear the transcript"},
+	{"skills", "", "List discovered Agent Skills"},
+	{"plugins", "", "List MoeJS plugins"},
+	{"mcp", "", "List MCP servers"},
+	{"audit", "", "Show recent security audit events"},
+	{"doctor", "", "Show provider, sandbox, tools, and MCP status"},
+	{"reload", "", "Reload skills, plugins, MCP, and instructions"},
+	{"help", "", "Show commands and shortcuts"},
+	{"quit", "", "Exit goru"},
+}
 
 type model struct {
 	ctx       context.Context
@@ -39,13 +74,43 @@ type model struct {
 	width     int
 	height    int
 
-	vp        viewport.Model
-	input     textinput.Model
-	lines     []string
-	streamBuf strings.Builder
-	thinkBuf  strings.Builder
-	busy      bool
-	usage     protocol.Usage
+	vp    viewport.Model
+	input textarea.Model
+
+	entries []entry
+	banner  []string
+
+	bannerDirty bool
+	bannerWidth int
+
+	streamBuf      strings.Builder
+	thinkBuf       strings.Builder
+	streamPending  bool
+	lastStreamDraw time.Time
+
+	busy           bool
+	phase          string
+	phaseDetail    string
+	turnStarted    time.Time
+	thoughtStarted time.Time
+	usage          protocol.Usage
+	contextTokens  int
+	toolEntries    map[string]int
+
+	autoIndex  int
+	autoClosed bool
+	lastInput  string
+
+	menuCacheKey   string
+	menuCacheKind  menuKind
+	menuCacheItems []menuItem
+
+	history      []string
+	historyIdx   int
+	historyDraft string
+
+	login     *loginWizard
+	selection *selectionState
 
 	queue           []tea.Msg
 	shellCancel     context.CancelFunc
@@ -55,18 +120,12 @@ type model struct {
 	evCh chan tea.Msg
 }
 
-var (
-	headerStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("39")).Padding(0, 1)
-	userStyle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("81"))
-	thinkStyle  = lipgloss.NewStyle().Italic(true).Foreground(lipgloss.Color("244"))
-	toolStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("214"))
-	errStyle    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("196"))
-	statusStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("245")).Padding(0, 1)
-	modalStyle  = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("214")).Padding(1, 2)
-)
+var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
 // Run launches the interactive Bubble Tea v2 Terminal Coding TUI.
 func Run(ctx context.Context, rt *runtime.Runtime, sessionID string) error {
+	restoreConsole := prepareConsole()
+	defer restoreConsole()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if sessionID == "" {
@@ -74,29 +133,70 @@ func Run(ctx context.Context, rt *runtime.Runtime, sessionID string) error {
 	}
 	_, _ = rt.Engine.EnsureSession(ctx, sessionID, "CLI Session", "", "")
 
-	ti := textinput.New()
-	ti.Placeholder = "Ask Goru to code, /help, /model, /mode, /audit, or !shell..."
-	ti.Focus()
-	ti.CharLimit = 8192
-
-	vp := viewport.New()
-	m := &model{
-		ctx:       ctx,
-		rt:        rt,
-		sessionID: sessionID,
-		vp:        vp,
-		input:     ti,
-		evCh:      make(chan tea.Msg, 256),
-	}
-	m.appendSystem("Welcome to Goru v2 Terminal Coding TUI. Type /help for commands, !cmd for shell, Ctrl+C to quit.")
-
-	p := tea.NewProgram(m)
+	m := newModel(ctx, rt, sessionID)
+	p := tea.NewProgram(m, tea.WithContext(ctx))
 	_, err := p.Run()
 	return err
 }
 
+func newModel(ctx context.Context, rt *runtime.Runtime, sessionID string) *model {
+	ta := textarea.New()
+	ta.Prompt = ""
+	ta.ShowLineNumbers = false
+	ta.Placeholder = "Ask anything · /login · /help · !shell · Ctrl+J newline"
+	ta.CharLimit = 8192
+	ta.DynamicHeight = true
+	ta.MinHeight = 1
+	ta.MaxHeight = 6
+	ta.MaxContentHeight = 8192
+	keys := textarea.DefaultKeyMap()
+	keys.InsertNewline = key.NewBinding(key.WithKeys("ctrl+j", "alt+enter", "shift+enter"), key.WithHelp("ctrl+j", "newline"))
+	keys.LinePrevious = key.NewBinding(key.WithKeys("up"), key.WithHelp("up", "previous line"))
+	keys.LineNext = key.NewBinding(key.WithKeys("down"), key.WithHelp("down", "next line"))
+	ta.KeyMap = keys
+
+	surface := lipgloss.NewStyle().Background(lipgloss.Color(theme.surface))
+	styles := textarea.DefaultDarkStyles()
+	styles.Focused.Base = surface
+	styles.Focused.CursorLine = surface
+	styles.Focused.CursorLineNumber = surface
+	styles.Focused.EndOfBuffer = surface
+	styles.Focused.LineNumber = surface
+	styles.Focused.Text = lipgloss.NewStyle().Foreground(lipgloss.Color(theme.text)).Background(lipgloss.Color(theme.surface))
+	styles.Focused.Placeholder = lipgloss.NewStyle().Foreground(lipgloss.Color(theme.dim)).Background(lipgloss.Color(theme.surface))
+	styles.Focused.Prompt = lipgloss.NewStyle().Foreground(lipgloss.Color(theme.accent)).Background(lipgloss.Color(theme.surface))
+	styles.Focused.Selection = lipgloss.NewStyle().Foreground(lipgloss.Color(theme.text)).Background(lipgloss.Color(theme.selectedBg))
+	styles.Blurred = styles.Focused
+	styles.Cursor.Color = lipgloss.Color(theme.accent)
+	styles.Cursor.Shape = tea.CursorBlock
+	styles.Cursor.Blink = true
+	ta.SetStyles(styles)
+	ta.SetVirtualCursor(false)
+	ta.Focus()
+
+	vp := viewport.New()
+	vp.SoftWrap = false
+
+	m := &model{
+		ctx:         ctx,
+		rt:          rt,
+		sessionID:   sessionID,
+		width:       80,
+		height:      24,
+		vp:          vp,
+		input:       ta,
+		evCh:        make(chan tea.Msg, 256),
+		toolEntries: map[string]int{},
+		historyIdx:  0,
+		bannerDirty: true,
+	}
+	m.layout()
+	m.refreshViewport(true)
+	return m
+}
+
 func (m *model) Init() tea.Cmd {
-	return tea.Batch(textinput.Blink, waitEvent(m.ctx, m.evCh))
+	return waitEvent(m.ctx, m.evCh)
 }
 
 func waitEvent(ctx context.Context, ch <-chan tea.Msg) tea.Cmd {
@@ -110,184 +210,346 @@ func waitEvent(ctx context.Context, ch <-chan tea.Msg) tea.Cmd {
 	}
 }
 
-func (m *model) appendLine(s string) {
-	m.lines = append(m.lines, s)
-	m.refreshViewport()
+func (m *model) tick() tea.Cmd {
+	return tea.Tick(100*time.Millisecond, func(t time.Time) tea.Msg { return tickMsg(t) })
 }
 
-func (m *model) appendSystem(s string) {
-	m.appendLine(thinkStyle.Render("• " + s))
+// ---------------------------------------------------------------------------
+// Layout
+
+func (m *model) contentWidth() int {
+	return max(10, m.width-1)
 }
 
-func (m *model) refreshViewport() {
-	var b strings.Builder
-	for _, l := range m.lines {
-		b.WriteString(l)
-		b.WriteByte('\n')
+func (m *model) bodyHeight() int {
+	return max(3, m.height-m.dockHeight())
+}
+
+func (m *model) dockHeight() int {
+	return 2 + max(1, m.input.Height()) + m.autoRows() // status + input + footer, plus the completion menu
+}
+
+func (m *model) layout() {
+	if m.rt == nil {
+		return
 	}
-	if m.thinkBuf.Len() > 0 && m.rt.Config.ShowThoughts {
-		b.WriteString(thinkStyle.Render("thinking: " + m.thinkBuf.String()))
-		b.WriteByte('\n')
+	m.input.SetWidth(max(6, m.contentWidth()-3))
+	m.vp.SetWidth(m.contentWidth())
+	m.vp.SetHeight(m.bodyHeight())
+}
+
+func (m *model) menuItems() (menuKind, []menuItem) {
+	key := fmt.Sprintf("%t|%t|%t|%t|%s|%d|%d", m.login != nil, m.pendingApproval != nil, m.pendingAsk != nil,
+		m.autoClosed, m.input.Value(), m.input.Line(), m.input.Column())
+	if key == m.menuCacheKey {
+		return m.menuCacheKind, m.menuCacheItems
+	}
+	kind, items := m.computeMenu()
+	m.menuCacheKey = key
+	m.menuCacheKind = kind
+	m.menuCacheItems = items
+	return kind, items
+}
+
+func (m *model) computeMenu() (menuKind, []menuItem) {
+	if m.login != nil || m.pendingApproval != nil || m.pendingAsk != nil || m.autoClosed {
+		return menuNone, nil
+	}
+	value := m.input.Value()
+	if m.input.LineCount() == 1 {
+		trimmed := strings.TrimSpace(value)
+		if strings.HasPrefix(value, "/") && !strings.ContainsAny(value, " \t") {
+			query := strings.ToLower(strings.TrimPrefix(trimmed, "/"))
+			var out []menuItem
+			for _, cmd := range slashCommands {
+				if query == "" || strings.HasPrefix(cmd.name, query) {
+					out = append(out, menuItem{
+						label: commandLabel(cmd),
+						value: cmd.name,
+						desc:  cmd.desc,
+					})
+				}
+			}
+			if len(out) > 0 {
+				return menuSlash, out
+			}
+		}
+	}
+	if m.rt != nil {
+		if _, partial, ok := m.activeMention(); ok {
+			if items := completeFiles(m.rt.Config.Workspace, partial); len(items) > 0 {
+				return menuFile, items
+			}
+		}
+	}
+	return menuNone, nil
+}
+
+func (m *model) autoRows() int {
+	_, items := m.menuItems()
+	if len(items) == 0 {
+		return 0
+	}
+	rows := min(len(items), 6)
+	if len(items) > rows {
+		rows++
+	}
+	return rows
+}
+
+func (m *model) updateAutocomplete() {
+	value := m.input.Value()
+	if value != m.lastInput {
+		m.autoClosed = false
+		m.lastInput = value
+	}
+	_, items := m.menuItems()
+	if len(items) == 0 {
+		m.autoIndex = 0
+		m.layout()
+		return
+	}
+	m.autoIndex = min(m.autoIndex, len(items)-1)
+	m.layout()
+}
+
+// ---------------------------------------------------------------------------
+// Viewport content
+
+func (m *model) refreshBanner() {
+	m.bannerDirty = true
+	m.bannerWidth = 0
+}
+
+func (m *model) ensureBanner(width int) {
+	if !m.bannerDirty && m.bannerWidth == width {
+		return
+	}
+	m.banner = buildBanner(m.rt, m.sessionID, width)
+	m.bannerWidth = width
+	m.bannerDirty = false
+}
+
+func (m *model) invalidateEntries() {
+	for i := range m.entries {
+		m.entries[i].invalidate()
+	}
+}
+
+func (m *model) refreshViewport(forceBottom bool) {
+	if m.rt == nil {
+		return
+	}
+	m.trimEntries()
+	width := m.contentWidth()
+	m.ensureBanner(width)
+	atBottom := forceBottom || m.vp.AtBottom()
+
+	var b strings.Builder
+	writeLines := func(lines []string) {
+		for _, line := range lines {
+			b.WriteString(fitLine(line, width))
+			b.WriteByte('\n')
+		}
+	}
+	writeLines(m.banner)
+	for i := range m.entries {
+		writeLines(m.entries[i].render(width, m.rt.Config.ShowThoughts))
 	}
 	if m.streamBuf.Len() > 0 {
-		b.WriteString(m.streamBuf.String())
-		b.WriteByte('\n')
+		writeLines(m.streamTail(width))
 	}
 	m.vp.SetContent(b.String())
-	m.vp.GotoBottom()
+	if atBottom {
+		m.vp.GotoBottom()
+	}
 }
 
+func (m *model) streamTail(width int) []string {
+	raw := m.streamBuf.String()
+	var rendered string
+	if len(raw) > 48*1024 {
+		rendered = strings.Join(wrapCells(raw, max(8, width-4)), "\n")
+	} else {
+		rendered = renderMarkdown(raw, max(8, width-4))
+	}
+	lines := strings.Split(rendered, "\n")
+	out := make([]string, 0, len(lines)+1)
+	for _, line := range lines {
+		if line == "" {
+			out = append(out, "")
+			continue
+		}
+		out = append(out, "  "+line)
+	}
+	out = append(out, "")
+	return out
+}
+
+func (m *model) trimEntries() {
+	const maxEntries = 600
+	if len(m.entries) <= maxEntries {
+		return
+	}
+	drop := len(m.entries) - maxEntries
+	m.entries = append([]entry(nil), m.entries[drop:]...)
+	m.selection = nil
+	if len(m.toolEntries) > 0 {
+		next := make(map[string]int, len(m.toolEntries))
+		for id, idx := range m.toolEntries {
+			if idx >= drop {
+				next[id] = idx - drop
+			}
+		}
+		m.toolEntries = next
+	}
+}
+
+func stripControl(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' {
+			return r
+		}
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+func sanitizeOutput(s string) string {
+	s = stripControl(xansi.Strip(s))
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	return strings.ReplaceAll(s, "\t", "    ")
+}
+
+func boundOutput(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "\n… (truncated)"
+}
+
+func (m *model) appendEntry(e entry) {
+	m.entries = append(m.entries, e)
+	m.refreshViewport(false)
+}
+
+func (m *model) appendNotice(text string) {
+	m.appendEntry(entry{kind: entryNotice, text: sanitizeOutput(text)})
+}
+
+func (m *model) appendError(text string) {
+	m.appendEntry(entry{kind: entryError, text: sanitizeOutput(text)})
+}
+
+func (m *model) addUserMessage(text string) {
+	m.selection = nil
+	m.entries = append(m.entries, entry{kind: entryUser, text: text})
+	m.refreshViewport(true)
+}
+
+// ---------------------------------------------------------------------------
+// Update
+
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if m.login != nil {
+		return m.updateLogin(msg)
+	}
+
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-		m.vp.SetWidth(max(20, msg.Width-2))
-		m.vp.SetHeight(max(5, msg.Height-6))
-		m.input.SetWidth(max(20, msg.Width-6))
-		m.refreshViewport()
+		m.selection = nil
+		m.invalidateEntries()
+		m.refreshBanner()
+		m.layout()
+		m.refreshViewport(false)
 		return m, nil
 
 	case approvalPromptMsg, askPromptMsg:
 		m.queue = append(m.queue, msg)
 		m.nextPrompt()
+		m.layout()
 		return m, waitEvent(m.ctx, m.evCh)
+
 	case shellDone:
 		m.shellCancel = nil
-		m.appendLine(string(msg))
-		return m, nil
-	case eventMsg:
-		ev := protocol.Event(msg)
-		switch ev.Type {
-		case protocol.EventThinkingDelta:
-			if s, ok := ev.Payload["text"].(string); ok {
-				m.thinkBuf.WriteString(s)
-				m.refreshViewport()
-			}
-		case protocol.EventTextDelta:
-			if s, ok := ev.Payload["text"].(string); ok {
-				m.streamBuf.WriteString(s)
-				m.refreshViewport()
-			}
-		case protocol.EventToolCallStart:
-			m.flushStream()
-			m.appendLine(toolStyle.Render(fmt.Sprintf("▶ %v %s", ev.Payload["tool_name"], protocol.MarshalJSONString(ev.Payload["args"]))))
-		case protocol.EventToolCallResult:
-			status := "✓"
-			if isErr, _ := ev.Payload["is_error"].(bool); isErr {
-				status = "✗"
-			}
-			content, _ := ev.Payload["content"].(string)
-			if len(content) > 300 {
-				content = content[:300] + "..."
-			}
-			m.appendLine(thinkStyle.Render(fmt.Sprintf("  %s %v (%vms): %s", status, ev.Payload["tool_name"], ev.Payload["duration_ms"], strings.ReplaceAll(content, "\n", " "))))
-		case protocol.EventUsage:
-			if in, ok := ev.Payload["input_tokens"].(int); ok {
-				m.usage.InputTokens += in
-			}
-			if out, ok := ev.Payload["output_tokens"].(int); ok {
-				m.usage.OutputTokens += out
-			}
-			if cost, ok := ev.Payload["cost_usd"].(float64); ok {
-				m.usage.CostUSD += cost
-			}
-		case protocol.EventError:
-			m.flushStream()
-			m.appendLine(errStyle.Render(fmt.Sprintf("Error: %v", ev.Payload["error"])))
+		if msg.idx >= 0 && msg.idx < len(m.entries) {
+			e := &m.entries[msg.idx]
+			e.running = false
+			e.isError = msg.err != nil
+			e.meta = formatDuration(msg.dur)
+			e.invalidate()
 		}
-		return m, waitEvent(m.ctx, m.evCh)
+		if msg.err != nil {
+			m.appendError(msg.err.Error())
+		} else if strings.TrimSpace(msg.output) != "" {
+			lines := strings.Split(strings.TrimRight(sanitizeOutput(msg.output), "\n"), "\n")
+			if len(lines) > 80 {
+				lines = append(lines[:80], "… (output truncated)")
+			}
+			for i := range lines {
+				lines[i] = truncateCells(lines[i], 2000)
+			}
+			m.appendEntry(entry{kind: entryRaw, lines: lines})
+		}
+		return m, nil
+
+	case eventMsg:
+		return m, m.handleEvent(protocol.Event(msg))
 
 	case turnDoneMsg:
 		m.queue = nil
 		m.pendingAsk = nil
 		m.pendingApproval = nil
 		m.busy = false
+		m.phase = ""
+		m.phaseDetail = ""
+		m.flushThinking()
 		m.flushStream()
 		if msg.err != nil {
-			m.appendLine(errStyle.Render("Turn failed: " + msg.err.Error()))
+			m.appendError("Turn failed: " + msg.err.Error())
 		}
+		receipt := usageReceipt(m.turnStarted, msg.trace.Usage)
+		if msg.trace.Usage.InputTokens+msg.trace.Usage.OutputTokens > 0 || msg.trace.Usage.CostUSD > 0 {
+			m.appendEntry(entry{kind: entryReceipt, text: receipt})
+		}
+		m.refreshViewport(false)
 		return m, waitEvent(m.ctx, m.evCh)
 
-	case tea.KeyPressMsg:
-		key := msg.String()
-		if m.shellCancel != nil {
-			if key == "ctrl+c" || key == "esc" {
-				m.shellCancel()
-			}
+	case tickMsg:
+		if !m.busy {
 			return m, nil
 		}
-		if m.pendingApproval != nil && key != "ctrl+c" {
-			switch strings.ToLower(key) {
-			case "y":
-				m.pendingApproval.reply <- protocol.ApprovalDecision{Approved: true}
-				m.pendingApproval = nil
-				m.nextPrompt()
-				m.appendSystem("Approved tool execution")
-			case "a":
-				m.pendingApproval.reply <- protocol.ApprovalDecision{Approved: true, AlwaysAllow: true}
-				m.pendingApproval = nil
-				m.nextPrompt()
-				m.appendSystem("Approved (identical arguments this session)")
-			case "n", "esc":
-				m.pendingApproval.reply <- protocol.ApprovalDecision{Approved: false, Reason: "denied in TUI"}
-				m.pendingApproval = nil
-				m.nextPrompt()
-				m.appendSystem("Denied tool execution")
-			}
-			return m, nil
+		if m.streamPending && time.Since(m.lastStreamDraw) >= 80*time.Millisecond {
+			m.streamPending = false
+			m.lastStreamDraw = time.Now()
+			m.refreshViewport(false)
 		}
+		return m, m.tick()
 
-		switch key {
-		case "ctrl+c":
-			if m.busy {
-				m.rt.Engine.Cancel(m.sessionID)
-				m.appendSystem("Cancelled active turn")
-				return m, nil
-			}
-			return m, tea.Quit
-		case "esc":
-			if m.busy {
-				m.rt.Engine.Cancel(m.sessionID)
-				m.appendSystem("Cancelled active turn")
-				return m, nil
-			}
-		case "pgup", "pgdown", "up", "down":
-			var cmd tea.Cmd
-			m.vp, cmd = m.vp.Update(msg)
-			return m, cmd
-		case "enter":
-			text := strings.TrimSpace(m.input.Value())
-			m.input.SetValue("")
-			if text == "" {
-				return m, nil
-			}
-			if m.pendingAsk != nil {
-				m.pendingAsk.reply <- protocol.AskResponse{Answer: text}
-				m.pendingAsk = nil
-				m.input.Placeholder = "Ask Goru to code, /help, /model, /mode, /audit, or !shell..."
-				m.nextPrompt()
-				m.appendLine(userStyle.Render("answer> " + text))
-				return m, nil
-			}
-			if m.busy {
-				m.rt.Engine.Steer(m.sessionID, text)
-				m.appendSystem("Queued steer: " + text)
-				return m, nil
-			}
-			if strings.HasPrefix(text, "!") {
-				return m, m.runShellEscape(strings.TrimSpace(text[1:]))
-			}
-			if strings.HasPrefix(text, "/") {
-				if m.handleSlash(text) {
-					return m, tea.Quit
-				}
-				return m, nil
-			}
-			m.appendLine(userStyle.Render("you> " + text))
-			m.startTurn(text)
-			return m, nil
-		}
+	case tea.MouseMsg:
+		return m.handleMouse(msg)
+
+	case copiedMsg:
+		m.appendNotice(copyNotice(msg))
+		return m, nil
+
+	case tea.KeyPressMsg:
+		return m.handleKey(msg)
+
+	case tea.PasteMsg:
+		var cmd tea.Cmd
+		m.input, cmd = m.input.Update(msg)
+		m.updateAutocomplete()
+		return m, cmd
 	}
 
 	var cmd tea.Cmd
@@ -295,27 +557,378 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
-func (m *model) flushStream() {
-	if m.thinkBuf.Len() > 0 {
-		if m.rt.Config.ShowThoughts {
-			m.lines = append(m.lines, thinkStyle.Render("thought: "+strings.TrimSpace(m.thinkBuf.String())))
+func (m *model) handleEvent(ev protocol.Event) tea.Cmd {
+	switch ev.Type {
+	case protocol.EventTurnStart:
+		m.busy = true
+		m.phase = "Thinking"
+		m.phaseDetail = ""
+		m.thoughtStarted = time.Time{}
+	case protocol.EventThinkingDelta:
+		if s, ok := ev.Payload["text"].(string); ok && s != "" {
+			if m.thoughtStarted.IsZero() {
+				m.thoughtStarted = time.Now()
+			}
+			m.thinkBuf.WriteString(s)
+			m.phase = "Thought"
+			m.phaseDetail = truncateCells(oneLine(lastRunes(m.thinkBuf.String(), 160)), 60)
 		}
-		m.thinkBuf.Reset()
-	}
-	if m.streamBuf.Len() > 0 {
-		raw := m.streamBuf.String()
-		m.streamBuf.Reset()
-		rendered := raw
-		if out, err := glamour.RenderWithEnvironmentConfig(raw); err == nil {
-			rendered = strings.TrimSpace(out)
+	case protocol.EventTextDelta:
+		if s, ok := ev.Payload["text"].(string); ok && s != "" {
+			m.flushThinking()
+			m.streamBuf.WriteString(s)
+			m.phase = "Generating"
+			m.phaseDetail = ""
+			m.streamPending = true
+			if time.Since(m.lastStreamDraw) >= 80*time.Millisecond || m.streamBuf.Len() < 512 {
+				m.streamPending = false
+				m.lastStreamDraw = time.Now()
+				m.refreshViewport(false)
+			}
 		}
-		m.lines = append(m.lines, rendered)
+	case protocol.EventToolCallStart:
+		m.flushThinking()
+		m.flushStream()
+		name, _ := ev.Payload["tool_name"].(string)
+		args, _ := ev.Payload["args"].(map[string]any)
+		callID, _ := ev.Payload["call_id"].(string)
+		m.phase = "Running tool"
+		m.phaseDetail = name
+		m.entries = append(m.entries, entry{
+			kind:    entryTool,
+			title:   cmp.Or(name, "tool"),
+			detail:  summarizeToolArgs(args),
+			running: true,
+		})
+		if callID != "" {
+			m.toolEntries[callID] = len(m.entries) - 1
+		}
+		m.refreshViewport(false)
+	case protocol.EventToolCallResult:
+		name, _ := ev.Payload["tool_name"].(string)
+		callID, _ := ev.Payload["call_id"].(string)
+		isErr, _ := ev.Payload["is_error"].(bool)
+		content, _ := ev.Payload["content"].(string)
+		content = boundOutput(sanitizeOutput(content), 8192)
+		duration, _ := ev.Payload["duration_ms"].(int)
+		idx, ok := m.toolEntries[callID]
+		if !ok || idx < 0 || idx >= len(m.entries) {
+			m.entries = append(m.entries, entry{kind: entryTool, title: cmp.Or(name, "tool")})
+			idx = len(m.entries) - 1
+		}
+		e := &m.entries[idx]
+		e.title = cmp.Or(name, e.title)
+		e.running = false
+		e.isError = isErr
+		e.text = content
+		if e.detail == "" {
+			e.detail = summarizeToolResult(content)
+		}
+		e.meta = formatDurationMS(duration)
+		e.invalidate()
+		delete(m.toolEntries, callID)
+		m.phase = "Thinking"
+		m.phaseDetail = ""
+		m.refreshViewport(false)
+	case protocol.EventUsage:
+		if in, ok := ev.Payload["input_tokens"].(int); ok {
+			m.usage.InputTokens += in
+			m.contextTokens = in
+		}
+		if out, ok := ev.Payload["output_tokens"].(int); ok {
+			m.usage.OutputTokens += out
+		}
+		if cost, ok := ev.Payload["cost_usd"].(float64); ok {
+			m.usage.CostUSD += cost
+		}
+	case protocol.EventError:
+		m.flushThinking()
+		m.flushStream()
+		m.phase = "Error"
+		m.phaseDetail = ""
+		if msg, ok := ev.Payload["error"].(string); ok {
+			m.appendError(msg)
+		}
+	case protocol.EventNotice:
+		if text, ok := ev.Payload["message"].(string); ok && text != "" {
+			m.appendNotice(text)
+		}
+	case protocol.EventCompaction:
+		count, _ := ev.Payload["messages"].(int)
+		m.appendNotice(fmt.Sprintf("Conversation compacted (%d messages summarized)", count))
+	case protocol.EventPlanUpdated:
+		if items, ok := ev.Payload["items"].([]protocol.PlanItem); ok {
+			m.appendNotice(fmt.Sprintf("Plan updated · %d steps", len(items)))
+		}
 	}
-	m.refreshViewport()
+	return waitEvent(m.ctx, m.evCh)
 }
 
-func (m *model) startTurn(prompt string) {
+func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+
+	if m.shellCancel != nil {
+		if key == "ctrl+c" || key == "esc" {
+			m.shellCancel()
+		}
+		return m, nil
+	}
+	if m.pendingApproval != nil && key != "ctrl+c" {
+		switch strings.ToLower(key) {
+		case "y":
+			m.pendingApproval.reply <- protocol.ApprovalDecision{Approved: true}
+			m.pendingApproval = nil
+			m.nextPrompt()
+			m.appendNotice("Approved tool execution")
+		case "a":
+			m.pendingApproval.reply <- protocol.ApprovalDecision{Approved: true, AlwaysAllow: true}
+			m.pendingApproval = nil
+			m.nextPrompt()
+			m.appendNotice("Approved (identical arguments this session)")
+		case "n", "esc":
+			m.pendingApproval.reply <- protocol.ApprovalDecision{Approved: false, Reason: "denied in TUI"}
+			m.pendingApproval = nil
+			m.nextPrompt()
+			m.appendNotice("Denied tool execution")
+		}
+		return m, nil
+	}
+
+	switch key {
+	case "ctrl+c":
+		if m.busy {
+			m.rt.Engine.Cancel(m.sessionID)
+			m.appendNotice("Cancelled active turn")
+			return m, nil
+		}
+		return m, tea.Quit
+	case "esc":
+		if m.busy {
+			m.rt.Engine.Cancel(m.sessionID)
+			m.appendNotice("Cancelled active turn")
+			return m, nil
+		}
+		if _, items := m.menuItems(); len(items) > 0 {
+			m.autoClosed = true
+			m.layout()
+			return m, nil
+		}
+		if m.selection != nil {
+			m.selection = nil
+			return m, nil
+		}
+	case "ctrl+o":
+		m.toggleLatestCollapse()
+		return m, nil
+	case "pgup":
+		m.vp.PageUp()
+		return m, nil
+	case "pgdown":
+		m.vp.PageDown()
+		return m, nil
+	case "home":
+		m.vp.GotoTop()
+		return m, nil
+	case "end":
+		m.vp.GotoBottom()
+		return m, nil
+	case "up":
+		if _, items := m.menuItems(); len(items) > 0 {
+			m.autoIndex = (m.autoIndex - 1 + len(items)) % len(items)
+			return m, nil
+		}
+		if m.historyIdx > 0 && (m.historyIdx < len(m.history) || m.input.Value() == "") {
+			m.historyPrev()
+			return m, nil
+		}
+		if m.input.Value() == "" && len(m.history) > 0 {
+			m.historyIdx = len(m.history)
+			m.historyPrev()
+			return m, nil
+		}
+	case "ctrl+p":
+		m.historyPrev()
+		return m, nil
+	case "down":
+		if _, items := m.menuItems(); len(items) > 0 {
+			m.autoIndex = (m.autoIndex + 1) % len(items)
+			return m, nil
+		}
+		if m.historyIdx < len(m.history) {
+			m.historyNext()
+			return m, nil
+		}
+	case "ctrl+n":
+		m.historyNext()
+		return m, nil
+	case "tab":
+		if kind, items := m.menuItems(); len(items) > 0 {
+			m.autoIndex = min(max(m.autoIndex, 0), len(items)-1)
+			if kind == menuSlash {
+				value := "/" + items[m.autoIndex].value + " "
+				m.input.SetValue(value)
+				m.updateAutocomplete()
+			} else {
+				m.completeFile(items[m.autoIndex])
+			}
+			return m, nil
+		}
+	case "enter":
+		text := strings.TrimSpace(m.input.Value())
+		m.input.SetValue("")
+		m.updateAutocomplete()
+		if text == "" {
+			return m, nil
+		}
+		if m.pendingAsk != nil {
+			m.pendingAsk.reply <- protocol.AskResponse{Answer: text}
+			m.pendingAsk = nil
+			m.input.Placeholder = "Ask anything · /login · /help · !shell · Ctrl+J newline"
+			m.nextPrompt()
+			m.appendNotice("Answered: " + text)
+			return m, nil
+		}
+		if m.busy {
+			m.rt.Engine.Steer(m.sessionID, text)
+			m.appendNotice("Queued steer: " + text)
+			return m, nil
+		}
+		singleLine := !strings.Contains(text, "\n")
+		if singleLine && strings.HasPrefix(text, "!") {
+			return m, m.runShellEscape(strings.TrimSpace(text[1:]))
+		}
+		if singleLine && strings.HasPrefix(text, "/") {
+			m.rememberInput(text)
+			quit := m.handleSlash(text)
+			if m.busy {
+				return m, m.tick()
+			}
+			if quit {
+				return m, tea.Quit
+			}
+			return m, nil
+		}
+		m.rememberInput(text)
+		m.addUserMessage(text)
+		return m, m.startTurn(text)
+	}
+
+	var cmd tea.Cmd
+	m.input, cmd = m.input.Update(msg)
+	m.updateAutocomplete()
+	return m, cmd
+}
+
+func (m *model) rememberInput(text string) {
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	if n := len(m.history); n == 0 || m.history[n-1] != text {
+		m.history = append(m.history, text)
+	}
+	m.historyIdx = len(m.history)
+	m.historyDraft = ""
+}
+
+func (m *model) historyPrev() {
+	if len(m.history) == 0 {
+		return
+	}
+	if m.historyIdx == len(m.history) {
+		m.historyDraft = m.input.Value()
+	}
+	if m.historyIdx > 0 {
+		m.historyIdx--
+	}
+	value := m.history[m.historyIdx]
+	m.input.SetValue(value)
+	m.updateAutocomplete()
+}
+
+func (m *model) historyNext() {
+	if len(m.history) == 0 || m.historyIdx >= len(m.history) {
+		return
+	}
+	m.historyIdx++
+	if m.historyIdx == len(m.history) {
+		m.input.SetValue(m.historyDraft)
+		m.updateAutocomplete()
+		return
+	}
+	value := m.history[m.historyIdx]
+	m.input.SetValue(value)
+	m.updateAutocomplete()
+}
+
+func canCollapse(e *entry) bool {
+	if e.running || strings.TrimSpace(e.text) == "" {
+		return false
+	}
+	return e.kind == entryThinking || e.kind == entryTool
+}
+
+func (m *model) toggleLatestCollapse() {
+	m.selection = nil
+	for i := len(m.entries) - 1; i >= 0; i-- {
+		if canCollapse(&m.entries[i]) {
+			m.entries[i].expanded = !m.entries[i].expanded
+			m.entries[i].invalidate()
+			m.refreshViewport(false)
+			return
+		}
+	}
+	m.appendNotice("Nothing to expand yet")
+}
+
+func (m *model) setCollapseAll(expanded bool) {
+	m.selection = nil
+	for i := range m.entries {
+		if canCollapse(&m.entries[i]) {
+			m.entries[i].expanded = expanded
+			m.entries[i].invalidate()
+		}
+	}
+	m.refreshViewport(false)
+}
+
+// ---------------------------------------------------------------------------
+// Turns
+
+func (m *model) flushThinking() {
+	if m.thinkBuf.Len() == 0 {
+		return
+	}
+	text := m.thinkBuf.String()
+	m.thinkBuf.Reset()
+	if m.rt == nil || !m.rt.Config.ShowThoughts {
+		return
+	}
+	meta := ""
+	if !m.thoughtStarted.IsZero() {
+		meta = formatDuration(time.Since(m.thoughtStarted))
+	}
+	m.thoughtStarted = time.Time{}
+	m.entries = append(m.entries, entry{kind: entryThinking, text: text, meta: meta})
+}
+
+func (m *model) flushStream() {
+	if m.streamBuf.Len() == 0 {
+		return
+	}
+	text := m.streamBuf.String()
+	m.streamBuf.Reset()
+	m.streamPending = false
+	m.entries = append(m.entries, entry{kind: entryAssistant, text: text})
+	m.refreshViewport(true)
+}
+
+func (m *model) startTurn(prompt string) tea.Cmd {
 	m.busy = true
+	m.phase = "Thinking"
+	m.phaseDetail = ""
+	m.turnStarted = time.Now()
+	m.thoughtStarted = time.Time{}
+	m.toolEntries = map[string]int{}
 	post := func(msg tea.Msg) {
 		select {
 		case m.evCh <- msg:
@@ -353,6 +966,7 @@ func (m *model) startTurn(prompt string) {
 		})
 		post(turnDoneMsg{trace: trace, err: err})
 	}()
+	return m.tick()
 }
 
 func (m *model) nextPrompt() {
@@ -369,26 +983,70 @@ func (m *model) nextPrompt() {
 	m.queue = m.queue[1:]
 }
 
-type shellDone string
-
 func (m *model) runShellEscape(command string) tea.Cmd {
 	tool, ok := m.rt.Registry.Get("run_command")
 	if !ok {
-		m.appendSystem("Shell disabled")
+		m.appendNotice("Shell disabled")
 		return nil
 	}
-	m.appendLine(toolStyle.Render("$ " + command))
+	m.entries = append(m.entries, entry{kind: entryTool, title: "shell", detail: command, running: true})
+	idx := len(m.entries) - 1
+	started := time.Now()
+	m.refreshViewport(false)
 	ctx, cancel := context.WithCancel(m.ctx)
 	m.shellCancel = cancel
-	return func() tea.Msg {
+	go func() {
 		defer cancel()
 		out, err := tool.Execute(ctx, map[string]any{"command": command})
-		if err != nil {
-			return shellDone(errStyle.Render(err.Error()))
+		select {
+		case m.evCh <- shellDone{output: out, err: err, idx: idx, dur: time.Since(started)}:
+		case <-m.ctx.Done():
 		}
-		return shellDone(strings.TrimSpace(out))
-	}
+	}()
+	return waitEvent(m.ctx, m.evCh)
 }
+
+func formatDuration(d time.Duration) string {
+	if d < time.Second {
+		return fmt.Sprintf("%dms", d.Milliseconds())
+	}
+	if d < time.Minute {
+		return fmt.Sprintf("%.1fs", d.Seconds())
+	}
+	return fmt.Sprintf("%dm%02ds", int(d.Minutes()), int(d.Seconds())%60)
+}
+
+func formatDurationMS(ms int) string {
+	if ms <= 0 {
+		return ""
+	}
+	return formatDuration(time.Duration(ms) * time.Millisecond)
+}
+
+func summarizeToolArgs(args map[string]any) string {
+	for _, key := range []string{"command", "path", "file_path", "pattern", "query", "url", "task", "description"} {
+		if v, ok := args[key].(string); ok && strings.TrimSpace(v) != "" {
+			return truncateCells(oneLine(sanitizeOutput(v)), 90)
+		}
+	}
+	if len(args) == 0 {
+		return ""
+	}
+	return truncateCells(oneLine(sanitizeOutput(protocol.MarshalJSONString(args))), 90)
+}
+
+func summarizeToolResult(content string) string {
+	for _, line := range strings.Split(sanitizeOutput(content), "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			return truncateCells(oneLine(line), 110)
+		}
+	}
+	return ""
+}
+
+// ---------------------------------------------------------------------------
+// Slash commands
 
 func (m *model) handleSlash(line string) (quit bool) {
 	fields := strings.Fields(line)
@@ -399,129 +1057,497 @@ func (m *model) handleSlash(line string) (quit bool) {
 	case "/quit", "/exit":
 		return true
 	case "/clear":
-		m.lines = nil
-		m.refreshViewport()
+		m.entries = nil
+		m.selection = nil
+		m.refreshViewport(true)
 	case "/help":
-		m.appendSystem("Commands: /model [provider] <model>, /mode <ask|auto-edit|read-only|full-auto>, /compact, /fork, /skills, /plugins, /mcp, /audit, /doctor, /reload, /clear, /quit, !<shell>")
-	case "/mode":
-		if arg == "" {
-			m.appendSystem("Current mode: " + m.rt.Policy.SessionMode(m.sessionID))
-		} else if err := m.rt.Policy.SetSessionMode(m.sessionID, arg); err != nil {
-			m.appendSystem("Invalid mode: " + err.Error())
-		} else {
-			m.appendSystem("Mode set to " + m.rt.Policy.SessionMode(m.sessionID))
+		m.appendEntry(entry{kind: entryRaw, lines: helpLines(m.contentWidth())})
+	case "/login":
+		if m.busy || m.shellCancel != nil || m.pendingApproval != nil || m.pendingAsk != nil {
+			m.appendError("Finish or cancel the current turn before logging in")
+			return false
 		}
+		m.selection = nil
+		prov, _ := m.rt.Engine.SessionModel(m.sessionID)
+		m.login = newLoginWizard(m.contentWidth(), prov)
+		return false
+	case "/thinking":
+		if arg == "" {
+			prov, model := m.rt.Engine.SessionModel(m.sessionID)
+			prof := m.rt.Config.Profiles[prov]
+			levels := config.ThinkingLevelsFor(providerKind(m.rt, prov), model)
+			current := cmp.Or(prof.ReasoningEffort, "default")
+			if len(levels) == 0 {
+				m.appendNotice(fmt.Sprintf("Thinking level: not adjustable for %s", model))
+			} else {
+				m.appendNotice(fmt.Sprintf("Thinking level: %s (options: %s)", current, strings.Join(levels, ", ")))
+			}
+			return false
+		}
+		level, err := m.rt.SetThinkingLevel(m.sessionID, arg)
+		if err != nil {
+			m.appendError(err.Error())
+			return false
+		}
+		m.refreshBanner()
+		m.appendNotice("Thinking level set to " + level)
 	case "/model":
 		if len(fields) == 1 {
 			p, mod := m.rt.Engine.SessionModel(m.sessionID)
-			m.appendSystem(fmt.Sprintf("Active model: %s / %s", p, mod))
+			m.appendNotice(fmt.Sprintf("Active model: %s / %s", p, mod))
 		} else if len(fields) == 2 {
 			if err := m.rt.SwitchSessionModel(m.sessionID, "", fields[1]); err != nil {
-				m.appendLine(errStyle.Render(err.Error()))
+				m.appendError(err.Error())
 			} else {
-				m.appendSystem("Switched model to " + fields[1])
+				m.refreshBanner()
+				m.appendNotice("Switched model to " + fields[1])
 			}
 		} else {
 			if err := m.rt.SwitchSessionModel(m.sessionID, fields[1], fields[2]); err != nil {
-				m.appendLine(errStyle.Render(err.Error()))
+				m.appendError(err.Error())
 			} else {
-				m.appendSystem("Switched to " + fields[1] + " / " + fields[2])
+				m.refreshBanner()
+				m.appendNotice("Switched to " + fields[1] + " / " + fields[2])
 			}
+		}
+	case "/mode":
+		if arg == "" {
+			m.appendNotice("Current mode: " + m.rt.Policy.SessionMode(m.sessionID))
+		} else if err := m.rt.Policy.SetSessionMode(m.sessionID, arg); err != nil {
+			m.appendError("Invalid mode: " + err.Error())
+		} else {
+			m.appendNotice("Mode set to " + m.rt.Policy.SessionMode(m.sessionID))
+		}
+	case "/expand":
+		switch strings.ToLower(arg) {
+		case "", "last":
+			m.toggleLatestCollapse()
+		case "all":
+			m.setCollapseAll(true)
+			m.appendNotice("Expanded thinking and tool output")
+		case "collapse", "none":
+			m.setCollapseAll(false)
+			m.appendNotice("Collapsed thinking and tool output")
+		default:
+			m.appendError("Usage: /expand [last|all|collapse]")
 		}
 	case "/compact":
 		if _, err := m.rt.Engine.Compact(m.ctx, m.sessionID, nil); err != nil {
-			m.appendLine(errStyle.Render(err.Error()))
+			m.appendError(err.Error())
 		} else {
-			m.appendSystem("Conversation compacted")
+			m.appendNotice("Conversation compacted")
 		}
 	case "/fork":
 		if f, err := m.rt.Engine.Fork(m.ctx, m.sessionID, "", arg); err != nil {
-			m.appendLine(errStyle.Render(err.Error()))
+			m.appendError(err.Error())
 		} else {
 			m.sessionID = f.ID
-			m.appendSystem("Forked into session " + f.ID)
+			m.refreshBanner()
+			m.appendNotice("Forked into session " + f.ID)
 		}
 	case "/skills":
 		for _, s := range m.rt.ListSkills() {
-			m.appendSystem(fmt.Sprintf("skill %-20s %s [%s]", s.Name, s.Description, s.Source))
+			m.appendNotice(fmt.Sprintf("skill %-20s %s [%s]", s.Name, s.Description, s.Source))
 		}
 	case "/plugins":
 		for _, p := range m.rt.Plugins.List() {
-			m.appendSystem(fmt.Sprintf("plugin %-16s tools=%v err=%s", p.Name, p.Tools, p.Error))
+			m.appendNotice(fmt.Sprintf("plugin %-16s tools=%v err=%s", p.Name, p.Tools, p.Error))
 		}
 	case "/mcp":
 		for _, s := range m.rt.MCP.Status() {
-			m.appendSystem(fmt.Sprintf("mcp %-16s connected=%v tools=%d err=%s", s.Name, s.Connected, s.ToolCount, s.Error))
+			m.appendNotice(fmt.Sprintf("mcp %-16s connected=%v tools=%d err=%s", s.Name, s.Connected, s.ToolCount, s.Error))
 		}
 	case "/audit":
 		evts, _ := m.rt.Store.ListAudit(m.ctx, m.sessionID, 15)
 		for _, a := range evts {
-			m.appendSystem(fmt.Sprintf("[%s] %s/%s -> %s", a.Timestamp.Format("15:04:05"), a.Category, a.Action, a.Outcome))
+			m.appendNotice(fmt.Sprintf("[%s] %s/%s -> %s", a.Timestamp.Format("15:04:05"), a.Category, a.Action, a.Outcome))
 		}
 	case "/doctor":
 		d := m.rt.Doctor()
-		m.appendSystem(fmt.Sprintf("provider=%s/%s key=%v mode=%s sandbox=%s(%v) browser=%v tools=%d skills=%d",
+		m.appendNotice(fmt.Sprintf("provider=%s/%s key=%v mode=%s sandbox=%s(%v) browser=%v tools=%d skills=%d",
 			d.Provider, d.Model, d.APIKeyConfigured, d.ApprovalMode, d.Sandbox.Backend, d.Sandbox.Available, d.BrowserAvailable, d.ActiveTools, d.SkillsCount))
 	case "/reload":
 		if err := m.rt.Reload(m.ctx); err != nil {
-			m.appendLine(errStyle.Render(err.Error()))
+			m.appendError(err.Error())
 		} else {
-			m.appendSystem("Reloaded skills, plugins, MCP, and instructions")
+			m.refreshBanner()
+			m.invalidateEntries()
+			m.appendNotice("Reloaded skills, plugins, MCP, and instructions")
 		}
 	default:
-		// Check plugin-registered commands, then custom markdown commands.
 		name := strings.TrimPrefix(cmd, "/")
 		if pCmd, ok := m.rt.Plugins.Command(name); ok {
 			out, err := pCmd.Execute(m.ctx, arg)
 			if err != nil {
-				m.appendLine(errStyle.Render(err.Error()))
+				m.appendError(err.Error())
 			} else {
-				m.appendSystem(out)
+				m.appendNotice(out)
 			}
 			return false
 		}
 		if cCmd, ok := m.rt.Commands[name]; ok {
 			expanded := cCmd.Expand(arg)
-			m.appendLine(userStyle.Render("you> " + expanded))
+			m.addUserMessage(expanded)
 			m.startTurn(expanded)
 			return false
 		}
-		m.appendLine(errStyle.Render("Unknown command: " + cmd + " (type /help)"))
+		m.appendError("Unknown command: " + cmd + " (type /help)")
 	}
 	return false
 }
 
-func (m *model) View() tea.View {
-	prov, mod := m.rt.Engine.SessionModel(m.sessionID)
-	hdr := headerStyle.Render(fmt.Sprintf("GORU v2  │  %s/%s  │  mode:%s  │  sandbox:%s  │  session:%s",
-		prov, mod, m.rt.Policy.SessionMode(m.sessionID), cmp.Or(m.rt.Config.Sandbox.Mode, "off"), m.sessionID[:min(8, len(m.sessionID))]))
+func helpLines(width int) []string {
+	type section struct {
+		title string
+		rows  [][2]string
+	}
+	sections := []section{
+		{"Session", [][2]string{
+			{"/clear", "Clear the transcript"},
+			{"/compact", "Summarize older turns to free context"},
+			{"/fork [title]", "Fork this session"},
+			{"/quit", "Exit goru"},
+		}},
+		{"Model", [][2]string{
+			{"/login", "Connect DeepSeek, OpenAI, or an OpenAI-compatible endpoint"},
+			{"/model [provider] [model]", "Show or switch the active model"},
+			{"/thinking [level]", "Set reasoning effort for this model"},
+		}},
+		{"Work", [][2]string{
+			{"/mode <mode>", "Switch approval mode"},
+			{"/expand [last|all|collapse]", "Expand or collapse thinking and tool output"},
+			{"/skills · /plugins · /mcp", "Inspect extensions"},
+			{"/audit · /doctor", "Inspect audit events and runtime health"},
+			{"/reload", "Reload skills, plugins, MCP, and instructions"},
+		}},
+		{"Input", [][2]string{
+			{"Enter", "Send, or queue a steering message while the model runs"},
+			{"Ctrl+J · Alt+Enter", "Insert a newline"},
+			{"Esc · Ctrl+C", "Interrupt the turn; Ctrl+C on an idle prompt exits"},
+			{"PgUp · PgDn · Home · End", "Scroll the transcript"},
+			{"Tab", "Complete a /command or @file"},
+			{"Ctrl+O", "Expand or collapse thinking and tool output"},
+			{"↑ · ↓", "Move lines; history when the prompt is empty"},
+			{"Ctrl+P · Ctrl+N", "Previous or next input history"},
+			{"Mouse drag", "Select transcript text and copy it"},
+			{"@path", "Mention a file; Tab completes workspace paths"},
+			{"!command", "Run a local shell command"},
+		}},
+	}
+	keyWidth := 0
+	for _, s := range sections {
+		for _, row := range s.rows {
+			keyWidth = max(keyWidth, lipgloss.Width(row[0]))
+		}
+	}
+	keyWidth = min(keyWidth, 30)
+	out := []string{"  " + brandStyle.Render("Commands")}
+	indent := "    " + spaces(keyWidth+2)
+	for _, s := range sections {
+		out = append(out, "")
+		out = append(out, "  "+dimStyle.Render(s.title))
+		for _, row := range s.rows {
+			key := textStyle.Render(row[0])
+			pad := spaces(keyWidth - lipgloss.Width(row[0]))
+			line := "    " + key + pad + "  " + mutedStyle.Render(row[1])
+			if lipgloss.Width(line) <= width-1 {
+				out = append(out, line)
+			} else {
+				out = append(out, "    "+key)
+				for _, wrapped := range wrapCells(row[1], max(10, width-len(indent))) {
+					out = append(out, indent+mutedStyle.Render(wrapped))
+				}
+			}
+		}
+	}
+	out = append(out, "")
+	return out
+}
 
-	body := m.vp.View()
-	if m.pendingApproval != nil {
-		req := m.pendingApproval.req
-		detail := req.Diff
-		if detail == "" {
-			detail = protocol.MarshalJSONString(req.Args)
+// ---------------------------------------------------------------------------
+// View
+
+func (m *model) View() tea.View {
+	if m.width <= 0 || m.height <= 0 {
+		v := tea.NewView("")
+		v.AltScreen = true
+		return v
+	}
+	width := m.contentWidth()
+	if m.login != nil {
+		lines := strings.Split(m.loginView(m.width, m.height), "\n")
+		for i := range lines {
+			lines[i] = fitLine(lines[i], width)
 		}
-		if len(detail) > 1200 {
-			detail = strings.ToValidUTF8(detail[:1200], "") + "\n..."
+		v := tea.NewView(strings.Join(lines, "\n"))
+		v.AltScreen = true
+		v.WindowTitle = "goru · login"
+		v.MouseMode = tea.MouseModeNone
+		if theme.colorsOn {
+			v.BackgroundColor = lipgloss.Color(theme.background)
+			v.ForegroundColor = lipgloss.Color(theme.text)
 		}
-		modal := modalStyle.Render(fmt.Sprintf("Approval Required: %s (%s)\n\n%s\n\n[y] Allow once   [a] Same arguments this session   [n] Deny",
-			req.ToolName, req.RiskLevel, detail))
-		body = modal
+		return v
 	}
 
-	state := "Ready"
+	atBottom := m.vp.AtBottom()
+	m.layout()
+	if atBottom {
+		m.vp.GotoBottom()
+	}
+
+	var body []string
+	if m.pendingApproval != nil {
+		body = m.approvalModal(width)
+	} else {
+		body = strings.Split(m.vp.View(), "\n")
+	}
+	for len(body) < m.bodyHeight() {
+		body = append(body, "")
+	}
+	if len(body) > m.bodyHeight() {
+		body = body[:m.bodyHeight()]
+	}
+	if m.pendingApproval == nil {
+		m.applySelection(body, m.vp.YOffset())
+	}
+
+	menuLines := m.autocompleteMenu(width)
+	status := m.statusLine(width)
+	inputLines, cursorX, cursorY := m.inputLines(width)
+	footer := m.footerLine(width)
+
+	all := make([]string, 0, len(body)+len(menuLines)+len(inputLines)+2)
+	all = append(all, body...)
+	all = append(all, menuLines...)
+	all = append(all, status)
+	all = append(all, inputLines...)
+	all = append(all, footer)
+	for i, line := range all {
+		all[i] = fitLine(line, width)
+	}
+	for len(all) < m.height {
+		all = append(all, "")
+	}
+	if len(all) > m.height {
+		all = all[:m.height]
+	}
+
+	v := tea.NewView(strings.Join(all, "\n"))
+	v.AltScreen = true
+	v.WindowTitle = "goru"
+	if m.pendingApproval == nil {
+		v.MouseMode = tea.MouseModeCellMotion
+	}
+	if theme.colorsOn {
+		v.BackgroundColor = lipgloss.Color(theme.background)
+		v.ForegroundColor = lipgloss.Color(theme.text)
+	}
+	if m.pendingApproval == nil {
+		row := m.bodyHeight() + len(menuLines) + 1 + cursorY
+		v.Cursor = tea.NewCursor(min(cursorX, width-1), min(row, m.height-1))
+	}
+	return v
+}
+
+func (m *model) statusLine(width int) string {
+	if m.pendingAsk != nil {
+		q := truncateCells(oneLine(m.pendingAsk.req.Question), max(10, width-24))
+		return fitLine("  "+brandStyle.Render("? ")+textStyle.Render(q)+mutedStyle.Render(" · type an answer"), width)
+	}
 	if m.busy {
-		state = "Streaming... (type to steer, Esc to cancel)"
+		elapsed := time.Since(m.turnStarted).Seconds()
+		frame := spinnerFrames[int(time.Since(m.turnStarted)/(100*time.Millisecond))%len(spinnerFrames)]
+		phase := cmp.Or(m.phase, "Working")
+		row := "  " + brandStyle.Render(frame+" "+phase) + mutedStyle.Render(fmt.Sprintf(" (%.0fs · Esc to interrupt)", elapsed))
+		if m.phaseDetail != "" {
+			row += mutedStyle.Render(" · " + truncateCells(m.phaseDetail, max(10, width-lipgloss.Width(row)-8)))
+		}
+		if len(m.queue) > 0 {
+			row += dimStyle.Render(fmt.Sprintf(" · %d waiting", len(m.queue)))
+		}
+		return fitLine(row, width)
 	}
 	if len(m.queue) > 0 {
-		state += fmt.Sprintf(" · %d waiting", len(m.queue))
+		return fitLine("  "+dimStyle.Render(fmt.Sprintf("%d interaction(s) waiting", len(m.queue))), width)
 	}
-	status := statusStyle.Render(fmt.Sprintf("%s  │  tokens in:%d out:%d  │  $%.4f",
-		state, m.usage.InputTokens, m.usage.OutputTokens, m.usage.CostUSD))
+	return ""
+}
 
-	v := tea.NewView(fmt.Sprintf("%s\n%s\n%s\n%s", hdr, body, m.input.View(), status))
-	v.AltScreen = true
-	return v
+func (m *model) autocompleteMenu(width int) []string {
+	_, items := m.menuItems()
+	if len(items) == 0 {
+		return nil
+	}
+	maxRows := min(len(items), 6)
+	start := 0
+	if m.autoIndex >= maxRows {
+		start = m.autoIndex - maxRows + 1
+	}
+	end := min(len(items), start+maxRows)
+	nameWidth := 0
+	for i := start; i < end; i++ {
+		nameWidth = max(nameWidth, lipgloss.Width(items[i].label))
+	}
+	nameWidth = min(nameWidth, max(10, width/2))
+	out := make([]string, 0, maxRows+1)
+	for i := start; i < end; i++ {
+		item := items[i]
+		marker := "  "
+		if i == m.autoIndex {
+			marker = "▸ "
+		}
+		name := truncateCells(item.label, nameWidth)
+		row := marker + padCells(name, nameWidth)
+		descRoom := width - lipgloss.Width(row) - 3
+		if descRoom > 8 {
+			row += "  " + truncateCells(item.desc, descRoom)
+		}
+		row = fitLine(row, width-1)
+		if i == m.autoIndex {
+			out = append(out, selectedRowStyle.Render(padCells(row, width)))
+		} else {
+			out = append(out, mutedStyle.Render(row))
+		}
+	}
+	if len(items) > maxRows {
+		hint := fmt.Sprintf("    (%d/%d — ↑/↓ select · Tab complete · Esc close)", m.autoIndex+1, len(items))
+		out = append(out, dimStyle.Render(truncateCells(hint, width)))
+	}
+	return out
+}
+
+func commandLabel(item slashCommand) string {
+	name := "/" + item.name
+	if item.args != "" {
+		name += " " + item.args
+	}
+	return name
+}
+
+func (m *model) inputLines(width int) ([]string, int, int) {
+	height := max(1, m.input.Height())
+	lines := strings.Split(m.input.View(), "\n")
+	if len(lines) < height {
+		lines = append(lines, make([]string, height-len(lines))...)
+	}
+	if len(lines) > height {
+		lines = lines[:height]
+	}
+	inner := max(1, width-3)
+	out := make([]string, 0, height)
+	for i, line := range lines {
+		line = fitLine(line, inner)
+		prefix := "  "
+		prefixStyle := userTextStyle
+		if i == 0 {
+			prefix = "❯ "
+			prefixStyle = userPrefixStyle
+		}
+		pad := inputFillStyle.Render(spaces(max(0, width-3-lipgloss.Width(line))))
+		out = append(out, inputFillStyle.Render(" ")+prefixStyle.Render(prefix)+line+pad)
+	}
+	cursorX, cursorY := 3, 0
+	if c := m.input.Cursor(); c != nil {
+		cursorX = 3 + c.Position.X
+		cursorY = c.Position.Y
+	}
+	cursorX = min(max(cursorX, 0), width-1)
+	cursorY = min(max(cursorY, 0), height-1)
+	return out, cursorX, cursorY
+}
+
+func (m *model) footerLine(width int) string {
+	prov, modelName := m.rt.Engine.SessionModel(m.sessionID)
+	prof := m.rt.Config.Profiles[prov]
+	branch := detectGitBranch(m.rt.Config.Workspace)
+	left := brandStyle.Render("◈ goru")
+	if ws := shortenPath(m.rt.Config.Workspace, max(12, width/4)); ws != "" {
+		left += mutedStyle.Render(" · " + ws)
+		if branch != "" {
+			left += dimStyle.Render(" (" + branch + ")")
+		}
+	}
+	if mode := m.rt.Policy.SessionMode(m.sessionID); mode != "" {
+		left += dimStyle.Render(" · " + mode)
+	}
+
+	var stats []string
+	if tokens := m.usage.InputTokens + m.usage.OutputTokens; tokens > 0 {
+		stats = append(stats, formatCompact(tokens)+" tok")
+	}
+	if m.usage.InputTokens > 0 {
+		stats = append(stats, "↑"+formatCompact(m.usage.InputTokens))
+	}
+	if m.usage.OutputTokens > 0 {
+		stats = append(stats, "↓"+formatCompact(m.usage.OutputTokens))
+	}
+	if m.usage.CostUSD > 0 {
+		stats = append(stats, fmt.Sprintf("$%.4f", m.usage.CostUSD))
+	}
+	if m.contextTokens > 0 && prof.ContextWindow > 0 {
+		pct := m.contextTokens * 100 / prof.ContextWindow
+		ctx := fmt.Sprintf("%d%%/%s", pct, formatCompact(prof.ContextWindow))
+		styled := ctx
+		if pct > 90 {
+			styled = errorStyle.Render(ctx)
+		} else if pct > 70 {
+			styled = warningStyle.Render(ctx)
+		}
+		stats = append(stats, styled)
+	}
+	right := ""
+	if len(stats) > 0 {
+		right = mutedStyle.Render(strings.Join(stats, " ") + " · ")
+	}
+	modelLabel := modelName
+	if level := profileThinking(prof); level != "" {
+		modelLabel += ":" + level
+	}
+	right += brandStyle.Render(modelLabel)
+
+	leftW, rightW := lipgloss.Width(left), lipgloss.Width(right)
+	switch {
+	case leftW+2+rightW <= width:
+		return left + spaces(width-leftW-rightW) + right
+	case rightW <= width:
+		room := width - rightW - 2
+		if room >= 8 {
+			l := truncateCells(left, room)
+			return l + spaces(max(1, width-lipgloss.Width(l)-rightW)) + right
+		}
+		return spaces(max(0, width-rightW)) + right
+	default:
+		return truncateCells(right, width)
+	}
+}
+
+func (m *model) approvalModal(width int) []string {
+	req := m.pendingApproval.req
+	detail := req.Diff
+	if detail == "" {
+		detail = protocol.MarshalJSONString(req.Args)
+	}
+	detail = sanitizeOutput(detail)
+	panelWidth := min(max(40, width-4), 84)
+	if panelWidth+2 > width-1 {
+		panelWidth = max(10, width-3)
+	}
+	inner := max(10, panelWidth-8)
+	lines := strings.Split(detail, "\n")
+	if len(lines) > 14 {
+		lines = append(lines[:14], "… (truncated)")
+	}
+	for i := range lines {
+		lines[i] = truncateCells(lines[i], inner)
+	}
+	detail = strings.Join(lines, "\n")
+	actions := strings.Join(wrapCells("[y] Allow once    [a] Same arguments this session    [n] Deny", inner), "\n")
+	header := strings.Join(wrapCells("Approval required · "+req.ToolName+" ("+req.RiskLevel+")", inner), "\n")
+	content := errorStyle.Render(header) + "\n\n" +
+		detail + "\n\n" +
+		textStyle.Render(actions)
+	panel := panelStyle.Width(panelWidth).Render(content)
+	placed := lipgloss.Place(width, m.bodyHeight(), lipgloss.Center, lipgloss.Center, panel)
+	return strings.Split(placed, "\n")
 }

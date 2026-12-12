@@ -27,9 +27,42 @@ func (p *OpenAIProvider) Name() string {
 	return cmp.Or(p.ProviderName, "openai")
 }
 
+// openAIReasoningEffort maps goru's thinking level to an OpenAI effort value.
+// "off" omits the parameter and lets the model's default apply.
+func openAIReasoningEffort(level string) string {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "", "off":
+		return ""
+	case "minimal", "low", "medium", "high":
+		return strings.ToLower(strings.TrimSpace(level))
+	case "xhigh", "max":
+		return "high"
+	default:
+		return strings.ToLower(strings.TrimSpace(level))
+	}
+}
+
+// applyDeepSeekThinking enables or disables hybrid reasoning on the current
+// DeepSeek models. Legacy chat/reasoner aliases do not expose these fields.
+func applyDeepSeekThinking(payload *oaiRequest, modelLower, level string) {
+	if !strings.Contains(modelLower, "deepseek-flash") && !strings.Contains(modelLower, "deepseek-v4") {
+		return
+	}
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "":
+		return
+	case "off":
+		payload.Thinking = map[string]any{"type": "disabled"}
+	default:
+		payload.Thinking = map[string]any{"type": "enabled"}
+		payload.ReasoningEffort = strings.ToLower(strings.TrimSpace(level))
+	}
+}
+
 type oaiRequest struct {
 	MaxCompletionTokens int               `json:"max_completion_tokens,omitzero"`
 	ReasoningEffort     string            `json:"reasoning_effort,omitempty"`
+	Thinking            map[string]any    `json:"thinking,omitempty"`
 	ResponseFormat      any               `json:"response_format,omitempty"`
 	Model               string            `json:"model"`
 	Messages            []oaiMessage      `json:"messages"`
@@ -196,12 +229,17 @@ func (p *OpenAIProvider) Stream(ctx context.Context, req Request, onDelta func(D
 		MaxTokens:     req.MaxTokens,
 		Temperature:   req.Temperature,
 	}
-	family, _, _ := strings.Cut(strings.ToLower(req.Model), "-")
-	if family == "o1" || family == "o3" || family == "o4" {
+	modelLower := strings.ToLower(req.Model)
+	family, _, _ := strings.Cut(modelLower, "-")
+	if family == "o1" || family == "o3" || family == "o4" ||
+		strings.HasPrefix(modelLower, "gpt-5") || strings.HasPrefix(modelLower, "gpt-6") {
 		payload.MaxCompletionTokens = req.MaxTokens
 		payload.MaxTokens = 0
 		payload.Temperature = nil
-		payload.ReasoningEffort = req.ReasoningEffort
+		payload.ReasoningEffort = openAIReasoningEffort(req.ReasoningEffort)
+	}
+	if p.Name() == "deepseek" {
+		applyDeepSeekThinking(&payload, modelLower, req.ReasoningEffort)
 	}
 	if req.OutputSchema != "" && p.Name() == "openai" {
 		var schema map[string]any

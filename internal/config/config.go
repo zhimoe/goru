@@ -35,8 +35,8 @@ var BuiltinProviders = []BuiltinProviderInfo{
 		ID:           ProviderDeepSeek,
 		DisplayName:  "DeepSeek",
 		DefaultURL:   "https://api.deepseek.com/v1",
-		DefaultModel: "deepseek-chat",
-		Models:       []string{"deepseek-chat", "deepseek-reasoner"},
+		DefaultModel: "deepseek-flash",
+		Models:       []string{"deepseek-flash", "deepseek-v4-pro", "deepseek-chat", "deepseek-reasoner"},
 		EnvVar:       "DEEPSEEK_API_KEY",
 	},
 	{
@@ -211,8 +211,11 @@ func Default() Config {
 	profiles := make(map[string]ProviderProfile, len(BuiltinProviders))
 	for _, p := range BuiltinProviders {
 		cw := 128000
-		if p.ID == ProviderAnthropic {
+		switch p.ID {
+		case ProviderAnthropic:
 			cw = 200000
+		case ProviderDeepSeek:
+			cw = 1000000
 		}
 		profiles[string(p.ID)] = ProviderProfile{
 			Provider:      p.ID,
@@ -307,6 +310,9 @@ func Load(workspace string, configPath string, trustProject bool) (Config, *Cred
 	if creds.DefaultProvider != "" {
 		cfg.DefaultProvider = creds.DefaultProvider
 	}
+	if cfg.Profiles == nil {
+		cfg.Profiles = make(map[string]ProviderProfile)
+	}
 	for name, entry := range creds.Providers {
 		prof := cfg.Profiles[name]
 		if prof.Provider == "" {
@@ -317,6 +323,18 @@ func Load(workspace string, configPath string, trustProject bool) (Config, *Cred
 		}
 		if entry.Model != "" {
 			prof.Model = entry.Model
+		}
+		if entry.ReasoningEffort != "" {
+			prof.ReasoningEffort = entry.ReasoningEffort
+		}
+		if entry.RequiresAPIKey != nil {
+			prof.RequiresAPIKey = entry.RequiresAPIKey
+		}
+		if prof.MaxTokens <= 0 {
+			prof.MaxTokens = 8192
+		}
+		if prof.ContextWindow <= 0 {
+			prof.ContextWindow = 128000
 		}
 		cfg.Profiles[name] = prof
 	}
@@ -358,6 +376,8 @@ func (c *Config) Validate() error {
 		if p.ThinkingBudget != 0 && (p.ThinkingBudget < 1024 || p.ThinkingBudget >= cmp.Or(p.MaxTokens, 8192)) {
 			return fmt.Errorf("invalid thinking_budget in %q", name)
 		}
+		p.ReasoningEffort = ClampThinkingLevel(p.Provider, p.Model, p.ReasoningEffort)
+		c.Profiles[name] = p
 	}
 	switch c.Sandbox.Mode {
 	case "", "off", "read-only", "workspace-write":

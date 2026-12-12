@@ -29,9 +29,10 @@ import (
 	"github.com/zhimoe/goru/internal/transport/httpapi"
 	"github.com/zhimoe/goru/internal/transport/rpc"
 	"github.com/zhimoe/goru/internal/transport/tui"
+	"github.com/zhimoe/goru/internal/version"
 )
 
-const Version = "2.0.0"
+const Version = version.Version
 
 // Run is the main CLI dispatcher for `goru`.
 func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -557,7 +558,7 @@ func printHelp(w io.Writer) {
 
 Usage:
   goru                          Launch interactive Terminal Coding TUI
-  goru login                    Interactive provider setup (DeepSeek / OpenAI / Anthropic)
+  goru login                    Provider setup (DeepSeek / OpenAI / Anthropic / custom)
   goru -p "prompt" [flags]      Headless one-shot execution (text / json / stream-json)
   goru run [flags] "prompt"     Headless one-shot execution
   goru serve [flags]            HTTP + SSE + WebSocket Agent Server + Embedded Web Terminal UI
@@ -569,7 +570,7 @@ Usage:
   goru audit [flags]            Inspect append-only security audit log
   goru mcp | skills | plugins   Inspect configured MCP servers, Agent Skills, MoeJS plugins
 
-Providers (configure with `+"`goru login`"+` or env vars):
-  deepseek (%s), openai (%s), anthropic (%s)
+Providers (configure with `+"`goru login`"+`, the TUI /login wizard, or env vars):
+  deepseek (%s), openai (%s), anthropic (%s); any OpenAI-compatible base URL
 `, Version, config.BuiltinProviders[0].EnvVar, config.BuiltinProviders[1].EnvVar, config.BuiltinProviders[2].EnvVar)
 }

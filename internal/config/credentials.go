@@ -11,9 +11,13 @@ import (
 
 // ProviderCredential holds API key and optional overrides saved by `goru login`.
 type ProviderCredential struct {
-	APIKey  string `json:"api_key"`
-	BaseURL string `json:"base_url,omitempty"`
-	Model   string `json:"model,omitempty"`
+	APIKey          string `json:"api_key"`
+	BaseURL         string `json:"base_url,omitempty"`
+	Model           string `json:"model,omitempty"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+	// RequiresAPIKey is false for local OpenAI-compatible endpoints that do not
+	// authenticate. Nil keeps the built-in default (a key is required).
+	RequiresAPIKey *bool `json:"requires_api_key,omitempty"`
 }
 
 // Credentials is persisted at ~/.config/goru/credentials.json with 0600 permissions.

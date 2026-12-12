@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -188,6 +189,11 @@ func New(ctx context.Context, opts Options) (*Runtime, error) {
 	if opts.Model != "" {
 		prof.Model = opts.Model
 	}
+	prof.ReasoningEffort = config.ClampThinkingLevel(prof.Provider, prof.Model, prof.ReasoningEffort)
+	if cfg.Profiles == nil {
+		cfg.Profiles = make(map[string]config.ProviderProfile)
+	}
+	cfg.Profiles[provName] = prof
 	apiKey := cmp.Or(opts.APIKey, cfg.ResolveAPIKey(creds, provName))
 
 	redactor.AddSecrets(apiKey)
@@ -507,15 +513,21 @@ func (r *Runtime) switchModel(id, providerName, model string) error {
 	if model != "" {
 		prof.Model = model
 	}
+	prof.ReasoningEffort = config.ClampThinkingLevel(prof.Provider, prof.Model, prof.ReasoningEffort)
 	apiKey := r.Config.ResolveAPIKey(r.Credentials, name)
 	if apiKey == "" && !prof.Keyless() {
 		return fmt.Errorf("no API key configured for provider %q (run `goru login`)", name)
 	}
-	r.Redactor.AddSecrets(apiKey)
 	prov, err := llm.NewProvider(prof, apiKey, r.httpClient)
 	if err != nil {
 		return err
 	}
+	if r.Config.Profiles == nil {
+		r.Config.Profiles = make(map[string]config.ProviderProfile)
+	}
+	r.Config.Profiles[name] = prof
+	r.Redactor.AddSecrets(apiKey)
+	r.Engine.SetProfile(name, prof)
 	if id == "" {
 		r.Engine.SetProvider(name, prof.Model, prov)
 	} else {
@@ -529,6 +541,81 @@ func (r *Runtime) switchModel(id, providerName, model string) error {
 		Target:   name + "/" + prof.Model,
 	})
 	return nil
+}
+
+// LoginProvider saves a provider credential, applies it to the live config and
+// engine, and switches the requested session (and new sessions) to it.
+func (r *Runtime) LoginProvider(ctx context.Context, sessionID string, spec config.LoginSpec) error {
+	if err := spec.Normalize(); err != nil {
+		return err
+	}
+	entry, err := config.SaveProviderLogin(spec)
+	if err != nil {
+		return err
+	}
+	creds, err := config.LoadCredentials()
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	r.Credentials = creds
+	r.Redactor.AddSecrets(creds.AllSecretValues()...)
+	r.Config.ApplyLogin(spec, *entry)
+	r.mu.Unlock()
+
+	if err := r.switchModel(sessionID, spec.Provider, spec.Model); err != nil {
+		return err
+	}
+	if sessionID != "" {
+		// Keep the default for sessions created later (forks, new TUI sessions).
+		return r.SwitchModel(spec.Provider, spec.Model)
+	}
+	return nil
+}
+
+// SetThinkingLevel changes the reasoning effort used by the active provider for
+// sessionID and persists it as the provider default.
+func (r *Runtime) SetThinkingLevel(sessionID, level string) (string, error) {
+	provName, model := r.Engine.SessionModel(sessionID)
+	r.mu.RLock()
+	prof := r.Config.Profiles[provName]
+	creds := r.Credentials
+	r.mu.RUnlock()
+	kind := prof.Provider
+	if kind == "" {
+		kind = config.ProviderType(provName)
+	}
+	level = config.NormalizeThinkingLevel(level)
+	if !config.ValidThinkingLevel(kind, model, level) {
+		levels := config.ThinkingLevelsFor(kind, model)
+		if len(levels) == 0 {
+			return "", fmt.Errorf("model %s has no adjustable thinking level", model)
+		}
+		return "", fmt.Errorf("invalid thinking level %q for %s (valid: %s)", level, model, strings.Join(levels, ", "))
+	}
+
+	prof.ReasoningEffort = level
+	r.mu.Lock()
+	r.Config.Profiles[provName] = prof
+	var next *config.Credentials
+	if creds != nil {
+		next = &config.Credentials{
+			DefaultProvider: creds.DefaultProvider,
+			Providers:       maps.Clone(creds.Providers),
+		}
+		entry := next.Providers[provName]
+		entry.ReasoningEffort = level
+		next.Providers[provName] = entry
+		r.Credentials = next
+	}
+	r.mu.Unlock()
+	if next != nil {
+		if err := config.SaveCredentials(next); err != nil {
+			return "", err
+		}
+	}
+	r.Engine.SetProfile(provName, prof)
+	return level, nil
 }
 
 // Reload hot-reloads credentials, skills, instructions, commands, plugins, and MCP servers.

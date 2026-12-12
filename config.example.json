@@ -5,10 +5,11 @@
     "deepseek": {
       "provider": "deepseek",
       "base_url": "https://api.deepseek.com/v1",
-      "model": "deepseek-chat",
+      "model": "deepseek-flash",
       "api_key_env": "DEEPSEEK_API_KEY",
+      "reasoning_effort": "high",
       "max_tokens": 8192,
-      "context_window": 128000
+      "context_window": 1000000
     },
     "openai": {
       "provider": "openai",

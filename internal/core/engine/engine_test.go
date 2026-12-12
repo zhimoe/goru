@@ -274,6 +274,53 @@ func (f *failingPersistStore) AppendAudit(ctx context.Context, evt protocol.Audi
 	return f.Store.AppendAudit(ctx, evt)
 }
 
+type captureProvider struct {
+	requests []llm.Request
+}
+
+func (p *captureProvider) Name() string { return "capture" }
+func (p *captureProvider) Stream(_ context.Context, req llm.Request, _ func(llm.Delta)) (llm.Response, error) {
+	p.requests = append(p.requests, req)
+	return llm.Response{Text: "ok", StopReason: "end_turn"}, nil
+}
+
+func TestEngineAppliesUpdatedProfile(t *testing.T) {
+	ws := t.TempDir()
+	eng, _ := newTestEngineWithSQLite(t, ws)
+	prof := config.ProviderProfile{
+		Provider:        config.ProviderOpenAI,
+		Model:           "capture-model",
+		MaxTokens:       1234,
+		ReasoningEffort: "high",
+	}
+	eng.cfg.Profiles["capture"] = prof
+	p := &captureProvider{}
+	eng.SetProvider("capture", "capture-model", p)
+
+	run := func(session string) {
+		if _, err := eng.RunTurn(t.Context(), TurnInput{SessionID: session, Prompt: "hi"}, nil); err != nil {
+			t.Fatalf("RunTurn: %v", err)
+		}
+	}
+	run("capture-1")
+	if got := p.requests[0].ReasoningEffort; got != "high" {
+		t.Fatalf("reasoning = %q, want high", got)
+	}
+	if got := p.requests[0].MaxTokens; got != 1234 {
+		t.Fatalf("max tokens = %d, want 1234", got)
+	}
+	prof.ReasoningEffort = "low"
+	prof.MaxTokens = 2048
+	eng.SetProfile("capture", prof)
+	run("capture-2")
+	if got := p.requests[1].ReasoningEffort; got != "low" {
+		t.Fatalf("updated reasoning = %q, want low", got)
+	}
+	if got := p.requests[1].MaxTokens; got != 2048 {
+		t.Fatalf("updated max tokens = %d, want 2048", got)
+	}
+}
+
 type okProvider struct{}
 
 func (okProvider) Name() string { return "ok" }
