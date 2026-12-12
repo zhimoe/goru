@@ -105,3 +105,28 @@ func TestAnthropicStream(t *testing.T) {
 		t.Fatalf("unexpected usage: %+v", resp.Usage)
 	}
 }
+
+func TestIncompleteProviderStreams(t *testing.T) {
+	for _, tc := range []struct {
+		provider config.ProviderType
+		data     string
+	}{
+		{config.ProviderOpenAI, `{"choices":[{"delta":{"content":"unfinished"}}]}`},
+		{config.ProviderAnthropic, `{"type":"message_start"}`},
+		{config.ProviderOpenAI, `{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"write_file","arguments":"{"}}]},"finish_reason":"tool_calls"}]}`},
+		{config.ProviderAnthropic, `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","name":"write_file"}}
+data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{"}}
+data: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}`},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = fmt.Fprintln(w, "data:", tc.data) }))
+		t.Cleanup(srv.Close)
+		p, err := NewProvider(config.ProviderProfile{Provider: tc.provider, BaseURL: srv.URL}, "fixture", srv.Client())
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := p.Stream(t.Context(), Request{Model: "test"}, nil)
+		if err == nil || len(res.ToolCalls) != 0 {
+			t.Fatalf("provider %s accepted partial stream: %+v", tc.provider, res)
+		}
+	}
+}

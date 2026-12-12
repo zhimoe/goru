@@ -236,7 +236,7 @@ func (p *OpenAIProvider) Stream(ctx context.Context, req Request, onDelta func(D
 		}
 		var chunk oaiStreamChunk
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-			continue
+			return Response{}, fmt.Errorf("decode openai stream event: %w", err)
 		}
 		if chunk.Usage != nil {
 			usage.InputTokens = chunk.Usage.PromptTokens
@@ -285,6 +285,9 @@ func (p *OpenAIProvider) Stream(ctx context.Context, req Request, onDelta func(D
 		return Response{}, fmt.Errorf("read openai stream: %w", err)
 	}
 
+	if stopReason == "" {
+		return Response{}, fmt.Errorf("incomplete openai stream: missing stop reason")
+	}
 	var toolCalls []protocol.ToolCall
 	for i := 0; i <= maxTCIdx; i++ {
 		ptc, ok := tcByIndex[i]
@@ -294,7 +297,9 @@ func (p *OpenAIProvider) Stream(ctx context.Context, req Request, onDelta func(D
 		rawArgs := strings.TrimSpace(ptc.args.String())
 		parsed := make(map[string]any)
 		if rawArgs != "" {
-			_ = json.Unmarshal([]byte(rawArgs), &parsed)
+			if err := json.Unmarshal([]byte(rawArgs), &parsed); err != nil || parsed == nil {
+				return Response{}, fmt.Errorf("invalid tool arguments at index %d: expected JSON object", i)
+			}
 		}
 		toolCalls = append(toolCalls, protocol.ToolCall{
 			ID:        cmp.Or(ptc.id, fmt.Sprintf("call_%d", i)),

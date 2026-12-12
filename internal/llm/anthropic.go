@@ -226,9 +226,11 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req Request, onDelta fun
 		}
 		var evt antSSEEvent
 		if err := json.Unmarshal([]byte(data), &evt); err != nil {
-			continue
+			return Response{}, fmt.Errorf("decode anthropic stream event: %w", err)
 		}
 		switch evt.Type {
+		case "error":
+			return Response{}, fmt.Errorf("anthropic stream returned an error event")
 		case "message_start":
 			if evt.Message != nil {
 				usage.InputTokens = evt.Message.Usage.InputTokens
@@ -280,6 +282,9 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req Request, onDelta fun
 		return Response{}, fmt.Errorf("read anthropic stream: %w", err)
 	}
 
+	if stopReason == "" {
+		return Response{}, fmt.Errorf("incomplete anthropic stream: missing stop reason")
+	}
 	var toolCalls []protocol.ToolCall
 	for i := 0; i <= maxIdx; i++ {
 		b, ok := blocks[i]
@@ -289,7 +294,9 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req Request, onDelta fun
 		raw := strings.TrimSpace(b.json.String())
 		parsed := make(map[string]any)
 		if raw != "" {
-			_ = json.Unmarshal([]byte(raw), &parsed)
+			if err := json.Unmarshal([]byte(raw), &parsed); err != nil || parsed == nil {
+				return Response{}, fmt.Errorf("invalid tool arguments at index %d: expected JSON object", i)
+			}
 		}
 		toolCalls = append(toolCalls, protocol.ToolCall{
 			ID:        cmp.Or(b.id, fmt.Sprintf("toolu_%d", i)),
