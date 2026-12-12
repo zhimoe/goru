@@ -208,12 +208,15 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	host := fs.String("host", "", "Bind host (default 127.0.0.1)")
 	port := fs.Int("port", 0, "Bind port (default 4096)")
 	token := fs.String("token", "", "Bearer auth token (auto-generated if binding non-loopback)")
+	enableFiles := fs.Bool("files", false, "Enable authenticated session uploads and artifact publishing")
 	noWeb := fs.Bool("no-web", false, "Disable embedded Web Terminal UI")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 
-	rt, err := runtime.New(ctx, cf.toRuntimeOptions())
+	opts := cf.toRuntimeOptions()
+	opts.EnableFiles = *enableFiles
+	rt, err := runtime.New(ctx, opts)
 	if err != nil {
 		fmt.Fprintf(stderr, "init error: %v\n", err)
 		return 1
@@ -228,6 +231,10 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		return 1
 	}
 
+	if *enableFiles && (generated || authToken == "") {
+		fmt.Fprintln(stderr, "--files requires an explicit server token (set GORU_SERVE_TOKEN)")
+		return 2
+	}
 	apiSrv := httpapi.NewServer(rt, authToken, !*noWeb && rt.Config.Server.EnableWebUI)
 	addr := net.JoinHostPort(bindHost, fmt.Sprintf("%d", bindPort))
 	httpSrv := &http.Server{
@@ -429,7 +436,7 @@ func runSessions(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		}
 		n, err := rt.Engine.Rewind(ctx, rest[1], rest[2])
 		if err != nil {
-			fmt.Fprintf(stderr, "error: %v\n", err)
+			fmt.Fprintf(stderr, "rewind failed after restoring %d files: %v\n", n, err)
 			return 1
 		}
 		fmt.Fprintf(stdout, "Rewound session %s (restored %d files)\n", rest[1], n)

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -242,6 +243,9 @@ func (interactiveProvider) Stream(_ context.Context, req llm.Request, _ func(llm
 	var toolResults int
 	for _, msg := range req.Messages {
 		if msg.Role == protocol.RoleTool {
+			if msg.ToolRes == nil || msg.ToolRes.IsError {
+				return llm.Response{}, fmt.Errorf("invalid tool result: %+v", msg.ToolRes)
+			}
 			toolResults++
 		}
 	}
@@ -436,6 +440,14 @@ func TestWebSocketResumeAndPendingInteractions(t *testing.T) {
 	}
 	if state.LatestRun == nil || state.LatestRun.Status != protocol.TurnRunFinished || state.LatestRun.StopReason != "end_turn" || done.Payload["run_persisted"] != true {
 		t.Fatalf("unexpected persisted run: %+v", state.LatestRun)
+	}
+	data, err := os.ReadFile(filepath.Join(rt.Config.Workspace, "report.txt"))
+	if err != nil || string(data) != "report" {
+		t.Fatalf("approved report: %q, %v", data, err)
+	}
+	traces, err := rt.Store.ListTraces(ctx, "main", 1)
+	if err != nil || len(traces) != 1 || traces[0].TurnID != done.TurnID || len(traces[0].Tools) != 2 || traces[0].Tools[1].ToolName != "write_file" || traces[0].Tools[1].Status != "ok" {
+		t.Fatalf("unexpected tool trace: %+v, %v", traces, err)
 	}
 	stale := dial("main", 1)
 	read(stale, "resync_required")

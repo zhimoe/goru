@@ -26,6 +26,7 @@ type jsonRPCMessage struct {
 
 type jsonRPCError struct {
 	Code    int    `json:"code"`
+	Data    any    `json:"data,omitempty"`
 	Message string `json:"message"`
 }
 
@@ -132,7 +133,11 @@ func (s *Server) handleRequest(ctx context.Context, req jsonRPCMessage) {
 			return
 		}
 		if err != nil {
-			_ = s.send(jsonRPCMessage{ID: req.ID, Error: &jsonRPCError{Code: -32000, Message: err.Error()}})
+			var progress any
+			if req.Method == "session.rewind" {
+				progress = res
+			}
+			_ = s.send(jsonRPCMessage{ID: req.ID, Error: &jsonRPCError{Code: -32000, Message: err.Error(), Data: progress}})
 			return
 		}
 		_ = s.send(jsonRPCMessage{ID: req.ID, Result: res})

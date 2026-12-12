@@ -43,6 +43,14 @@
   #input { flex: 1; background: #0c0f14; color: var(--fg); border: 1px solid var(--border); border-radius: 4px; padding: 10px; font-family: var(--mono); font-size: 13.5px; outline: none; }
   #input:focus { border-color: var(--accent); }
   .status { font-size: 11px; color: var(--muted); padding: 4px 16px; background: #090c10; border-top: 1px solid var(--border); display: flex; justify-content: space-between; }
+  #files { width: clamp(205px, 25vw, 360px); border-left: 1px solid var(--border); padding: 16px; background: var(--panel); overflow: auto; }
+  #files h2 { margin: 0 0 14px; font-size: 13px; }
+  #files label { display:block; padding:16px 8px; border:1px dashed var(--muted); border-radius:8px; text-align:center; color:var(--accent); cursor:pointer; }
+  .file { margin-top: 14px; overflow-wrap: anywhere; font-size:12px; }
+  .file button { margin-top:6px; }
+  #preview { white-space:pre-wrap; overflow-wrap:anywhere; max-height:45vh; overflow:auto; font-size:12px; }
+  .term-wrap { min-width:0; }
+  @media (max-width:760px) { main {flex-wrap:wrap} aside {width:110px} #files {width:100%;height:30%} main:has(#files:not([hidden])) .term-wrap {height:70%} }
 </style>
 </head>
 <body>
@@ -72,6 +80,12 @@
       <span id="statusLeft">Ready</span>
       <span id="statusRight">Enter to send · Esc to cancel</span>
     </div>
+  </section>
+  <section id="files" hidden>
+    <h2>Workspace files</h2>
+    <label id="drop" for="upload">Drop or choose a file · 8 MiB<input hidden type="file" id="upload"></label>
+    <div id="artifacts"></div>
+    <pre id="preview"></pre>
   </section>
 </main>
 <script>
@@ -106,8 +120,82 @@ function appendLine(cls, text) {
   return el;
 }
 
+const files = document.getElementById('files');
+const preview = document.getElementById('preview');
+const fileList = document.getElementById('artifacts');
+let fileRequest = 0;
+async function refreshFiles() {
+  const sid = currentSession;
+  if (!sid || files.hidden) return;
+  const request = ++fileRequest;
+  try {
+    const result = await api(sessionURL(sid, 'artifacts'));
+    if (request !== fileRequest || sid !== currentSession) return;
+    fileList.replaceChildren();
+    for (const file of result.artifacts) {
+      const item = document.createElement('div');
+      item.className = 'file';
+      item.textContent = file.kind + ' · ' + file.name + ' · ' + file.size + ' B';
+      item.append(document.createElement('br'));
+      const actions = ['Download'];
+      if (/\.(md|txt|csv|json|log)$/i.test(file.name)) actions.push('Preview');
+      if (file.kind === 'input') actions.push('Use');
+      for (const action of actions) {
+        const button = document.createElement('button');
+        button.className = 'pill';
+        button.textContent = action;
+        button.onclick = async () => {
+          if (sid !== currentSession) return;
+          if (action === 'Use') {
+            const input = document.getElementById('input');
+            input.value += ' ' + JSON.stringify(file.path) + ' ';
+            input.focus();
+            return;
+          }
+          try {
+            const res = await fetch(sessionURL(sid, 'artifacts/' + encodeURIComponent(file.id)), {headers: headers()});
+            if (!res.ok) throw new Error('Download failed (' + res.status + ')');
+            const blob = await res.blob();
+            if (sid !== currentSession) return;
+            if (action === 'Preview') {
+              const text = await blob.slice(0, 65536).text();
+              if (sid === currentSession) preview.textContent = text + (blob.size > 65536 ? '…' : '');
+              return;
+            }
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(blob);
+            link.download = file.name;
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+          } catch (err) { setStatus(err.message); }
+        };
+        item.append(button);
+      }
+      fileList.append(item);
+    }
+  } catch (err) { if (sid === currentSession) setStatus(err.message); }
+}
+async function upload(file) {
+  const sid = currentSession;
+  if (!sid || !file) return;
+  try {
+    const saved = await api(sessionURL(sid, 'uploads?name=' + encodeURIComponent(file.name)), {
+      method: 'POST', headers: {'Content-Type':'application/octet-stream'}, body:file
+    });
+    if (sid !== currentSession) return;
+    document.getElementById('input').value += ' ' + JSON.stringify(saved.path) + ' ';
+    await refreshFiles();
+    setStatus('Uploaded ' + saved.name);
+  } catch (err) { setStatus(err.message); }
+}
+document.getElementById('upload').onchange = e => { upload(e.target.files[0]); e.target.value = ''; };
+document.getElementById('drop').ondragover = e => e.preventDefault();
+document.getElementById('drop').ondrop = e => { e.preventDefault(); upload(e.dataTransfer.files[0]); };
+
 async function refreshDoctor() {
   const d = await api('/api/v1/doctor');
+  files.hidden = !d.files_enabled;
+  refreshFiles();
   document.getElementById('meta').textContent = `${d.provider}/${d.model} · mode:${d.approval_mode} · sandbox:${d.sandbox?.mode || 'off'} · tools:${d.active_tools}`;
 }
 
@@ -154,6 +242,9 @@ async function selectSession(id) {
     const [data, state] = await Promise.all([api(sessionURL(id, 'messages')), api(sessionURL(id, 'state'))]);
     if (request !== selection) return;
     currentSession = id;
+    preview.textContent = "";
+    fileList.replaceChildren();
+    refreshFiles();
     activeAsstEl = null;
     activeThinkEl = null;
     lastSeq = 0;
@@ -278,6 +369,7 @@ function handleEvent(ev) {
       appendLine('msg-user', `[error] ${p.error}`);
       break;
     case 'done':
+      refreshFiles();
       activeAsstEl = null; activeThinkEl = null;
       setStatus(p.error || `Done (${p.stop_reason}${p.duration_ms == null ? '' : `, ${p.duration_ms}ms`})`);
       break;

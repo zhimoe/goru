@@ -217,6 +217,9 @@ type Server struct {
 }
 
 func NewServer(rt *runtime.Runtime, bearerToken string, enableWebUI bool) *Server {
+	if rt.Redactor != nil {
+		rt.Redactor.AddSecrets(bearerToken)
+	}
 	lifetime, stop := context.WithCancel(context.Background())
 	return &Server{
 		rt:          rt,
@@ -304,6 +307,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/approvals/{id}", s.auth(s.handleApproval))
 	mux.HandleFunc("POST /api/v1/asks/{id}", s.auth(s.handleAsk))
 
+	s.fileRoutes(mux)
 	return securityHeaders(mux)
 }
 
@@ -319,8 +323,8 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.bearerToken != "" {
 			got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-			if !ok || got == "" {
-				got = r.URL.Query().Get("token")
+			if !ok {
+				got = ""
 			}
 			if subtle.ConstantTimeCompare([]byte(got), []byte(s.bearerToken)) != 1 {
 				if r.Pattern != "GET /api/v1/sessions/{id}/ws" || !s.consumeSocketTicket(r.URL.Query().Get("ticket"), r.PathValue("id")) {
@@ -437,7 +441,12 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		ID    string `json:"id"`
 		Title string `json:"title"`
 	}
-	_ = json.UnmarshalRead(r.Body, &body)
+	if r.ContentLength != 0 {
+		if err := json.UnmarshalRead(r.Body, &body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+			return
+		}
+	}
 	sid := cmp.Or(body.ID, uuid.New().String())
 	sess, err := s.rt.Engine.EnsureSession(r.Context(), sid, body.Title, "", "")
 	if err != nil {
@@ -553,7 +562,12 @@ func (s *Server) startTurn(ctx context.Context, sid, prompt string, wait bool) (
 	broker.cancel = cancel
 	broker.mu.Unlock()
 	runRecord := protocol.TurnRun{TurnID: turnID, SessionID: sid, Status: protocol.TurnRunRunning, CreatedAt: time.Now().UTC()}
-	if err := s.rt.Store.SaveTurnRun(ctx, runRecord); err != nil {
+	title := []rune(prompt)
+	_, persistErr := s.rt.Engine.EnsureSession(ctx, sid, string(title[:min(len(title), 60)]), "", "")
+	if persistErr == nil {
+		persistErr = s.rt.Store.SaveTurnRun(ctx, runRecord)
+	}
+	if err := persistErr; err != nil {
 		defer release()
 		broker.mu.Lock()
 		broker.activeTurn = ""
@@ -605,7 +619,7 @@ func (s *Server) startTurn(ctx context.Context, sid, prompt string, wait bool) (
 			delete(s.asks, req.ID)
 			s.asksMu.Unlock()
 			broker.resolvePending(req.ID, protocol.Event{
-				SessionID: sid, Type: "ask_resolved", Payload: map[string]any{"ask_id": req.ID},
+				SessionID: sid, Type: protocol.EventAskResolved, Payload: map[string]any{"ask_id": req.ID},
 			})
 		}()
 		broker.publishPending(req.ID, protocol.Event{
@@ -758,7 +772,12 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request) {
 		MessageID string `json:"message_id"`
 		Title     string `json:"title"`
 	}
-	_ = json.UnmarshalRead(r.Body, &body)
+	if r.ContentLength != 0 {
+		if err := json.UnmarshalRead(r.Body, &body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+			return
+		}
+	}
 	forked, err := s.rt.Engine.Fork(r.Context(), sid, body.MessageID, body.Title)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -778,7 +797,7 @@ func (s *Server) handleRewind(w http.ResponseWriter, r *http.Request) {
 	}
 	n, err := s.rt.Engine.Rewind(r.Context(), sid, body.MessageID)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "restored_files": n})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"restored_files": n})
@@ -1031,8 +1050,13 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		slog.Error("encode HTTP response", "error", err)
+		status = http.StatusInternalServerError
+		b = []byte(`{"error":"response encoding failed"}`)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	b, _ := json.Marshal(v)
 	_, _ = w.Write(b)
 }
