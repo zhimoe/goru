@@ -260,26 +260,9 @@ func (r *Registry) SearchAndActivate(ctx context.Context, query string, limit in
 	if limit <= 0 {
 		limit = 10
 	}
-	q := strings.ToLower(strings.TrimSpace(query))
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	var matched []Tool
-	for _, t := range r.deferred {
-		haystack := strings.ToLower(t.Name() + " " + t.Description())
-		match := Allowed(ctx, t.Name())
-		for word := range strings.FieldsSeq(q) {
-			if !strings.Contains(haystack, word) {
-				match = false
-				break
-			}
-		}
-		if match {
-			matched = append(matched, t)
-		}
-	}
-	slices.SortFunc(matched, func(a, b Tool) int {
-		return cmp.Compare(a.Name(), b.Name())
-	})
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	matched := r.rankDeferred(ctx, strings.Fields(strings.ToLower(query)))
 	if len(matched) > limit {
 		matched = matched[:limit]
 	}

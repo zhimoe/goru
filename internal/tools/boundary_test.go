@@ -35,3 +35,20 @@ func TestToolBoundaries(t *testing.T) {
 		t.Error("shared activation")
 	}
 }
+
+func TestSearchRelevance(t *testing.T) {
+	r := NewRegistry()
+	catalog := []*FuncTool{
+		{ToolName: "a_report", ToolDesc: "General reference for browser screenshot automation, indexing and browsing"},
+		{ToolName: "screenshot", ToolDesc: "Take browser screenshot"},
+		{ToolName: "blocked_screenshot", ToolDesc: "browser screenshot"},
+	}
+	if err := r.ReplaceExtensions(nil, catalog, true); err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithScope(t.Context(), "s", []string{"a_report", "screenshot"})
+	got := r.SearchAndActivate(ctx, "browser screenshot", 1)
+	if len(got) != 1 || got[0].Name != "screenshot" {
+		t.Fatal(got)
+	}
+}
