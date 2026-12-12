@@ -465,6 +465,23 @@ func needsShellReview(cmd string) bool {
 			}
 		}
 		return false
+	case "go":
+		// Build/test toolchains are the standard unattended coding loop.
+		return len(words) < 2 || !slices.Contains([]string{
+			"test", "build", "vet", "fmt", "mod", "list", "env", "version",
+		}, words[1])
+	case "python", "python3":
+		return len(words) < 3 || words[1] != "-m" || !slices.Contains([]string{
+			"unittest", "pytest", "compileall",
+		}, words[2])
+	case "node":
+		return len(words) < 2 || words[1] != "--test"
+	case "cargo":
+		return len(words) < 2 || !slices.Contains([]string{
+			"test", "check", "build", "clippy", "fmt",
+		}, words[1])
+	case "gofmt", "pytest":
+		return false
 	default:
 		return true
 	}

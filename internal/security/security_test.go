@@ -56,6 +56,44 @@ func TestPolicyEngine(t *testing.T) {
 	}
 }
 
+func TestPolicyDevToolchainApproval(t *testing.T) {
+	ws := t.TempDir()
+	fullAuto := NewPolicyEngine(ws, config.PermissionsConfig{Mode: "full-auto"})
+	for _, command := range []string{
+		"go test ./...", "go test ./... -v", "go vet ./...", "gofmt -l .",
+		"python3 -m unittest -v", "node --test", "cargo test",
+	} {
+		if d, reason := fullAuto.Evaluate("s1", "run_command", protocol.RiskExec, map[string]any{"command": command}); d != DecisionAllow {
+			t.Fatalf("full-auto blocked %q: %s (%s)", command, d, reason)
+		}
+	}
+	// Interpreters, compound commands, and unknown tools still require review.
+	for _, command := range []string{
+		"python3 -c 'pass'", "sh -c 'true'", "node script.js",
+		"git status && go test ./...", "go run ./cmd", "rm -r -f /",
+	} {
+		if d, _ := fullAuto.Evaluate("s1", "run_command", protocol.RiskExec, map[string]any{"command": command}); d == DecisionAllow {
+			t.Fatalf("full-auto allowed review-required command %q", command)
+		}
+	}
+	if d, _ := fullAuto.Evaluate("s1", "browser", protocol.RiskExec, map[string]any{"action": "eval"}); d != DecisionAsk {
+		t.Fatalf("browser eval should require review, got %s", d)
+	}
+
+	ask := NewPolicyEngine(ws, config.PermissionsConfig{Mode: "ask"})
+	if d, _ := ask.Evaluate("s1", "run_command", protocol.RiskExec, map[string]any{"command": "go test ./..."}); d != DecisionAsk {
+		t.Fatalf("ask mode must still prompt for go test, got %s", d)
+	}
+
+	explicitAsk := NewPolicyEngine(ws, config.PermissionsConfig{
+		Mode: "full-auto",
+		Ask:  []string{"run_command(go test ./...)"},
+	})
+	if d, _ := explicitAsk.Evaluate("s1", "run_command", protocol.RiskExec, map[string]any{"command": "go test ./..."}); d != DecisionAsk {
+		t.Fatalf("explicit ask rule must win in full-auto, got %s", d)
+	}
+}
+
 func TestPolicySessionGrantIsolation(t *testing.T) {
 	pol := NewPolicyEngine(t.TempDir(), config.PermissionsConfig{Mode: "ask"})
 
