@@ -124,7 +124,7 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 		mgr = NewShellManager()
 	}
 
-	reg.Register(&tools.FuncTool{
+	reg.MustRegister(&tools.FuncTool{
 		ToolName: "run_command",
 		ToolDesc: "Execute a shell command inside the workspace (respecting active OS sandbox). Supports optional timeout_sec and background.",
 		ToolParams: map[string]any{
@@ -245,7 +245,7 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 		},
 	})
 
-	reg.Register(&tools.FuncTool{
+	reg.MustRegister(&tools.FuncTool{
 		ToolName: "bash_output",
 		ToolDesc: "Read output and status of a background shell job.",
 		ToolParams: map[string]any{
@@ -281,7 +281,7 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 		},
 	})
 
-	reg.Register(&tools.FuncTool{
+	reg.MustRegister(&tools.FuncTool{
 		ToolName: "kill_shell",
 		ToolDesc: "Terminate a background shell job.",
 		ToolParams: map[string]any{

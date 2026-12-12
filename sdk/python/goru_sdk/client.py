@@ -163,6 +163,7 @@ class GoruSubprocessClient:
         session_id: str,
         prompt: str,
         on_event: Callable[[dict[str, Any]], None] | None = None,
+        output_schema: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         def forward(event: dict[str, Any]) -> None:
             if on_event is not None and event.get("session_id") == session_id:
@@ -171,7 +172,7 @@ class GoruSubprocessClient:
         if on_event is not None:
             self._event_callbacks.append(forward)
         try:
-            return self.call("turn.run", {"session_id": session_id, "prompt": prompt})
+            return self.call("turn.run", {"session_id": session_id, "prompt": prompt, "output_schema": output_schema})
         finally:
             if on_event is not None:
                 self._event_callbacks.remove(forward)
@@ -245,11 +246,11 @@ class GoruHTTPClient:
     def list_sessions(self) -> list[dict[str, Any]]:
         return self._request("GET", "/api/v1/sessions").get("sessions") or []
 
-    def run_turn(self, session_id: str, prompt: str, wait: bool = True) -> dict[str, Any]:
+    def run_turn(self, session_id: str, prompt: str, wait: bool = True, output_schema: dict[str, Any] | None = None) -> dict[str, Any]:
         return self._request(
             "POST",
             f"/api/v1/sessions/{quote(session_id, safe='')}/prompt",
-            {"prompt": prompt, "wait": wait},
+            {"prompt": prompt, "wait": wait, "output_schema": output_schema},
         )
 
     def state(self, session_id: str) -> dict[str, Any]:

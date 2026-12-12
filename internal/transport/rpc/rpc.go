@@ -218,7 +218,7 @@ func (s *Server) handleRequest(ctx context.Context, req jsonRPCMessage) {
 
 		trace, err := s.rt.RunTurn(ctx, engine.TurnInput{
 			SessionID:    sid,
-			Prompt:       str("prompt"),
+			OutputSchema: engine.SchemaText(req.Params["output_schema"]), Prompt: str("prompt"),
 			ApprovalHook: approvalHook,
 			AskHook:      askHook,
 		}, func(ev protocol.Event) {

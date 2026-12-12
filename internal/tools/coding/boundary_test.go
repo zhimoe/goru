@@ -55,3 +55,27 @@ func TestCommitScope(t *testing.T) {
 		t.Errorf("committed %q", got)
 	}
 }
+
+func TestBackgroundJobScope(t *testing.T) {
+	mgr := NewShellManager()
+	defer mgr.CloseAll()
+	r := tools.NewRegistry()
+	RegisterShell(r, t.TempDir(), nil, mgr)
+	shell, _ := r.Get("run_command")
+	owner := tools.WithScope(t.Context(), "owner", nil)
+	msg, err := shell.Execute(owner, map[string]any{"command": "echo hello", "background": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := map[string]any{"job_id": strings.TrimPrefix(msg, "Started background job ")}
+	for _, name := range []string{"bash_output", "kill_shell"} {
+		tool, _ := r.Get(name)
+		if _, err := tool.Execute(tools.WithScope(t.Context(), "other", nil), args); err == nil {
+			t.Error("wrong owner", name)
+		}
+	}
+	output, _ := r.Get("bash_output")
+	if _, err := output.Execute(owner, args); err != nil {
+		t.Fatal(err)
+	}
+}

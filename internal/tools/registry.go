@@ -39,7 +39,15 @@ type ConfirmationPolicy interface {
 }
 
 // FuncTool is a convenient struct-based Tool implementation.
+type Output struct {
+	Text   string
+	Images []protocol.ImageAttachment
+}
+type StructuredTool interface {
+	ExecuteOutput(context.Context, map[string]any) (Output, error)
+}
 type FuncTool struct {
+	OutputFn    func(context.Context, map[string]any) (Output, error)
 	ToolName    string
 	ToolDesc    string
 	ToolParams  map[string]any
@@ -58,7 +66,18 @@ func (f *FuncTool) RiskLevel() string          { return cmp.Or(f.Risk, protocol.
 func (f *FuncTool) ParallelSafe() bool         { return f.Parallel }
 func (f *FuncTool) Tainted() bool              { return f.IsTainted }
 func (f *FuncTool) Execute(ctx context.Context, args map[string]any) (string, error) {
+	if f.OutputFn != nil {
+		out, err := f.OutputFn(ctx, args)
+		return out.Text, err
+	}
 	return f.ExecuteFn(ctx, args)
+}
+func (f *FuncTool) ExecuteOutput(ctx context.Context, args map[string]any) (Output, error) {
+	if f.OutputFn != nil {
+		return f.OutputFn(ctx, args)
+	}
+	text, err := f.Execute(ctx, args)
+	return Output{Text: text}, err
 }
 func (f *FuncTool) PreviewDiff(args map[string]any) string {
 	if f.PreviewFn != nil {
@@ -82,7 +101,17 @@ func NewRegistry() *Registry {
 	}
 }
 
+// MustRegister is for fixed built-ins whose duplicate names are programming errors.
+func (r *Registry) MustRegister(t Tool) {
+	if err := r.Register(t); err != nil {
+		panic(err)
+	}
+}
+
 func (r *Registry) Register(t Tool) error {
+	if t == nil || strings.TrimSpace(t.Name()) == "" {
+		return fmt.Errorf("tool name required")
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.active[t.Name()] != nil || r.deferred[t.Name()] != nil {
@@ -118,6 +147,9 @@ func Allowed(ctx context.Context, name string) bool {
 // ReplaceExtensions checks the entire batch before publication. A stale owner
 // cannot remove another extension or an SDK replacement with the same name.
 func (r *Registry) ReplaceExtensions(old, next []*FuncTool, deferred bool) error {
+	return r.ReplaceCatalog(old, next, func(string) bool { return deferred })
+}
+func (r *Registry) ReplaceCatalog(old, next []*FuncTool, deferred func(string) bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	owned := make(map[string]*FuncTool, len(old))
@@ -144,11 +176,11 @@ func (r *Registry) ReplaceExtensions(old, next []*FuncTool, deferred bool) error
 			delete(r.deferred, name)
 		}
 	}
-	dst := r.active
-	if deferred {
-		dst = r.deferred
-	}
 	for _, tool := range next {
+		dst := r.active
+		if deferred(tool.Name()) {
+			dst = r.deferred
+		}
 		dst[tool.Name()] = tool
 	}
 	return nil

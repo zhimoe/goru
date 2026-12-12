@@ -21,7 +21,7 @@ import (
 
 // RegisterSearch registers glob and grep tools.
 func RegisterSearch(reg *tools.Registry, ws string) {
-	reg.Register(&tools.FuncTool{
+	reg.MustRegister(&tools.FuncTool{
 		ToolName: "glob",
 		ToolDesc: "Find files matching a glob pattern (supports **).",
 		ToolParams: map[string]any{
@@ -71,7 +71,7 @@ func RegisterSearch(reg *tools.Registry, ws string) {
 		},
 	})
 
-	reg.Register(&tools.FuncTool{
+	reg.MustRegister(&tools.FuncTool{
 		ToolName: "grep",
 		ToolDesc: "Search file contents with a regular expression (uses ripgrep when available).",
 		ToolParams: map[string]any{

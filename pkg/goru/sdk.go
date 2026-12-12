@@ -70,13 +70,16 @@ type ModelDelta struct {
 
 // ModelRequest is the normalized provider-agnostic LLM request passed to a custom Provider.
 type ModelRequest struct {
-	Model        string
-	System       string
-	Messages     []Message
-	Tools        []ToolSpec
-	MaxTokens    int
-	Temperature  *float64
-	ExtraHeaders map[string]string
+	OutputSchema    string
+	ThinkingBudget  int
+	ReasoningEffort string
+	Model           string
+	System          string
+	Messages        []Message
+	Tools           []ToolSpec
+	MaxTokens       int
+	Temperature     *float64
+	ExtraHeaders    map[string]string
 }
 
 // ModelResponse is the final assembled response returned by a custom Provider.
@@ -151,7 +154,7 @@ type providerAdapter struct {
 func (p providerAdapter) Name() string { return p.inner.Name() }
 
 func (p providerAdapter) Stream(ctx context.Context, req llm.Request, onDelta func(llm.Delta)) (llm.Response, error) {
-	pubReq := ModelRequest{
+	pubReq := ModelRequest{OutputSchema: req.OutputSchema, ThinkingBudget: req.ThinkingBudget, ReasoningEffort: req.ReasoningEffort,
 		Model:        req.Model,
 		System:       req.System,
 		Messages:     req.Messages,
@@ -243,6 +246,11 @@ func (a *Agent) RunTurn(ctx context.Context, sessionID, prompt string, approval 
 		Prompt:       prompt,
 		ApprovalHook: approval,
 	}, emit)
+}
+
+// RunStructured validates the final response against a JSON Schema and retries one invalid answer.
+func (a *Agent) RunStructured(ctx context.Context, sessionID, prompt, schema string, approval ApprovalHook, emit func(Event)) (TurnTrace, error) {
+	return a.rt.RunTurn(ctx, engine.TurnInput{SessionID: sessionID, Prompt: prompt, OutputSchema: schema, ApprovalHook: approval}, emit)
 }
 
 // Steer injects a mid-turn instruction into an active session.

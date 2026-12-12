@@ -382,6 +382,9 @@ func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	fmt.Fprintf(stdout, "  Provider/Model:   %s / %s (key=%v)\n", rep.Provider, rep.Model, rep.APIKeyConfigured)
 	fmt.Fprintf(stdout, "  Approval Mode:    %s\n", rep.ApprovalMode)
 	fmt.Fprintf(stdout, "  OS Sandbox:       %s (available=%v, mode=%s)\n", rep.Sandbox.Backend, rep.Sandbox.Available, rep.Sandbox.Mode)
+	if rep.Sandbox.Warning != "" {
+		fmt.Fprintln(stdout, "  Warning:         ", rep.Sandbox.Warning)
+	}
 	fmt.Fprintf(stdout, "  agent-browser:    available=%v %s\n", rep.BrowserAvailable, rep.BrowserPath)
 	fmt.Fprintf(stdout, "  Tools:            %d active, %d deferred\n", rep.ActiveTools, rep.DeferredTools)
 	fmt.Fprintf(stdout, "  Skills:           %d\n", rep.SkillsCount)

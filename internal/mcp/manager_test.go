@@ -7,6 +7,7 @@ import (
 	"github.com/zhimoe/goru/internal/config"
 	"github.com/zhimoe/goru/internal/protocol"
 	"github.com/zhimoe/goru/internal/security"
+	"github.com/zhimoe/goru/internal/tools"
 )
 
 func TestClassifyToolRiskAndReadOnlyGate(t *testing.T) {
@@ -100,5 +101,21 @@ func TestMCPApplicationFailureIsNotSuccess(t *testing.T) {
 	r := &mcpsdk.CallToolResult{IsError: true, Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: "invalid amount"}}}
 	if _, err := renderCallResult(r); err == nil || err.Error() != "MCP tool failed: invalid amount" {
 		t.Fatal(err)
+	}
+}
+
+func TestImageAndReload(t *testing.T) {
+	s, err := renderCallResult(&mcpsdk.CallToolResult{Content: []mcpsdk.Content{&mcpsdk.ImageContent{MIMEType: "image/png", Data: []byte("abc")}}})
+	if err != nil || s != "" {
+		t.Error("base64 text", s, err)
+	}
+	reg := tools.NewRegistry()
+	old := &tools.FuncTool{ToolName: "old"}
+	reg.Register(old)
+	m := NewManager(reg, nil, map[string]config.MCPServerConfig{"bad": {Enabled: true, Command: "missing-goru-test-binary"}})
+	m.servers["old"] = &managedServer{tools: []*tools.FuncTool{old}}
+	m.Reload(t.Context())
+	if _, ok := reg.Get("old"); !ok {
+		t.Error("lost working tool")
 	}
 }

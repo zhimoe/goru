@@ -29,6 +29,7 @@ var ErrSessionBusy = errors.New("session is already running a turn")
 
 // TurnInput specifies a single turn executed by Engine.
 type TurnInput struct {
+	OutputSchema string
 	Model        string
 	AllowedTools []string
 	SessionID    string
@@ -203,6 +204,10 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 	}
 
 	// Atomically claim the session before reading branch state or appending messages.
+	schema, err := ResolveSchema(in.OutputSchema)
+	if err != nil {
+		return protocol.TurnTrace{}, err
+	}
 	sessID := strings.TrimSpace(in.SessionID)
 	if sessID == "" {
 		sessID = uuid.New().String()
@@ -227,7 +232,7 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 
 	title := in.Prompt
 	if len(title) > 60 {
-		title = title[:60] + "..."
+		title = strings.ToValidUTF8(title[:60], "") + "..."
 	}
 	sess, err := e.EnsureSession(turnCtx, sessID, title, "", "")
 	if err != nil {
@@ -309,6 +314,11 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 		sysPrompt = sysPrompt + "\n\n" + in.SystemExtra
 	}
 
+	if schema != nil {
+		sysPrompt += "\nReturn only valid JSON matching this schema in the final answer:\n" + in.OutputSchema
+	}
+	validOutput := schema == nil
+	var correction []protocol.Message
 	maxTurns := cmp.Or(in.MaxTurns, e.cfg.Agent.MaxTurns, 50)
 	var recent [][32]byte
 	var previousInput int
@@ -362,15 +372,25 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 			}
 		}
 
+		if state.Exhausted() {
+			trace.StopReason = "cost_limit"
+			break
+		}
 		req := llm.Request{
-			Model:    model,
-			System:   sysPrompt,
-			Messages: history,
-			Tools:    specs,
+			OutputSchema: in.OutputSchema,
+			Model:        model,
+			System:       sysPrompt,
+			Messages:     append(history, correction...),
+			Tools:        specs,
+		}
+		if correction != nil {
+			req.Tools = nil
 		}
 		if prof, ok := e.cfg.Profiles[provName]; ok {
 			req.MaxTokens = prof.MaxTokens
 			req.Temperature = prof.Temperature
+			req.ReasoningEffort = prof.ReasoningEffort
+			req.ThinkingBudget = prof.ThinkingBudget
 		}
 
 		resp, err := prov.Stream(turnCtx, req, func(d llm.Delta) {
@@ -381,7 +401,7 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 				}
 				send(protocol.EventThinkingDelta, map[string]any{"text": txt})
 			}
-			if d.Text != "" {
+			if schema == nil && d.Text != "" {
 				txt := d.Text
 				if e.redactor != nil {
 					txt, _ = e.redactor.RedactString(txt)
@@ -412,6 +432,18 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 			"total_cost":    trace.Usage.CostUSD,
 		})
 
+		if schema != nil && len(resp.ToolCalls) == 0 {
+			if err := validateOutput(schema, resp.Text); err != nil {
+				if correction != nil || state.Exhausted() {
+					return e.finishTurn(turnCtx, trace, send, err)
+				}
+				correction = []protocol.Message{{Role: protocol.RoleAssistant, Content: resp.Text}, {Role: protocol.RoleUser, Content: "Correct the JSON and return only the result. Validation error: " + err.Error()}}
+				step--
+				continue
+			}
+			validOutput = true
+			send(protocol.EventTextDelta, map[string]any{"text": resp.Text})
+		}
 		// Persist assistant message.
 		asstMsg := protocol.Message{
 			ID:        uuid.New().String(),
@@ -419,7 +451,7 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 			SessionID: sess.ID,
 			Role:      protocol.RoleAssistant,
 			Content:   resp.Text,
-			Thinking:  resp.Thinking,
+			Thinking:  resp.Thinking, Metadata: resp.Metadata,
 			ToolCalls: resp.ToolCalls,
 			CreatedAt: time.Now().UTC(),
 		}
@@ -455,7 +487,10 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 			}
 			headID = toolMsg.ID
 
-			raw, _ := json.Marshal([]any{tr.Name, resp.ToolCalls[i].Arguments, tr.IsError, tr.Content, tr.Images}, json.Deterministic(true))
+			raw, marshalErr := json.Marshal([]any{tr.Name, resp.ToolCalls[i].Arguments, tr.IsError, tr.Content, tr.Images}, json.Deterministic(true))
+			if marshalErr != nil {
+				continue
+			}
 			sig := sha256.Sum256(raw)
 			recent = append(recent, sig)
 			if len(recent) > 12 {
@@ -494,6 +529,9 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 			"session_id":  sess.ID,
 			"stop_reason": trace.StopReason,
 		})
+	}
+	if !validOutput {
+		return e.finishTurn(turnCtx, trace, send, fmt.Errorf("no valid schema output: %s", trace.StopReason))
 	}
 	return e.finishTurn(turnCtx, trace, send, nil)
 }
@@ -693,7 +731,13 @@ func (e *Engine) ExecuteToolGate(
 		})
 	}
 
-	rawOut, execErr := tool.Execute(ctx, tc.Arguments)
+	var out tools.Output
+	var execErr error
+	if st, ok := tool.(tools.StructuredTool); ok {
+		out, execErr = st.ExecuteOutput(ctx, tc.Arguments)
+	} else {
+		out.Text, execErr = tool.Execute(ctx, tc.Arguments)
+	}
 	dur := time.Since(start).Milliseconds()
 	tTrace.DurationMS = dur
 
@@ -722,8 +766,12 @@ func (e *Engine) ExecuteToolGate(
 		}
 	} else {
 		tTrace.Status = "ok"
-		res.Content = rawOut
-		if tc.Name == "run_command" {
+		res.Content = out.Text
+		res.Images = out.Images
+		if tc.Name == "run_command" && tc.Arguments["background"] == true {
+			res.Status = "started"
+			tTrace.Status = res.Status
+		} else if tc.Name == "run_command" {
 			res.Status = "ok"
 			res.ExitCode = new(0)
 			tTrace.ExitCode = res.ExitCode
@@ -973,6 +1021,9 @@ func (e *Engine) compact(ctx context.Context, sessionID string, send func(protoc
 			}},
 			MaxTokens: 1024,
 		}, nil)
+		if state := CurrentTurn(ctx); state != nil && err == nil {
+			state.Account(resp.Usage)
+		}
 		if err == nil && strings.TrimSpace(resp.Text) != "" {
 			summary = "[Compacted History Summary]\n" + resp.Text
 		}

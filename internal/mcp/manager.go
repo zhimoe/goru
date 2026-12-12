@@ -3,8 +3,10 @@ package mcp
 import (
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json/v2"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"os/exec"
@@ -31,6 +33,8 @@ type ServerStatus struct {
 }
 
 type managedServer struct {
+	gate    sync.RWMutex
+	retired bool
 	name    string
 	cfg     config.MCPServerConfig
 	session *mcpsdk.ClientSession
@@ -40,6 +44,9 @@ type managedServer struct {
 
 // Manager manages MCP server connections, tool registration, resources, prompts, and hot reload.
 type Manager struct {
+	reloadMu sync.Mutex
+	stop     context.CancelFunc
+	closed   bool
 	mu       sync.RWMutex
 	registry *tools.Registry
 	sandbox  *sandbox.Sandbox
@@ -138,15 +145,20 @@ func (m *Manager) connectOne(ctx context.Context, name string, cfg config.MCPSer
 			Parallel:    false,
 			IsTainted:   true,
 			SkipConfirm: !cfg.RequireConfirmation,
-			ExecuteFn: func(execCtx context.Context, args map[string]any) (string, error) {
+			OutputFn: func(execCtx context.Context, args map[string]any) (tools.Output, error) {
+				ms.gate.RLock()
+				defer ms.gate.RUnlock()
+				if ms.retired {
+					return tools.Output{}, fmt.Errorf("MCP tool reloaded; retry with current schema")
+				}
 				res, err := session.CallTool(execCtx, &mcpsdk.CallToolParams{
 					Name:      origToolName,
 					Arguments: args,
 				})
 				if err != nil {
-					return "", err
+					return tools.Output{}, err
 				}
-				return renderCallResult(res)
+				return decodeResult(res)
 			},
 		}
 		ms.tools = append(ms.tools, ft)
@@ -195,20 +207,112 @@ func (m *Manager) recordFailure(name string, cfg config.MCPServerConfig, err err
 	}
 }
 
-// Reload disconnects all MCP servers, removes their tools, and reconnects.
+// Reload validates all candidates off the live registry before one publication.
 func (m *Manager) Reload(ctx context.Context) []ServerStatus {
-	m.Close()
-	return m.ConnectAll(ctx)
+	m.reloadMu.Lock()
+	defer m.reloadMu.Unlock()
+	if m.closed {
+		return []ServerStatus{{Error: "MCP manager closed"}}
+	}
+	candidate := NewManager(tools.NewRegistry(), m.sandbox, m.configs)
+	statuses := candidate.ConnectAll(ctx)
+	for _, st := range statuses {
+		if !st.Connected {
+			candidate.Close()
+			return statuses
+		}
+	}
+	var old, next []*tools.FuncTool
+	deferred := map[string]bool{}
+	for _, ms := range candidate.servers {
+		next = append(next, ms.tools...)
+		for _, t := range ms.tools {
+			deferred[t.Name()] = ms.cfg.Deferred
+		}
+	}
+	m.mu.Lock()
+	previous := m.servers
+	for _, ms := range previous {
+		old = append(old, ms.tools...)
+	}
+	err := m.registry.ReplaceCatalog(old, next, func(name string) bool { return deferred[name] })
+	if err == nil {
+		m.servers = candidate.servers
+	}
+	m.mu.Unlock()
+	if err != nil {
+		candidate.Close()
+		return []ServerStatus{{Error: err.Error()}}
+	}
+	for _, ms := range previous {
+		ms.retire()
+	}
+	return statuses
+}
+
+func (ms *managedServer) retire() {
+	ms.gate.Lock()
+	defer ms.gate.Unlock()
+	ms.retired = true
+	if ms.session != nil {
+		_ = ms.session.Close()
+	}
+}
+
+// Monitor probes the same capability needed during startup. Reconnection
+// never replays a failed CallTool, which may have produced side effects.
+func (m *Manager) Monitor() {
+	m.reloadMu.Lock()
+	defer m.reloadMu.Unlock()
+	if m.closed || m.stop != nil {
+		return
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	m.stop = stop
+	go func() {
+		tick := time.NewTicker(time.Minute)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+			m.mu.RLock()
+			servers := maps.Clone(m.servers)
+			m.mu.RUnlock()
+			for _, ms := range servers {
+				var err error
+				if ms.session != nil {
+					probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+					_, err = ms.session.ListTools(probe, &mcpsdk.ListToolsParams{})
+					cancel()
+				}
+				if ms.session == nil || err != nil {
+					for _, st := range m.Reload(ctx) {
+						if !st.Connected {
+							slog.Warn("MCP reconnect failed", "server", st.Name)
+						}
+					}
+					break
+				}
+			}
+		}
+	}()
 }
 
 // Close shuts down all MCP sessions and unregisters their tools.
 func (m *Manager) Close() {
+	m.reloadMu.Lock()
+	defer m.reloadMu.Unlock()
+	m.closed = true
+	if m.stop != nil {
+		m.stop()
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, ms := range m.servers {
-		if ms.session != nil {
-			_ = ms.session.Close()
-		}
+		ms.retire()
 		_ = m.registry.ReplaceExtensions(ms.tools, nil, false)
 	}
 	clear(m.servers)
@@ -233,22 +337,37 @@ func (m *Manager) Status() []ServerStatus {
 }
 
 func renderCallResult(res *mcpsdk.CallToolResult) (string, error) {
+	out, err := decodeResult(res)
+	return out.Text, err
+}
+func decodeResult(res *mcpsdk.CallToolResult) (tools.Output, error) {
 	if res == nil {
-		return "", fmt.Errorf("MCP returned no result")
+		return tools.Output{}, fmt.Errorf("MCP returned no result")
 	}
+	var out tools.Output
 	var parts []string
+	total := 0
 	for _, c := range res.Content {
-		if tc, ok := c.(*mcpsdk.TextContent); ok {
-			parts = append(parts, tc.Text)
-		} else if b, err := json.Marshal(c); err == nil {
-			parts = append(parts, string(b))
+		switch v := c.(type) {
+		case *mcpsdk.TextContent:
+			parts = append(parts, v.Text)
+		case *mcpsdk.ImageContent:
+			total += len(v.Data)
+			if total > 8<<20 || !slices.Contains([]string{"image/png", "image/jpeg", "image/gif", "image/webp"}, v.MIMEType) {
+				return tools.Output{}, fmt.Errorf("unsupported or oversized MCP image")
+			}
+			out.Images = append(out.Images, protocol.ImageAttachment{MIMEType: v.MIMEType, Data: base64.StdEncoding.EncodeToString(v.Data)})
+		default:
+			if b, err := json.Marshal(c); err == nil {
+				parts = append(parts, string(b))
+			}
 		}
 	}
-	text := strings.Join(parts, "\n")
+	out.Text = strings.Join(parts, "\n")
 	if res.IsError {
-		return "", fmt.Errorf("MCP tool failed: %s", text)
+		return tools.Output{}, fmt.Errorf("MCP tool failed: %s", out.Text)
 	}
-	return text, nil
+	return out, nil
 }
 
 func sanitizeName(s string) string {

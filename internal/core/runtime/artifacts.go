@@ -23,7 +23,7 @@ var ErrInvalidFilename = errors.New("expected a plain filename")
 
 func (r *Runtime) Upload(ctx context.Context, sid, name string, data []byte) (protocol.Artifact, error) {
 	var a protocol.Artifact
-	if !r.filesEnabled || r.Policy.Mode() == "read-only" {
+	if !r.filesEnabled || r.Policy.SessionMode(sid) == "read-only" {
 		return a, os.ErrPermission
 	}
 	if _, err := r.Store.GetSession(ctx, sid); err != nil {
@@ -61,7 +61,7 @@ func (r *Runtime) Upload(ctx context.Context, sid, name string, data []byte) (pr
 }
 
 func (r *Runtime) registerArtifactTool() {
-	r.Registry.Register(&tools.FuncTool{
+	r.Registry.MustRegister(&tools.FuncTool{
 		ToolName: "publish_artifact", ToolDesc: "Publish a generated workspace file for download in the current Web session. Call after creating a requested deliverable.",
 		Risk: protocol.RiskWrite, ToolParams: map[string]any{"type": "object", "properties": map[string]any{"path": map[string]any{"type": "string"}}, "required": []string{"path"}},
 		ExecuteFn: func(ctx context.Context, args map[string]any) (string, error) {

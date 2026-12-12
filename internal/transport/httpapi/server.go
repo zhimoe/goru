@@ -759,7 +759,7 @@ func (s *Server) startTurn(ctx context.Context, job store.Job, wait bool) (proto
 		trace, err := s.rt.RunTurn(runCtx, engine.TurnInput{
 			SessionID:    sid,
 			TurnID:       turnID,
-			Prompt:       prompt,
+			OutputSchema: job.Schema, Prompt: prompt,
 			ApprovalHook: approvalHook,
 			AskHook:      askHook,
 		}, func(ev protocol.Event) {
@@ -849,12 +849,18 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Prompt string `json:"prompt"`
 		Wait   bool   `json:"wait"`
+		Schema any    `json:"output_schema"`
 	}
 	if err := json.UnmarshalRead(r.Body, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	trace, status, err := s.startTurn(r.Context(), store.Job{Run: protocol.TurnRun{SessionID: sid}, Prompt: body.Prompt, Key: r.Header.Get("Idempotency-Key")}, body.Wait)
+	schema := engine.SchemaText(body.Schema)
+	if _, err := engine.ResolveSchema(schema); err != nil {
+		writeJSON(w, 400, map[string]string{"error": err.Error()})
+		return
+	}
+	trace, status, err := s.startTurn(r.Context(), store.Job{Schema: schema, Run: protocol.TurnRun{SessionID: sid}, Prompt: body.Prompt, Key: r.Header.Get("Idempotency-Key")}, body.Wait)
 	if err != nil {
 		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return

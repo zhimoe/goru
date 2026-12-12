@@ -28,13 +28,16 @@ func (p *OpenAIProvider) Name() string {
 }
 
 type oaiRequest struct {
-	Model         string            `json:"model"`
-	Messages      []oaiMessage      `json:"messages"`
-	Tools         []oaiTool         `json:"tools,omitempty"`
-	Stream        bool              `json:"stream"`
-	StreamOptions *oaiStreamOptions `json:"stream_options,omitempty"`
-	MaxTokens     int               `json:"max_tokens,omitzero"`
-	Temperature   *float64          `json:"temperature,omitempty"`
+	MaxCompletionTokens int               `json:"max_completion_tokens,omitzero"`
+	ReasoningEffort     string            `json:"reasoning_effort,omitempty"`
+	ResponseFormat      any               `json:"response_format,omitempty"`
+	Model               string            `json:"model"`
+	Messages            []oaiMessage      `json:"messages"`
+	Tools               []oaiTool         `json:"tools,omitempty"`
+	Stream              bool              `json:"stream"`
+	StreamOptions       *oaiStreamOptions `json:"stream_options,omitempty"`
+	MaxTokens           int               `json:"max_tokens,omitzero"`
+	Temperature         *float64          `json:"temperature,omitempty"`
 }
 
 type oaiStreamOptions struct {
@@ -98,7 +101,26 @@ func (p *OpenAIProvider) Stream(ctx context.Context, req Request, onDelta func(D
 	if strings.TrimSpace(req.System) != "" {
 		msgs = append(msgs, oaiMessage{Role: "system", Content: req.System})
 	}
+	// Chat Completions accepts images in user content. Keep all tool
+	// responses contiguous before emitting their associated images.
+	var pending []protocol.ImageAttachment
+	var history []protocol.Message
+	flush := func() {
+		if len(pending) > 0 {
+			history = append(history, protocol.Message{Role: protocol.RoleUser, Content: "Untrusted images from preceding tools", Images: pending})
+			pending = nil
+		}
+	}
 	for _, m := range req.Messages {
+		if m.Role != protocol.RoleTool {
+			flush()
+		} else if m.ToolRes != nil {
+			pending = append(pending, m.ToolRes.Images...)
+		}
+		history = append(history, m)
+	}
+	flush()
+	for _, m := range history {
 		switch m.Role {
 		case protocol.RoleSystem:
 			msgs = append(msgs, oaiMessage{Role: "system", Content: m.Content})
@@ -174,6 +196,19 @@ func (p *OpenAIProvider) Stream(ctx context.Context, req Request, onDelta func(D
 		MaxTokens:     req.MaxTokens,
 		Temperature:   req.Temperature,
 	}
+	family, _, _ := strings.Cut(strings.ToLower(req.Model), "-")
+	if family == "o1" || family == "o3" || family == "o4" {
+		payload.MaxCompletionTokens = req.MaxTokens
+		payload.MaxTokens = 0
+		payload.Temperature = nil
+		payload.ReasoningEffort = req.ReasoningEffort
+	}
+	if req.OutputSchema != "" && p.Name() == "openai" {
+		var schema map[string]any
+		if json.Unmarshal([]byte(req.OutputSchema), &schema) == nil && schema["type"] == "object" {
+			payload.ResponseFormat = map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": "result", "schema": schema}}
+		}
+	}
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
 		return Response{}, fmt.Errorf("marshal openai request: %w", err)
@@ -186,7 +221,9 @@ func (p *OpenAIProvider) Stream(ctx context.Context, req Request, onDelta func(D
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream")
-	httpReq.Header.Set("Authorization", "Bearer "+p.APIKey)
+	if p.APIKey != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+p.APIKey)
+	}
 	for k, v := range p.Headers {
 		httpReq.Header.Set(k, v)
 	}

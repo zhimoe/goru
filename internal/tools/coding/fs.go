@@ -118,7 +118,7 @@ func RegisterFilesystem(reg *tools.Registry, opts Options) {
 		return apply(ctx, changes, func() error { return workspace.Replace(root, rel, after) })
 	}
 
-	reg.Register(&tools.FuncTool{
+	reg.MustRegister(&tools.FuncTool{
 		ToolName: "read_file",
 		ToolDesc: "Read a file with line numbers. Supports optional start_line and end_line (1-based).",
 		ToolParams: map[string]any{
@@ -169,7 +169,7 @@ func RegisterFilesystem(reg *tools.Registry, opts Options) {
 		},
 	})
 
-	reg.Register(&tools.FuncTool{
+	reg.MustRegister(&tools.FuncTool{
 		ToolName: "write_file",
 		ToolDesc: "Create or overwrite a file with the given content.",
 		ToolParams: map[string]any{
@@ -219,7 +219,7 @@ func RegisterFilesystem(reg *tools.Registry, opts Options) {
 		},
 	})
 
-	reg.Register(&tools.FuncTool{
+	reg.MustRegister(&tools.FuncTool{
 		ToolName: "edit_file",
 		ToolDesc: "Replace exact text target with replacement in an existing file.",
 		ToolParams: map[string]any{
@@ -285,7 +285,7 @@ func RegisterFilesystem(reg *tools.Registry, opts Options) {
 		},
 	})
 
-	reg.Register(&tools.FuncTool{
+	reg.MustRegister(&tools.FuncTool{
 		ToolName: "delete_file",
 		ToolDesc: "Delete a file from the workspace.",
 		ToolParams: map[string]any{
@@ -315,7 +315,7 @@ func RegisterFilesystem(reg *tools.Registry, opts Options) {
 		},
 	})
 
-	reg.Register(&tools.FuncTool{
+	reg.MustRegister(&tools.FuncTool{
 		ToolName: "move_file",
 		ToolDesc: "Move or rename a file.",
 		ToolParams: map[string]any{
@@ -380,7 +380,7 @@ func RegisterFilesystem(reg *tools.Registry, opts Options) {
 		},
 	})
 
-	reg.Register(&tools.FuncTool{
+	reg.MustRegister(&tools.FuncTool{
 		ToolName: "list_dir",
 		ToolDesc: "List entries in a directory.",
 		ToolParams: map[string]any{

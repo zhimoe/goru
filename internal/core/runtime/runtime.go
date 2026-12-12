@@ -3,6 +3,7 @@ package runtime
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -104,9 +105,9 @@ type turnContext struct {
 	sessionID    string
 	approvalHook protocol.ApprovalHook
 	askHook      protocol.AskHook
-	onPlanUpdate func(sessionID string, items []protocol.PlanItem)
-	readOnly     bool
-	depth        int
+
+	readOnly bool
+	depth    int
 }
 
 func withTurnContext(ctx context.Context, tc turnContext) context.Context {
@@ -123,7 +124,7 @@ func turnContextFrom(ctx context.Context) turnContext {
 
 // WithSessionID attaches the active session ID to context for tools like file snapshots and ask_question.
 func WithSessionID(ctx context.Context, sessionID string) context.Context {
-	return context.WithValue(ctx, sessionCtxKey{}, sessionID)
+	return context.WithValue(tools.WithScope(ctx, sessionID, nil), sessionCtxKey{}, sessionID)
 }
 
 func sessionIDFromCtx(ctx context.Context) string {
@@ -190,7 +191,7 @@ func New(ctx context.Context, opts Options) (*Runtime, error) {
 	var prov llm.Provider
 	if opts.CustomProvider != nil {
 		prov = opts.CustomProvider
-	} else if apiKey != "" {
+	} else if apiKey != "" || prof.Keyless() {
 		prov, err = llm.NewProvider(prof, apiKey, opts.HTTPClient)
 		if err != nil {
 			_ = st.Close()
@@ -253,6 +254,7 @@ func New(ctx context.Context, opts Options) (*Runtime, error) {
 	}
 	if !opts.DisableTools && !opts.DisableMCP && len(cfg.MCPServers) > 0 {
 		mcpMgr.ConnectAll(ctx)
+		mcpMgr.Monitor()
 	}
 
 	return rt, nil
@@ -265,11 +267,8 @@ func (r *Runtime) registerBuiltinTools() {
 			return r.Engine.Journal(ctx, sessionIDFromCtx(ctx), changes, apply)
 		},
 		OnPlanUpdate: func(ctx context.Context, items []protocol.PlanItem) {
-			tc := turnContextFrom(ctx)
 			if state := engine.CurrentTurn(ctx); state != nil {
 				state.Send(protocol.EventPlanUpdated, map[string]any{"items": items})
-			} else if tc.onPlanUpdate != nil {
-				tc.onPlanUpdate(tc.sessionID, items)
 			}
 		},
 	}
@@ -287,7 +286,7 @@ func (r *Runtime) registerBuiltinTools() {
 	if err := r.Registry.ReplaceExtensions(nil, r.skillTools, false); err != nil {
 		panic(err)
 	}
-	r.Registry.Register(tools.NewToolSearchTool(r.Registry))
+	r.Registry.MustRegister(tools.NewToolSearchTool(r.Registry))
 
 	// Register MoeJS codemode tool routed through Engine.ExecuteToolGate.
 	codemode.Register(r.Registry, func(ctx context.Context, toolName string, args map[string]any) (string, error) {
@@ -307,7 +306,7 @@ func (r *Runtime) registerBuiltinTools() {
 		return security.StripUntrustedFrame(res.Content), nil
 	}, r.Config.Plugins.MemoryLimitMB)
 
-	r.Registry.Register(&tools.FuncTool{
+	r.Registry.MustRegister(&tools.FuncTool{
 		ToolName: "ask_question",
 		ToolDesc: "Ask the user a clarifying question (optionally with multiple-choice options) and wait for their answer.",
 		ToolParams: map[string]any{
@@ -347,7 +346,7 @@ func (r *Runtime) registerBuiltinTools() {
 		},
 	})
 
-	r.Registry.Register(&tools.FuncTool{
+	r.Registry.MustRegister(&tools.FuncTool{
 		ToolName: "spawn_agent",
 		ToolDesc: "Delegate a focused subtask to a subagent profile (e.g., general, explore, reviewer) and return its final report.",
 		ToolParams: map[string]any{
@@ -403,9 +402,9 @@ func (r *Runtime) registerBuiltinTools() {
 				sessionID: childID, allowed: allowed,
 				approvalHook: parentTC.approvalHook,
 				askHook:      parentTC.askHook,
-				onPlanUpdate: parentTC.onPlanUpdate,
-				readOnly:     childReadOnly,
-				depth:        nextDepth,
+
+				readOnly: childReadOnly,
+				depth:    nextDepth,
 			})
 			child, err := r.Engine.RunTurn(childCtx, engine.TurnInput{
 				SessionID:    childID,
@@ -475,24 +474,13 @@ func (r *Runtime) RunTurn(ctx context.Context, in engine.TurnInput, emit func(pr
 	}
 	in.SessionID = sessionID
 
-	var onPlan func(string, []protocol.PlanItem)
-	if emit != nil {
-		onPlan = func(sid string, items []protocol.PlanItem) {
-			emit(protocol.Event{
-				SessionID: sid,
-				Type:      protocol.EventPlanUpdated,
-				Payload:   map[string]any{"items": items},
-			})
-		}
-	}
-
 	turnCtx := withTurnContext(ctx, turnContext{
 		sessionID: sessionID, allowed: in.AllowedTools,
 		approvalHook: in.ApprovalHook,
 		askHook:      in.AskHook,
-		onPlanUpdate: onPlan,
-		readOnly:     in.ReadOnly,
-		depth:        in.Depth,
+
+		readOnly: in.ReadOnly,
+		depth:    in.Depth,
 	})
 	return r.Engine.RunTurn(turnCtx, in, emit)
 }
@@ -517,7 +505,7 @@ func (r *Runtime) switchModel(id, providerName, model string) error {
 		prof.Model = model
 	}
 	apiKey := r.Config.ResolveAPIKey(r.Credentials, name)
-	if apiKey == "" {
+	if apiKey == "" && !prof.Keyless() {
 		return fmt.Errorf("no API key configured for provider %q (run `goru login`)", name)
 	}
 	r.Redactor.AddSecrets(apiKey)
@@ -584,7 +572,16 @@ func (r *Runtime) Reload(ctx context.Context) error {
 		r.skillTools = next
 	}
 	if hasMCP {
-		r.MCP.Reload(ctx)
+		var failures []error
+		for _, st := range r.MCP.Reload(ctx) {
+			if !st.Connected {
+				msg, _ := r.Redactor.RedactString(st.Error)
+				failures = append(failures, fmt.Errorf("reload MCP %s: %s", st.Name, msg))
+			}
+		}
+		if len(failures) > 0 {
+			return errors.Join(failures...)
+		}
 	}
 	r.Engine.SetSystemPrompt(sysPrompt)
 	return nil

@@ -68,15 +68,25 @@ func ProviderInfo(id ProviderType) (BuiltinProviderInfo, bool) {
 }
 
 // ProviderProfile defines connection settings for one LLM provider profile.
+type Prices struct {
+	Input      float64 `json:"input"`
+	Output     float64 `json:"output"`
+	CacheRead  float64 `json:"cache_read"`
+	CacheWrite float64 `json:"cache_write"`
+}
 type ProviderProfile struct {
-	Provider      ProviderType      `json:"provider"`
-	BaseURL       string            `json:"base_url,omitempty"`
-	Model         string            `json:"model"`
-	APIKeyEnv     string            `json:"api_key_env,omitempty"`
-	Headers       map[string]string `json:"headers,omitempty"`
-	MaxTokens     int               `json:"max_tokens,omitzero"`
-	ContextWindow int               `json:"context_window,omitzero"`
-	Temperature   *float64          `json:"temperature,omitempty"`
+	RequiresAPIKey  *bool             `json:"requires_api_key,omitempty"`
+	ThinkingBudget  int               `json:"thinking_budget,omitzero"`
+	ReasoningEffort string            `json:"reasoning_effort,omitempty"`
+	Prices          *Prices           `json:"prices_per_million,omitempty"`
+	Provider        ProviderType      `json:"provider"`
+	BaseURL         string            `json:"base_url,omitempty"`
+	Model           string            `json:"model"`
+	APIKeyEnv       string            `json:"api_key_env,omitempty"`
+	Headers         map[string]string `json:"headers,omitempty"`
+	MaxTokens       int               `json:"max_tokens,omitzero"`
+	ContextWindow   int               `json:"context_window,omitzero"`
+	Temperature     *float64          `json:"temperature,omitempty"`
 }
 
 // MCPServerConfig configures a single MCP server connection.
@@ -237,7 +247,7 @@ func Default() Config {
 			},
 		},
 		Sandbox: SandboxConfig{
-			Mode: "off", Require: true,
+			Mode: "workspace-write", Require: true,
 		},
 		Web: WebToolsConfig{
 			FetchEnabled:    true,
@@ -341,6 +351,14 @@ func (c *Config) Validate() error {
 		return err
 	}
 	c.Permissions.Mode = mode
+	for name, p := range c.Profiles {
+		if v := p.Prices; v != nil && min(v.Input, v.Output, v.CacheRead, v.CacheWrite) < 0 {
+			return fmt.Errorf("negative token price in profile %q", name)
+		}
+		if p.ThinkingBudget != 0 && (p.ThinkingBudget < 1024 || p.ThinkingBudget >= cmp.Or(p.MaxTokens, 8192)) {
+			return fmt.Errorf("invalid thinking_budget in %q", name)
+		}
+	}
 	switch c.Sandbox.Mode {
 	case "", "off", "read-only", "workspace-write":
 	default:
@@ -456,4 +474,8 @@ func ExpandHome(p string) string {
 		}
 	}
 	return p
+}
+
+func (p ProviderProfile) Keyless() bool {
+	return p.RequiresAPIKey != nil && !*p.RequiresAPIKey && p.BaseURL != "" && p.Provider != ProviderAnthropic && p.Provider != ProviderDeepSeek
 }

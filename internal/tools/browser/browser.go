@@ -37,7 +37,7 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, ws string, allowPr
 	bin := cmp.Or(strings.TrimSpace(cfg.BrowserBinary), "agent-browser")
 	namespace := uuid.New().String()
 
-	reg.Register(&tools.FuncTool{
+	reg.MustRegister(&tools.FuncTool{
 		ToolName: "browser",
 		ToolDesc: "Automate a headless browser via `agent-browser` (snapshot + @e1 refs loop). Actions: open, snapshot, click, fill, type, press, screenshot, get_text, eval, wait, back, reload, close.",
 		ToolParams: map[string]any{

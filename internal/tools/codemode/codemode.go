@@ -19,7 +19,7 @@ func Register(reg *tools.Registry, invoker ToolInvoker, memoryLimitMB int64) {
 	if memoryLimitMB <= 0 {
 		memoryLimitMB = 64
 	}
-	reg.Register(&tools.FuncTool{
+	reg.MustRegister(&tools.FuncTool{
 		ToolName: "codemode",
 		ToolDesc: "Execute sandboxed JavaScript/TypeScript code in MoeJS to chain multiple tool calls (`callTool(name, args)`) in one step without bloating context. Use `print(...)` or return a value.",
 		ToolParams: map[string]any{

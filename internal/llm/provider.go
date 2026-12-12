@@ -20,17 +20,21 @@ type Delta struct {
 
 // Request is the normalized provider-agnostic LLM request.
 type Request struct {
-	Model        string
-	System       string
-	Messages     []protocol.Message
-	Tools        []protocol.ToolSpec
-	MaxTokens    int
-	Temperature  *float64
-	ExtraHeaders map[string]string
+	ThinkingBudget  int
+	ReasoningEffort string
+	OutputSchema    string
+	Model           string
+	System          string
+	Messages        []protocol.Message
+	Tools           []protocol.ToolSpec
+	MaxTokens       int
+	Temperature     *float64
+	ExtraHeaders    map[string]string
 }
 
 // Response is the final assembled response from a streaming LLM call.
 type Response struct {
+	Metadata   map[string]any
 	Text       string
 	Thinking   string
 	ToolCalls  []protocol.ToolCall
@@ -46,7 +50,9 @@ type Provider interface {
 
 // NewProvider builds a retry-wrapped streaming Provider for the given profile.
 func NewProvider(profile config.ProviderProfile, apiKey string, httpClient *http.Client) (Provider, error) {
-	if strings.TrimSpace(apiKey) == "" {
+	if profile.Keyless() {
+		apiKey = ""
+	} else if strings.TrimSpace(apiKey) == "" {
 		return nil, fmt.Errorf("missing API key for provider %q (run `goru login` or set %s)", profile.Provider, profile.APIKeyEnv)
 	}
 	client := httpClient
@@ -95,6 +101,9 @@ func NewProvider(profile config.ProviderProfile, apiKey string, httpClient *http
 			Client:       client,
 		}
 	}
+	if profile.Prices != nil {
+		base = pricedProvider{base, *profile.Prices}
+	}
 	return &RetryProvider{
 		Inner:       base,
 		MaxAttempts: 5,
@@ -127,8 +136,24 @@ func EstimateCost(model string, u protocol.Usage) float64 {
 	case strings.Contains(m, "o4-mini"), strings.Contains(m, "o3-mini"):
 		inPerM, outPerM, cachePerM = 1.10, 4.40, 0.275
 	default:
-		return 0
+		// Budget fallback for unlisted models. Override using prices_per_million.
+		inPerM, outPerM, cachePerM = 15, 75, 15
 	}
-	nonCached := max(0, u.InputTokens-u.CacheReadTokens)
-	return (float64(nonCached)*inPerM + float64(u.CacheReadTokens)*cachePerM + float64(u.OutputTokens)*outPerM) / 1_000_000.0
+	return price(u, config.Prices{Input: inPerM, Output: outPerM, CacheRead: cachePerM, CacheWrite: inPerM * 1.25})
+}
+
+func price(u protocol.Usage, p config.Prices) float64 {
+	uncached := max(0, u.InputTokens-u.CacheReadTokens-u.CacheWriteTokens)
+	return (float64(uncached)*p.Input + float64(u.CacheReadTokens)*p.CacheRead + float64(u.CacheWriteTokens)*p.CacheWrite + float64(u.OutputTokens)*p.Output) / 1e6
+}
+
+type pricedProvider struct {
+	Provider
+	prices config.Prices
+}
+
+func (p pricedProvider) Stream(ctx context.Context, req Request, delta func(Delta)) (Response, error) {
+	resp, err := p.Provider.Stream(ctx, req, delta)
+	resp.Usage.CostUSD = price(resp.Usage, p.prices)
+	return resp, err
 }

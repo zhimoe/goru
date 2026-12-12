@@ -96,7 +96,7 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, allowPrivate bool)
 		timeout := time.Duration(cmp.Or(cfg.FetchTimeoutSec, 30)) * time.Second
 		client := newSafeHTTPClient(timeout, allowPrivate)
 
-		reg.Register(&tools.FuncTool{
+		reg.MustRegister(&tools.FuncTool{
 			ToolName: "web_fetch",
 			ToolDesc: "Fetch an HTTP/HTTPS web page and extract clean readable text (SSRF protected).",
 			ToolParams: map[string]any{
@@ -140,7 +140,7 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, allowPrivate bool)
 
 	provider := cmp.Or(cfg.SearchProvider, "duckduckgo")
 	searchClient := newSafeHTTPClient(20*time.Second, allowPrivate)
-	reg.Register(&tools.FuncTool{
+	reg.MustRegister(&tools.FuncTool{
 		ToolName: "web_search",
 		ToolDesc: "Search the web using the configured search provider (DuckDuckGo, Tavily, Brave, or SearXNG).",
 		ToolParams: map[string]any{

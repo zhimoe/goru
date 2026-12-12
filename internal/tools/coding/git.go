@@ -32,7 +32,7 @@ func RegisterGitAndPlan(reg *tools.Registry, opts Options) {
 		return out, nil
 	}
 
-	reg.Register(&tools.FuncTool{
+	reg.MustRegister(&tools.FuncTool{
 		ToolName:   "git_status",
 		ToolDesc:   "Show working tree git status.",
 		ToolParams: map[string]any{"type": "object", "properties": map[string]any{}},
@@ -43,7 +43,7 @@ func RegisterGitAndPlan(reg *tools.Registry, opts Options) {
 		},
 	})
 
-	reg.Register(&tools.FuncTool{
+	reg.MustRegister(&tools.FuncTool{
 		ToolName: "git_diff",
 		ToolDesc: "Show git diff (optionally staged or for a specific path).",
 		ToolParams: map[string]any{
@@ -67,7 +67,7 @@ func RegisterGitAndPlan(reg *tools.Registry, opts Options) {
 		},
 	})
 
-	reg.Register(&tools.FuncTool{
+	reg.MustRegister(&tools.FuncTool{
 		ToolName: "git_log",
 		ToolDesc: "Show recent git commits.",
 		ToolParams: map[string]any{
@@ -84,7 +84,7 @@ func RegisterGitAndPlan(reg *tools.Registry, opts Options) {
 		},
 	})
 
-	reg.Register(&tools.FuncTool{
+	reg.MustRegister(&tools.FuncTool{
 		ToolName: "git_commit",
 		ToolDesc: "Commit staged changes only. With paths, stage and commit only those literal workspace paths.",
 		ToolParams: map[string]any{
@@ -130,7 +130,7 @@ func RegisterGitAndPlan(reg *tools.Registry, opts Options) {
 		},
 	})
 
-	reg.Register(&tools.FuncTool{
+	reg.MustRegister(&tools.FuncTool{
 		ToolName: "update_plan",
 		ToolDesc: "Update the structured task plan shown to the user.",
 		ToolParams: map[string]any{

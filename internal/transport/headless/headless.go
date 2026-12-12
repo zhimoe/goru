@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/zhimoe/goru/internal/core/engine"
 	"github.com/zhimoe/goru/internal/core/runtime"
 	"github.com/zhimoe/goru/internal/protocol"
@@ -52,7 +51,7 @@ func Run(ctx context.Context, rt *runtime.Runtime, opts Options) (protocol.TurnT
 	if format != "text" && format != "json" && format != "stream-json" {
 		return protocol.TurnTrace{}, fmt.Errorf("invalid output format %q", format)
 	}
-	var schema *jsonschema.Resolved
+	var schema string
 	if arg := strings.TrimSpace(opts.OutputSchema); arg != "" {
 		data := []byte(arg)
 		if !strings.HasPrefix(arg, "{") && arg != "true" && arg != "false" {
@@ -62,15 +61,7 @@ func Run(ctx context.Context, rt *runtime.Runtime, opts Options) (protocol.TurnT
 				return protocol.TurnTrace{}, fmt.Errorf("read output schema: %w", err)
 			}
 		}
-		var def jsonschema.Schema
-		if err := json.Unmarshal(data, &def); err != nil {
-			return protocol.TurnTrace{}, fmt.Errorf("parse output schema: %w", err)
-		}
-		resolved, err := def.Resolve(nil)
-		if err != nil {
-			return protocol.TurnTrace{}, fmt.Errorf("resolve output schema: %w", err)
-		}
-		schema = resolved
+		schema = string(data)
 	}
 
 	var approvalHook protocol.ApprovalHook
@@ -83,7 +74,7 @@ func Run(ctx context.Context, rt *runtime.Runtime, opts Options) (protocol.TurnT
 			} else if len(req.Args) > 0 {
 				fmt.Fprintf(stderr, "Args: %s\n", protocol.MarshalJSONString(req.Args))
 			}
-			fmt.Fprint(stderr, "Allow? [y]es / [a]lways / [n]o: ")
+			fmt.Fprint(stderr, "Allow? [y]es / [a]lways for identical arguments / [n]o: ")
 			line, _ := reader.ReadString('\n')
 			ans := strings.ToLower(strings.TrimSpace(line))
 			switch ans {
@@ -138,7 +129,7 @@ func Run(ctx context.Context, rt *runtime.Runtime, opts Options) (protocol.TurnT
 	}
 
 	trace, err := rt.RunTurn(ctx, engine.TurnInput{
-		SessionID:    opts.SessionID,
+		OutputSchema: schema, SessionID: opts.SessionID,
 		Prompt:       opts.Prompt,
 		Images:       opts.Images,
 		ApprovalHook: approvalHook,
@@ -151,16 +142,6 @@ func Run(ctx context.Context, rt *runtime.Runtime, opts Options) (protocol.TurnT
 	if err == nil && emitErr != nil {
 		return trace, fmt.Errorf("stream output: %w", emitErr)
 	}
-	if schema != nil && err == nil {
-		var parsed any
-		if jErr := json.Unmarshal([]byte(strings.TrimSpace(finalText.String())), &parsed); jErr != nil {
-			return trace, fmt.Errorf("invalid JSON output: %w", jErr)
-		}
-		if validateErr := schema.Validate(parsed); validateErr != nil {
-			return trace, fmt.Errorf("output failed JSON schema validation: %w", validateErr)
-		}
-	}
-
 	if format == "json" {
 		payload := map[string]any{
 			"session_id": trace.SessionID,

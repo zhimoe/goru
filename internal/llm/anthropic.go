@@ -25,13 +25,15 @@ type AnthropicProvider struct {
 func (p *AnthropicProvider) Name() string { return "anthropic" }
 
 type antRequest struct {
-	Model       string       `json:"model"`
-	System      string       `json:"system,omitempty"`
-	Messages    []antMessage `json:"messages"`
-	Tools       []antTool    `json:"tools,omitempty"`
-	MaxTokens   int          `json:"max_tokens"`
-	Temperature *float64     `json:"temperature,omitempty"`
-	Stream      bool         `json:"stream"`
+	CacheControl map[string]string `json:"cache_control,omitempty"`
+	Thinking     map[string]any    `json:"thinking,omitempty"`
+	Model        string            `json:"model"`
+	System       string            `json:"system,omitempty"`
+	Messages     []antMessage      `json:"messages"`
+	Tools        []antTool         `json:"tools,omitempty"`
+	MaxTokens    int               `json:"max_tokens"`
+	Temperature  *float64          `json:"temperature,omitempty"`
+	Stream       bool              `json:"stream"`
 }
 
 type antMessage struct {
@@ -57,11 +59,16 @@ type antSSEEvent struct {
 		} `json:"usage"`
 	} `json:"message"`
 	ContentBlock *struct {
-		Type string `json:"type"`
-		ID   string `json:"id"`
-		Name string `json:"name"`
+		Data      string `json:"data"`
+		Signature string `json:"signature"`
+		Text      string `json:"text"`
+		Thinking  string `json:"thinking"`
+		Type      string `json:"type"`
+		ID        string `json:"id"`
+		Name      string `json:"name"`
 	} `json:"content_block"`
 	Delta *struct {
+		Signature   string `json:"signature"`
 		Type        string `json:"type"`
 		Text        string `json:"text"`
 		Thinking    string `json:"thinking"`
@@ -98,6 +105,10 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req Request, onDelta fun
 				msgs = append(msgs, antMessage{Role: "user", Content: blocks})
 			}
 		case protocol.RoleAssistant:
+			if original, ok := m.Metadata["anthropic_blocks"]; ok {
+				msgs = append(msgs, antMessage{Role: "assistant", Content: original})
+				continue
+			}
 			var blocks []map[string]any
 			if m.Content != "" {
 				blocks = append(blocks, map[string]any{"type": "text", "text": m.Content})
@@ -123,6 +134,16 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req Request, onDelta fun
 					"type":        "tool_result",
 					"tool_use_id": m.ToolRes.ToolCallID,
 					"content":     m.ToolRes.Content,
+				}
+				if len(m.ToolRes.Images) > 0 {
+					parts := []map[string]any{}
+					if m.ToolRes.Content != "" {
+						parts = append(parts, map[string]any{"type": "text", "text": m.ToolRes.Content})
+					}
+					for _, img := range m.ToolRes.Images {
+						parts = append(parts, map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": img.MIMEType, "data": img.Data}})
+					}
+					block["content"] = parts
 				}
 				if m.ToolRes.IsError {
 					block["is_error"] = true
@@ -165,6 +186,14 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req Request, onDelta fun
 		Temperature: req.Temperature,
 		Stream:      true,
 	}
+	payload.CacheControl = map[string]string{"type": "ephemeral"}
+	if req.ThinkingBudget > 0 {
+		if req.ThinkingBudget < 1024 || req.ThinkingBudget >= maxTokens {
+			return Response{}, fmt.Errorf("thinking budget must be >=1024 and below max_tokens")
+		}
+		payload.Thinking = map[string]any{"type": "enabled", "budget_tokens": req.ThinkingBudget}
+		payload.Temperature = nil
+	}
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
 		return Response{}, fmt.Errorf("marshal anthropic request: %w", err)
@@ -204,10 +233,12 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req Request, onDelta fun
 		usage       protocol.Usage
 	)
 	type partialBlock struct {
-		kind string
-		id   string
-		name string
-		json strings.Builder
+		content, signature strings.Builder
+		data               string
+		kind               string
+		id                 string
+		name               string
+		json               strings.Builder
 	}
 	blocks := make(map[int]*partialBlock)
 	maxIdx := -1
@@ -241,10 +272,15 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req Request, onDelta fun
 		case "content_block_start":
 			if evt.ContentBlock != nil {
 				blocks[evt.Index] = &partialBlock{
-					kind: evt.ContentBlock.Type,
+					kind: evt.ContentBlock.Type, data: evt.ContentBlock.Data,
 					id:   evt.ContentBlock.ID,
 					name: evt.ContentBlock.Name,
 				}
+				b := blocks[evt.Index]
+				b.content.WriteString(evt.ContentBlock.Text + evt.ContentBlock.Thinking)
+				textBuf.WriteString(evt.ContentBlock.Text)
+				thinkingBuf.WriteString(evt.ContentBlock.Thinking)
+				b.signature.WriteString(evt.ContentBlock.Signature)
 				if evt.Index > maxIdx {
 					maxIdx = evt.Index
 				}
@@ -252,6 +288,10 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req Request, onDelta fun
 		case "content_block_delta":
 			if evt.Delta == nil {
 				continue
+			}
+			if b := blocks[evt.Index]; b != nil {
+				b.content.WriteString(evt.Delta.Text + evt.Delta.Thinking)
+				b.signature.WriteString(evt.Delta.Signature)
 			}
 			switch evt.Delta.Type {
 			case "text_delta":
@@ -285,10 +325,25 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req Request, onDelta fun
 	if stopReason == "" {
 		return Response{}, fmt.Errorf("incomplete anthropic stream: missing stop reason")
 	}
+	var original []map[string]any
 	var toolCalls []protocol.ToolCall
 	for i := 0; i <= maxIdx; i++ {
 		b, ok := blocks[i]
-		if !ok || b.kind != "tool_use" {
+		if !ok {
+			continue
+		}
+		switch b.kind {
+		case "text":
+			original = append(original, map[string]any{"type": "text", "text": b.content.String()})
+			continue
+		case "thinking":
+			original = append(original, map[string]any{"type": "thinking", "thinking": b.content.String(), "signature": b.signature.String()})
+			continue
+		case "redacted_thinking":
+			original = append(original, map[string]any{"type": b.kind, "data": b.data})
+			continue
+		case "tool_use":
+		default:
 			continue
 		}
 		raw := strings.TrimSpace(b.json.String())
@@ -298,6 +353,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req Request, onDelta fun
 				return Response{}, fmt.Errorf("invalid tool arguments at index %d: expected JSON object", i)
 			}
 		}
+		original = append(original, map[string]any{"type": "tool_use", "id": cmp.Or(b.id, fmt.Sprintf("toolu_%d", i)), "name": b.name, "input": parsed})
 		toolCalls = append(toolCalls, protocol.ToolCall{
 			ID:        cmp.Or(b.id, fmt.Sprintf("toolu_%d", i)),
 			Name:      b.name,
@@ -306,9 +362,14 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req Request, onDelta fun
 		})
 	}
 
+	usage.InputTokens += usage.CacheReadTokens + usage.CacheWriteTokens
 	usage.CostUSD = EstimateCost(req.Model, usage)
+	var metadata map[string]any
+	if len(original) > 0 {
+		metadata = map[string]any{"anthropic_blocks": original}
+	}
 	return Response{
-		Text:       textBuf.String(),
+		Metadata: metadata, Text: textBuf.String(),
 		Thinking:   thinkingBuf.String(),
 		ToolCalls:  toolCalls,
 		Usage:      usage,

@@ -498,7 +498,7 @@ func (m *model) View() tea.View {
 			detail = protocol.MarshalJSONString(req.Args)
 		}
 		if len(detail) > 1200 {
-			detail = detail[:1200] + "\n..."
+			detail = strings.ToValidUTF8(detail[:1200], "") + "\n..."
 		}
 		modal := modalStyle.Render(fmt.Sprintf("Approval Required: %s (%s)\n\n%s\n\n[y] Allow once   [a] Same arguments this session   [n] Deny",
 			req.ToolName, req.RiskLevel, detail))
@@ -508,6 +508,9 @@ func (m *model) View() tea.View {
 	state := "Ready"
 	if m.busy {
 		state = "Streaming... (type to steer, Esc to cancel)"
+	}
+	if len(m.queue) > 0 {
+		state += fmt.Sprintf(" · %d waiting", len(m.queue))
 	}
 	status := statusStyle.Render(fmt.Sprintf("%s  │  tokens in:%d out:%d  │  $%.4f",
 		state, m.usage.InputTokens, m.usage.OutputTokens, m.usage.CostUSD))

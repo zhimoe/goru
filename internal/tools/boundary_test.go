@@ -14,7 +14,9 @@ func TestToolBoundaries(t *testing.T) {
 	r := NewRegistry()
 	a := &FuncTool{ToolName: "a"}
 	r.Register(a)
-	r.Register(&FuncTool{ToolName: "a"})
+	if err := r.Register(&FuncTool{ToolName: "a"}); err == nil {
+		t.Fatal("missing collision error")
+	}
 	if got, _ := r.Get("a"); got != a {
 		t.Error("overwritten")
 	}
