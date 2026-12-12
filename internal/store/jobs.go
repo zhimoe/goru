@@ -37,7 +37,7 @@ func (s *SQLiteStore) LookupKey(ctx context.Context, id, key string) (string, st
 	}
 	return turn, digest, err
 }
-func (s *SQLiteStore) Enqueue(ctx context.Context, j Job) error {
+func (s *SQLiteStore) Enqueue(ctx context.Context, j Job) (err error) {
 	r := j.Run
 	if err := s.checkOwner(ctx, r.SessionID); err != nil {
 		return err
@@ -50,12 +50,18 @@ func (s *SQLiteStore) Enqueue(ctx context.Context, j Job) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() {
+		if e := tx.Rollback(); e != nil && !errors.Is(e, sql.ErrTxDone) {
+			err = errors.Join(err, e)
+		}
+	}()
 	res, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO turn_jobs(session_id,turn_id,payload) VALUES(?,?,?)", r.SessionID, r.TurnID, data)
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	if n, e := res.RowsAffected(); e != nil {
+		return e
+	} else if n == 0 {
 		return ErrJobBusy
 	}
 	if j.Key != "" {
@@ -63,7 +69,9 @@ func (s *SQLiteStore) Enqueue(ctx context.Context, j Job) error {
 		if err != nil {
 			return err
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
+		if n, e := res.RowsAffected(); e != nil {
+			return e
+		} else if n == 0 {
 			return ErrJobBusy
 		}
 	}
@@ -81,12 +89,14 @@ func (s *SQLiteStore) Lease(ctx context.Context, j Job, owner string) error {
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	if n, e := res.RowsAffected(); e != nil {
+		return e
+	} else if n == 0 {
 		return ErrJobBusy
 	}
 	return nil
 }
-func (s *SQLiteStore) FinishJob(ctx context.Context, r protocol.TurnRun, owner string) error {
+func (s *SQLiteStore) FinishJob(ctx context.Context, r protocol.TurnRun, owner string) (err error) {
 	if err := s.checkOwner(ctx, r.SessionID); err != nil {
 		return err
 	}
@@ -94,12 +104,18 @@ func (s *SQLiteStore) FinishJob(ctx context.Context, r protocol.TurnRun, owner s
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() {
+		if e := tx.Rollback(); e != nil && !errors.Is(e, sql.ErrTxDone) {
+			err = errors.Join(err, e)
+		}
+	}()
 	res, err := tx.ExecContext(ctx, "DELETE FROM turn_jobs WHERE session_id=? AND turn_id=? AND owner=?", r.SessionID, r.TurnID, owner)
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	if n, e := res.RowsAffected(); e != nil {
+		return e
+	} else if n == 0 {
 		return ErrJobBusy
 	}
 	_, err = tx.ExecContext(ctx, "UPDATE turn_runs SET status=?,stop_reason=?,finished_at=? WHERE turn_id=?", r.Status, r.StopReason, r.FinishedAt.UnixNano(), r.TurnID)
@@ -108,12 +124,16 @@ func (s *SQLiteStore) FinishJob(ctx context.Context, r protocol.TurnRun, owner s
 	}
 	return tx.Commit()
 }
-func (s *SQLiteStore) RecoverJobs(ctx context.Context) ([]Job, error) {
+func (s *SQLiteStore) RecoverJobs(ctx context.Context) (result []Job, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer func() {
+		if e := tx.Rollback(); e != nil && !errors.Is(e, sql.ErrTxDone) {
+			err = errors.Join(err, e)
+		}
+	}()
 	const expired = "SELECT turn_id FROM turn_jobs JOIN sessions ON sessions.id=turn_jobs.session_id WHERE owner<>'' AND lease<? AND (?='' OR workspace=?)"
 	args := []any{time.Now().Unix(), s.workspace, s.workspace}
 	_, err = tx.ExecContext(ctx, "UPDATE turn_runs SET status='interrupted',stop_reason='lease_expired' WHERE turn_id IN ("+expired+")", args...)
@@ -128,7 +148,11 @@ func (s *SQLiteStore) RecoverJobs(ctx context.Context) ([]Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() {
+		if e := rows.Close(); err == nil {
+			err = e
+		}
+	}()
 	var jobs []Job
 	for rows.Next() {
 		var b []byte
@@ -160,7 +184,7 @@ func (s *SQLiteStore) QueueSteer(ctx context.Context, sid, id, text string) erro
 	_, err := s.db.ExecContext(ctx, "INSERT INTO queued_steers(id,session_id,instruction) VALUES(?,?,?)", id, sid, text)
 	return err
 }
-func (s *SQLiteStore) PendingSteers(ctx context.Context, sid string) ([]protocol.Message, error) {
+func (s *SQLiteStore) PendingSteers(ctx context.Context, sid string) (result []protocol.Message, err error) {
 	if err := s.checkOwner(ctx, sid); err != nil {
 		return nil, err
 	}
@@ -168,7 +192,11 @@ func (s *SQLiteStore) PendingSteers(ctx context.Context, sid string) ([]protocol
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() {
+		if e := rows.Close(); err == nil {
+			err = e
+		}
+	}()
 	var list []protocol.Message
 	for rows.Next() {
 		var msg protocol.Message

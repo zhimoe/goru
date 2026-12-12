@@ -87,7 +87,7 @@ func (s *SQLiteStore) SaveArtifact(ctx context.Context, a protocol.Artifact, dat
 	return err
 }
 
-func (s *SQLiteStore) ListArtifacts(ctx context.Context, sid string) ([]protocol.Artifact, error) {
+func (s *SQLiteStore) ListArtifacts(ctx context.Context, sid string) (result []protocol.Artifact, err error) {
 	if _, err := s.GetSession(ctx, sid); err != nil {
 		return nil, err
 	}
@@ -95,7 +95,11 @@ func (s *SQLiteStore) ListArtifacts(ctx context.Context, sid string) ([]protocol
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() {
+		if e := rows.Close(); err == nil {
+			err = e
+		}
+	}()
 	out := []protocol.Artifact{}
 	for rows.Next() {
 		var raw []byte

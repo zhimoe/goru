@@ -50,7 +50,7 @@ func (s *SQLiteStore) AppendEvent(ctx context.Context, e protocol.Event) error {
 	}
 	return err
 }
-func (s *SQLiteStore) EventsAfter(ctx context.Context, id string, cursor int64) ([]protocol.Event, error) {
+func (s *SQLiteStore) EventsAfter(ctx context.Context, id string, cursor int64) (result []protocol.Event, err error) {
 	if err := s.checkOwner(ctx, id); err != nil {
 		return nil, err
 	}
@@ -62,7 +62,11 @@ func (s *SQLiteStore) EventsAfter(ctx context.Context, id string, cursor int64) 
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() {
+		if e := rows.Close(); err == nil {
+			err = e
+		}
+	}()
 	var events []protocol.Event
 	for rows.Next() {
 		var data []byte

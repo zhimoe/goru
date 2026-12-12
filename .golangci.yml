@@ -11,8 +11,10 @@ linters:
     errcheck:
       check-blank: true
     staticcheck:
-      checks: ["SA*"]
+      checks: ["SA*", "S1000", "S1002", "S1011", "S1030", "QF1003", "ST1012"]
   exclusions:
     rules:
       - linters: [errcheck]
-        path-except: 'internal/(config/config|store/(sqlite|memory)|core/engine/engine|security/audit|tools/coding/fs)\.go$'
+        path-except: 'internal/(config/config|store/[a-z]+|core/engine/[a-z]+|tools/web/web|tools/browser/browser|proc/[a-z_]+|security/audit|tools/coding/fs)\.go$'
+      - linters: [errcheck]
+        path: _test\.go$

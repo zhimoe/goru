@@ -123,8 +123,7 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, allowPrivate bool)
 				if err != nil {
 					return "", err
 				}
-				defer resp.Body.Close()
-				body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
+				body, err := responseBody(resp, maxBytes)
 				if err != nil {
 					return "", err
 				}
@@ -181,15 +180,23 @@ func searchTavily(ctx context.Context, client *http.Client, apiKey, q string, li
 	if apiKey == "" {
 		return "", fmt.Errorf("missing TAVILY_API_KEY")
 	}
-	payload, _ := json.Marshal(map[string]any{"api_key": apiKey, "query": q, "max_results": limit})
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.tavily.com/search", bytes.NewReader(payload))
+	payload, err := json.Marshal(map[string]any{"api_key": apiKey, "query": q, "max_results": limit})
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.tavily.com/search", bytes.NewReader(payload))
+	if err != nil {
+		return "", err
+	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+	body, err := responseBody(resp, 512*1024)
+	if err != nil {
+		return "", err
+	}
 	var parsed struct {
 		Results []struct {
 			Title   string `json:"title"`
@@ -198,7 +205,7 @@ func searchTavily(ctx context.Context, client *http.Client, apiKey, q string, li
 		} `json:"results"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return string(body), nil
+		return "", fmt.Errorf("decode search response: %w", err)
 	}
 	var b strings.Builder
 	for i, r := range parsed.Results {
@@ -212,14 +219,19 @@ func searchBrave(ctx context.Context, client *http.Client, apiKey, q string, lim
 		return "", fmt.Errorf("missing BRAVE_API_KEY")
 	}
 	u := "https://api.search.brave.com/res/v1/web/search?q=" + url.QueryEscape(q) + fmt.Sprintf("&count=%d", limit)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return "", err
+	}
 	req.Header.Set("X-Subscription-Token", apiKey)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+	body, err := responseBody(resp, 512*1024)
+	if err != nil {
+		return "", err
+	}
 	var parsed struct {
 		Web struct {
 			Results []struct {
@@ -230,7 +242,7 @@ func searchBrave(ctx context.Context, client *http.Client, apiKey, q string, lim
 		} `json:"web"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return string(body), nil
+		return "", fmt.Errorf("decode search response: %w", err)
 	}
 	var b strings.Builder
 	for i, r := range parsed.Web.Results {
@@ -244,13 +256,18 @@ func searchSearXNG(ctx context.Context, client *http.Client, baseURL, q string, 
 		return "", fmt.Errorf("searxng requires web.search_url")
 	}
 	u := strings.TrimRight(baseURL, "/") + "/search?format=json&q=" + url.QueryEscape(q)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return "", err
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+	body, err := responseBody(resp, 512*1024)
+	if err != nil {
+		return "", err
+	}
 	var parsed struct {
 		Results []struct {
 			Title   string `json:"title"`
@@ -259,7 +276,7 @@ func searchSearXNG(ctx context.Context, client *http.Client, baseURL, q string, 
 		} `json:"results"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return string(body), nil
+		return "", fmt.Errorf("decode search response: %w", err)
 	}
 	var b strings.Builder
 	for i, r := range parsed.Results {
@@ -275,14 +292,19 @@ var ddgLinkRe = regexp.MustCompile(`<a[^>]+class="result__a"[^>]+href="([^"]+)"[
 
 func searchDuckDuckGo(ctx context.Context, client *http.Client, q string, limit int) (string, error) {
 	u := "https://html.duckduckgo.com/html/?q=" + url.QueryEscape(q)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return "", err
+	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; goru/2.0)")
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+	body, err := responseBody(resp, 512*1024)
+	if err != nil {
+		return "", err
+	}
 	matches := ddgLinkRe.FindAllStringSubmatch(string(body), limit)
 	if len(matches) == 0 {
 		return htmlToText(body), nil
@@ -330,4 +352,22 @@ func htmlToText(data []byte) string {
 		}
 	}
 	return strings.Join(clean, "\n")
+}
+
+func responseBody(resp *http.Response, limit int64) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	closeErr := resp.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	if resp.StatusCode/100 != 2 {
+		return nil, fmt.Errorf("unexpected HTTP status %d", resp.StatusCode)
+	}
+	if int64(len(body)) > limit {
+		return nil, fmt.Errorf("response exceeds %d bytes", limit)
+	}
+	return body, nil
 }

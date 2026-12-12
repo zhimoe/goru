@@ -59,6 +59,8 @@ type bgJob struct {
 
 // ShellManager tracks background shell jobs with bounded output and finished-job retention.
 type ShellManager struct {
+	background     sync.WaitGroup
+	second         time.Duration
 	mu             sync.Mutex
 	jobs           map[string]*bgJob
 	maxOutputBytes int
@@ -67,6 +69,7 @@ type ShellManager struct {
 
 func NewShellManager() *ShellManager {
 	return &ShellManager{
+		second:         time.Second,
 		jobs:           make(map[string]*bgJob),
 		maxOutputBytes: defaultMaxShellOutputBytes,
 		maxRetained:    defaultMaxRetainedJobs,
@@ -163,7 +166,7 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 			if timeoutSec <= 0 {
 				timeoutSec = 60
 			}
-			timeout := time.Duration(timeoutSec) * time.Second
+			timeout := time.Duration(timeoutSec) * mgr.second
 			bg, _ := args["background"].(bool)
 
 			shellBin, shellFlag := "sh", "-c"
@@ -192,7 +195,7 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 				mgr.jobs[job.id] = job
 				mgr.pruneCompletedLocked()
 				mgr.mu.Unlock()
-				go func() {
+				mgr.background.Go(func() {
 					err := cmd.Wait()
 					timedOut := errors.Is(bgCtx.Err(), context.DeadlineExceeded)
 					cancel()
@@ -206,7 +209,7 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 					mgr.mu.Lock()
 					mgr.pruneCompletedLocked()
 					mgr.mu.Unlock()
-				}()
+				})
 				return fmt.Sprintf("Started background job %s", job.id), nil
 			}
 
