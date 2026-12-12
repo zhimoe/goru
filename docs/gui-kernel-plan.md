@@ -14,15 +14,15 @@
 | 长驻服务与双向控制 | `goru serve` 提供 HTTP、SSE、WebSocket、轮中插话、取消、审批和提问。SSE 和同源 WebSocket 支持续传，状态接口提供待处理交互。`goru rpc` 提供双向 stdio JSON-RPC 2.0。 | 消息排队、跨重启事件回放和桌面壳的 Origin 配置。 |
 | Go SDK | `pkg/goru` 支持自定义模型 provider、工具注册、运行轮次、插话和取消，可从外部 Go 模块使用。 | 会话与消息查询、回退、提问回调、逐轮配置及诊断接口。 |
 | OS 沙箱与脱敏 | macOS 支持 Seatbelt，Linux 支持 bubblewrap。显式请求网络隔离时，命令要求可用的 OS 沙箱。工具输出支持凭据脱敏。 | Windows 进程树管理和 OS 沙箱后端。 |
-| 文件快照与回退 | 内置文件工具记录快照，单个文件版本的 blob 上限为 8 MiB。HTTP `/rewind` 和 RPC `session.rewind` 在所需文件全部恢复后移动会话头。 | 大文件存储、命令修改覆盖、快照列表、Diff 预览及选择性回退。 |
+| 文件快照与回退 | 内置文件工具记录快照，单个文件版本的 blob 上限为 8 MiB。HTTP `/api/v1/sessions/{id}/rewind` 和 RPC `session.rewind` 在所需文件全部恢复后移动会话头。 | 大文件存储、命令修改覆盖、快照列表、Diff 预览及选择性回退。 |
 | MCP 授权与工具发现 | Streamable HTTP 支持静态请求头，`tool_search` 支持延迟发现。 | OAuth 2.1、PKCE、动态客户端注册、令牌刷新及 GUI 授权流程。 |
-| 预算与结构化输出 | 引擎配置支持轮次、时长和费用预算。CLI 的 `--output-schema` 检查输出能否解析为 JSON。 | CLI 和 API 的逐轮预算覆盖、会话级预算及 JSON Schema 校验。 |
+| 预算与结构化输出 | 引擎配置支持轮次、时长和费用预算。CLI 的 `--output-schema` 校验内联或文件形式的 JSON Schema。 | CLI 和 API 的逐轮预算覆盖、会话级预算及 API 端的 JSON Schema 校验。 |
 
 ---
 
 ## 二、实施路线图（按优先级）
 
-### P0-1：MCP OAuth 2.1 完整认证流（最大真缺口）
+### P0-1：MCP OAuth 2.1 完整认证流
 
 > 目的：让办公场景可以直接接入 Gmail、日历、Notion、Linear、飞书/云文档等远程 Streamable HTTP MCP 服务。
 
@@ -44,14 +44,14 @@
 
 ---
 
-### P0-2：办公级文件快照与回滚增强
+### P0-2：办公文件快照与回滚增强
 
-> 目的：解决日常办公中大文件（PPT/PDF/Excel/图片）与脚本工具修改文件后的“一键安全后悔药”。
+> 目的：支持恢复大文件和脚本修改的文件。
 
-- [ ] **突破 8MB 限制，改为内容寻址外置文件存储（CAS）**（`internal/store/`, `internal/core/engine/engine.go`）
+- [ ] **突破 8 MiB 限制，改为内容寻址外置文件存储（CAS）**（`internal/store/`, `internal/core/engine/files.go`）
   - [ ] 将大文件快照（如 `> 512KB`）改为流式 SHA-256 写入 `~/.local/share/goru/blobs/<aa>/<bb>/<sha256>`，SQLite 仅存元数据与引用，支持可配置单文件上限（默认提升至 `100MB`）与总容量配额（如 `2GB` LRU 清理）。
-  - [ ] 保留文件权限位（`os.FileMode`）记录，回滚时恢复原权限而非硬编码 `0o644`。
-- [ ] **增强 Rewind 能力与 GUI 预览接口**（`internal/core/engine/engine.go`, `internal/transport/httpapi/server.go`, `internal/transport/rpc/rpc.go`）
+  - [x] 新快照记录文件权限位，回退时恢复。旧快照缺少权限位时使用当前文件权限或 0600。
+- [ ] **增强 Rewind 能力与 GUI 预览接口**（`internal/core/engine/files.go`, `internal/transport/httpapi/server.go`, `internal/transport/rpc/rpc.go`）
   - [ ] 新增 `ListCheckpoints(sessionID)`：按消息/轮次汇总受影响文件列表、变更类型（新增/修改/删除）与大小。
   - [ ] 新增 `PreviewRewind(sessionID, targetMsgID)`：返回将要恢复/删除的文件清单及文本文件 Unified Diff。
   - [ ] 扩展 `Rewind` 选项：支持 `files_only`（仅恢复文件不回退对话历史）、`paths`（单文件/部分文件选择性回滚）。
@@ -61,7 +61,7 @@
 
 ---
 
-### P0-3：预算熔断与真正的 JSON Schema 结构化输出校验
+### P0-3：预算熔断与跨入口 JSON Schema 结构化输出校验
 
 > 目的：防止面向普通用户的 GUI 出现死循环、意外高额账单，以及支持结构化办公表单/数据提取。
 
@@ -71,8 +71,8 @@
 - [ ] **会话级预算与熔断预警**（`internal/core/engine/engine.go`, `internal/store/`）
   - [ ] 累计并持久化每个 Session 的 `total_cost_usd` 与 `total_tokens`，支持配置“单轮上限 + 单会话上限”。
   - [ ] 当消耗达到阈值（如 80%）时发送 `budget_warning` 事件，触及上限时发送结构化 `budget_exceeded` 事件（含原因与当前花费），便于 GUI 弹窗提示用户选择“继续追加预算”或“停止”。
-- [ ] **真正的 JSON Schema 校验与自愈重试**（`internal/transport/headless/headless.go`, `internal/core/engine/engine.go`）
-  - [ ] 利用 `go.mod` 中已有的 `github.com/google/jsonschema-go`（或标准 JSON Schema 校验器）替换当前的纯 `json.Unmarshal` 检查。
+- [ ] **跨入口 JSON Schema 校验与自愈重试**（`internal/transport/headless/headless.go`, `internal/core/engine/engine.go`）
+  - [x] Headless 已接入 github.com/google/jsonschema-go，校验失败返回错误。
   - [ ] 将 `OutputSchema` 下沉到 `engine.TurnInput`，使 HTTP/RPC/Go SDK 均可使用结构化输出；校验失败时支持自动将校验错误反馈给模型进行有限次（默认 1~2 次）修正重试。
 
 ---
@@ -128,7 +128,7 @@
 
 ## 三、建议执行顺序与里程碑
 
-1. **Milestone 1（核心能力补齐）**：完成 `P0-1`（MCP OAuth） + `P0-3`（预算参数透传与真 JSON Schema 校验）
+1. **Milestone 1（核心能力补齐）**：完成 `P0-1`（MCP OAuth） + `P0-3`（预算参数透传与跨入口 JSON Schema 校验）
 2. **Milestone 2（办公回滚与稳定连接）**：完成 `P0-2`（大文件 CAS 快照与 Rewind 预览） + `P1-1`（Queue 排队、Pending 状态恢复与 Sidecar 握手）
 3. **Milestone 3（Windows 办公与 SDK 收口）**：完成 `P1-2`（Windows Job Object / 沙箱） + `P1-3`（`pkg/goru` 补全） + `P2`
 
