@@ -1,0 +1,211 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/zhimoe/goru/internal/protocol"
+)
+
+type planState struct {
+	active   bool
+	prevMode string
+	items    []protocol.PlanItem
+	draft    string
+	turn     bool
+	entry    int
+}
+
+func (m *model) inPlanMode() bool {
+	return m.plan != nil && m.plan.active
+}
+
+func (m *model) enterPlanMode() {
+	if m.inPlanMode() {
+		return
+	}
+	prev := m.rt.Policy.SessionMode(m.sessionID)
+	if prev == "plan" {
+		prev = "ask"
+	}
+	if err := m.rt.Policy.SetSessionMode(m.sessionID, "plan"); err != nil {
+		m.appendError(err.Error())
+		return
+	}
+	m.plan = &planState{active: true, prevMode: prev, entry: -1}
+	m.appendNotice("Plan mode: read-only. Use /plan approve to execute, /plan off to exit.")
+}
+
+func (m *model) exitPlanMode() {
+	if m.plan == nil || !m.plan.active {
+		return
+	}
+	prev := m.plan.prevMode
+	if prev == "" {
+		prev = "ask"
+	}
+	if err := m.rt.Policy.SetSessionMode(m.sessionID, prev); err != nil {
+		m.appendError(err.Error())
+		return
+	}
+	m.plan.active = false
+	m.plan.prevMode = ""
+	m.appendNotice("Plan mode off; approval mode restored to " + prev)
+}
+
+func (m *model) cmdPlan(arg string) {
+	arg = strings.TrimSpace(arg)
+	lower := strings.ToLower(arg)
+	if m.busy && lower != "status" {
+		m.appendError("Finish or cancel the current turn before changing plan mode")
+		return
+	}
+	switch lower {
+	case "":
+		if m.inPlanMode() {
+			m.showPlan()
+		} else {
+			m.enterPlanMode()
+		}
+	case "status":
+		m.showPlan()
+	case "off", "exit", "cancel":
+		m.exitPlanMode()
+	case "approve", "apply", "run":
+		m.approvePlan()
+	default:
+		if m.busy {
+			m.appendError("Finish or cancel the current turn before starting a plan")
+			return
+		}
+		m.enterPlanMode()
+		if !m.inPlanMode() {
+			return
+		}
+		m.plan.turn = true
+		m.plan.draft = ""
+		m.addUserMessage("Plan: " + arg)
+		m.nextCmd = m.startTurnWithOptions(planPrompt(arg), turnOptions{
+			ReadOnly:     true,
+			ApprovalMode: "plan",
+			SystemExtra:  "You are in read-only plan mode. Inspect the codebase and produce a plan; do not edit files or run mutating commands.",
+		})
+	}
+}
+
+func (m *model) approvePlan() {
+	if !m.inPlanMode() {
+		m.appendError("Plan mode is not active")
+		return
+	}
+	if m.busy {
+		m.appendError("Finish or cancel the current plan turn first")
+		return
+	}
+	text := m.planText()
+	if strings.TrimSpace(text) == "" {
+		m.appendError("No plan to approve; run /plan <task> first")
+		return
+	}
+	prev := m.plan.prevMode
+	if prev == "" {
+		prev = "ask"
+	}
+	if err := m.rt.Policy.SetSessionMode(m.sessionID, prev); err != nil {
+		m.appendError(err.Error())
+		return
+	}
+	m.plan.active = false
+	m.plan.prevMode = ""
+	m.plan.turn = false
+	m.addUserMessage("Plan approved")
+	m.nextCmd = m.startTurnWithOptions("The plan has been approved. Execute it step by step and verify all changes.\n\n"+text, turnOptions{})
+}
+
+func (m *model) planText() string {
+	if m.plan == nil {
+		return ""
+	}
+	if strings.TrimSpace(m.plan.draft) != "" {
+		return m.plan.draft
+	}
+	if len(m.plan.items) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, item := range m.plan.items {
+		fmt.Fprintf(&b, "- [%s] %s\n", item.Status, item.Title)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func (m *model) showPlan() {
+	if m.plan == nil {
+		m.appendNotice("No plan yet; use /plan <task>")
+		return
+	}
+	lines := planLines(m.plan.items)
+	if strings.TrimSpace(m.plan.draft) != "" {
+		lines = append(lines, "", mutedStyle.Render("Draft"), m.plan.draft)
+	}
+	if !m.inPlanMode() {
+		lines = append(lines, "", dimStyle.Render("Plan mode is off."))
+	}
+	m.appendEntry(entry{kind: entryRaw, lines: lines})
+}
+
+func (m *model) handlePlanUpdate(items []protocol.PlanItem) {
+	if m.plan == nil {
+		m.plan = &planState{entry: -1}
+	}
+	m.plan.items = items
+	lines := planLines(items)
+	if m.plan.entry >= 0 && m.plan.entry < len(m.entries) {
+		e := &m.entries[m.plan.entry]
+		e.lines = lines
+		e.invalidate()
+		m.refreshViewport(false)
+		return
+	}
+	m.entries = append(m.entries, entry{kind: entryRaw, lines: lines})
+	m.plan.entry = len(m.entries) - 1
+	m.refreshViewport(false)
+}
+
+func (m *model) finishPlanTurn() {
+	if m.plan == nil || !m.plan.turn {
+		return
+	}
+	m.plan.turn = false
+	if text := m.lastEntryText(func(e entry) bool { return e.kind == entryAssistant }); strings.TrimSpace(text) != "" {
+		m.plan.draft = text
+	}
+}
+
+func planLines(items []protocol.PlanItem) []string {
+	lines := []string{brandStyle.Render("Plan")}
+	if len(items) == 0 {
+		lines = append(lines, dimStyle.Render("  (no structured steps yet)"))
+		return lines
+	}
+	for _, item := range items {
+		mark := "[ ]"
+		switch item.Status {
+		case "in_progress":
+			mark = "[~]"
+		case "completed":
+			mark = "[x]"
+		case "failed":
+			mark = "[!]"
+		}
+		lines = append(lines, fmt.Sprintf("  %s %s", mark, item.Title))
+	}
+	return lines
+}
+
+func planPrompt(task string) string {
+	return "Create a concise, actionable implementation plan for the task below.\n" +
+		"Inspect the codebase with read-only tools. Do not edit files or run mutating commands.\n" +
+		"Cover: goal, exact files and changes, risks/edge cases, and verification.\n" +
+		"Then call update_plan with the steps.\n\nTask: " + task
+}

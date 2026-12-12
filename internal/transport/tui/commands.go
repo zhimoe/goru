@@ -154,6 +154,10 @@ func (m *model) cmdRewind(arg string) {
 		m.appendError("Finish or cancel the current turn before rewinding")
 		return
 	}
+	if m.inPlanMode() {
+		m.appendError("Plan mode is read-only; run /plan off before rewinding")
+		return
+	}
 	if strings.TrimSpace(arg) != "" {
 		m.rewindTo(strings.TrimSpace(arg))
 		return

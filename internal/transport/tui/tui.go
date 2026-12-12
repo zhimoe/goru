@@ -61,6 +61,8 @@ var slashCommands = []slashCommand{
 	{"tools", "[name]", "List active and deferred tools"},
 	{"trust", "[status|allow|deny]", "Show or update workspace trust"},
 	{"logout", "[provider]", "Remove a provider credential"},
+	{"plan", "[task|approve|off]", "Enter read-only plan mode or approve a plan"},
+	{"review", "[staged|path]", "Review the current diff in a read-only turn"},
 	{"model", "[provider] [model]", "Show or switch the active model"},
 	{"thinking", "[level]", "Set reasoning effort for this model"},
 	{"mode", "<ask|auto|plan|yolo>", "Switch the approval mode"},
@@ -122,6 +124,7 @@ type model struct {
 
 	login     *loginWizard
 	picker    *pickerState
+	plan      *planState
 	selection *selectionState
 
 	queue           []tea.Msg
@@ -530,6 +533,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.phaseDetail = ""
 		m.flushThinking()
 		m.flushStream()
+		m.finishPlanTurn()
 		if msg.err != nil {
 			m.appendError("Turn failed: " + msg.err.Error())
 		}
@@ -674,7 +678,7 @@ func (m *model) handleEvent(ev protocol.Event) tea.Cmd {
 		m.appendNotice(fmt.Sprintf("Conversation compacted (%d messages summarized)", count))
 	case protocol.EventPlanUpdated:
 		if items, ok := ev.Payload["items"].([]protocol.PlanItem); ok {
-			m.appendNotice(fmt.Sprintf("Plan updated · %d steps", len(items)))
+			m.handlePlanUpdate(items)
 		}
 	}
 	return waitEvent(m.ctx, m.evCh)
@@ -811,14 +815,15 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		singleLine := !strings.Contains(text, "\n")
 		if singleLine && strings.HasPrefix(text, "!") {
+			if m.inPlanMode() {
+				m.appendError("Plan mode is read-only; run /plan off before using !shell")
+				return m, nil
+			}
 			return m, m.runShellEscape(strings.TrimSpace(text[1:]))
 		}
 		if singleLine && strings.HasPrefix(text, "/") {
 			m.rememberInput(text)
 			quit := m.handleSlash(text)
-			if m.busy {
-				return m, m.tick()
-			}
 			if quit {
 				return m, tea.Quit
 			}
@@ -826,6 +831,9 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				cmd := m.nextCmd
 				m.nextCmd = nil
 				return m, cmd
+			}
+			if m.busy {
+				return m, m.tick()
 			}
 			return m, waitEvent(m.ctx, m.evCh)
 		}
@@ -943,7 +951,18 @@ func (m *model) flushStream() {
 	m.refreshViewport(true)
 }
 
+type turnOptions struct {
+	ReadOnly     bool
+	ApprovalMode string
+	SystemExtra  string
+	Images       []protocol.ImageAttachment
+}
+
 func (m *model) startTurn(prompt string) tea.Cmd {
+	return m.startTurnWithOptions(prompt, turnOptions{})
+}
+
+func (m *model) startTurnWithOptions(prompt string, opts turnOptions) tea.Cmd {
 	m.busy = true
 	m.phase = "Thinking"
 	m.phaseDetail = ""
@@ -980,6 +999,10 @@ func (m *model) startTurn(prompt string) tea.Cmd {
 		trace, err := m.rt.RunTurn(m.ctx, engine.TurnInput{
 			SessionID:    m.sessionID,
 			Prompt:       prompt,
+			Images:       opts.Images,
+			ReadOnly:     opts.ReadOnly,
+			ApprovalMode: opts.ApprovalMode,
+			SystemExtra:  opts.SystemExtra,
 			ApprovalHook: approvalHook,
 			AskHook:      askHook,
 		}, func(ev protocol.Event) {
@@ -1105,6 +1128,10 @@ func (m *model) handleSlash(line string) (quit bool) {
 		m.cmdTrust(arg)
 	case "/logout":
 		m.cmdLogout(arg)
+	case "/plan":
+		m.cmdPlan(arg)
+	case "/review":
+		m.cmdReview(arg)
 	case "/login":
 		if m.busy || m.shellCancel != nil || m.pendingApproval != nil || m.pendingAsk != nil {
 			m.appendError("Finish or cancel the current turn before logging in")
@@ -1156,6 +1183,8 @@ func (m *model) handleSlash(line string) (quit bool) {
 	case "/mode":
 		if arg == "" {
 			m.appendNotice("Current mode: " + m.rt.Policy.SessionMode(m.sessionID))
+		} else if m.inPlanMode() {
+			m.appendError("Plan mode is read-only; run /plan off before changing modes")
 		} else if err := m.rt.Policy.SetSessionMode(m.sessionID, arg); err != nil {
 			m.appendError("Invalid mode: " + err.Error())
 		} else {
@@ -1268,6 +1297,8 @@ func helpLines(width int) []string {
 			{"/copy [last|user|tool|selection|code]", "Copy transcript text"},
 			{"/tools [name]", "List active and deferred tools"},
 			{"/trust [status|allow|deny]", "Show or update workspace trust"},
+			{"/plan [task|approve|off]", "Read-only planning and approval"},
+			{"/review [staged|path]", "Read-only diff review"},
 			{"/expand [last|all|collapse]", "Expand or collapse thinking and tool output"},
 			{"/skills · /plugins · /mcp", "Inspect extensions"},
 			{"/audit · /doctor", "Inspect audit events and runtime health"},
