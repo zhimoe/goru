@@ -6,7 +6,7 @@ import re
 import sys
 
 REF_RE = re.compile(
-    r"(?<![A-Za-z0-9_./-])([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+\.[A-Za-z0-9]+):(\d+)"
+    r"(?<![\w./-])([\w.-]+(?:/[\w.-]+)*\.[a-zA-Z][a-zA-Z0-9]*):(\d+)(?:[-–](\d+))?"
 )
 
 
@@ -16,7 +16,11 @@ def check_text(text: str, root: str) -> list[str]:
     for m in REF_RE.finditer(text):
         rel_path, line_str = m.group(1), m.group(2)
         line_no = int(line_str)
-        full_path = os.path.join(root, rel_path)
+        end = int(m.group(3) or line_str)
+        full_path = os.path.realpath(os.path.join(root, rel_path))
+        if os.path.commonpath([os.path.realpath(root), full_path]) != os.path.realpath(root):
+            errors.append(f"outside workspace: {m.group()}")
+            continue
         if not os.path.isfile(full_path):
             errors.append(f"missing file: {rel_path}:{line_no}")
             continue
@@ -24,8 +28,8 @@ def check_text(text: str, root: str) -> list[str]:
             with open(full_path, "r", encoding="utf-8", errors="replace") as f:
                 line_counts[rel_path] = sum(1 for _ in f)
         total = line_counts[rel_path]
-        if line_no < 1 or line_no > total:
-            errors.append(f"out-of-range line: {rel_path}:{line_no} (file has {total} lines)")
+        if not 1 <= line_no <= end <= total:
+            errors.append(f"out-of-range line: {m.group()} (file has {total} lines)")
     return errors
 
 
