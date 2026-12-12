@@ -1,0 +1,102 @@
+// Package workspace confines built-in file operations to a selected directory.
+package workspace
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"uuid"
+)
+
+const MaxFileBytes = 8 << 20
+
+type Image struct {
+	Data   []byte
+	Mode   os.FileMode
+	Exists bool
+}
+
+type Change struct {
+	Path          string
+	Before, After Image
+}
+
+// Journal must persist the entire intent before invoking apply, including both
+// sides of a move. A pending intent is recoverable from the two image hashes.
+type Journal func(context.Context, []Change, func() error) error
+
+func Relative(root, name string) (string, error) {
+	if filepath.IsAbs(name) {
+		rel, err := filepath.Rel(root, name)
+		if err != nil {
+			return "", err
+		}
+		name = rel
+	}
+	name = filepath.Clean(name)
+	if !filepath.IsLocal(name) {
+		return "", fmt.Errorf("path outside workspace: %q", name)
+	}
+	return name, nil
+}
+
+// Read uses the same open directory handle as the subsequent change.
+func Read(root *os.Root, name string) (Image, error) {
+	info, err := root.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return Image{}, nil
+	}
+	if err != nil {
+		return Image{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return Image{}, fmt.Errorf("%s is not a regular file", name)
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return Image{}, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, MaxFileBytes+1))
+	if err != nil {
+		return Image{}, err
+	}
+	if len(data) > MaxFileBytes {
+		return Image{}, fmt.Errorf("%s exceeds %d bytes", name, MaxFileBytes)
+	}
+	return Image{Data: data, Exists: true, Mode: info.Mode().Perm()}, nil
+}
+
+// Replace uses a sibling temporary file, so a failed write never truncates the target.
+func Replace(root *os.Root, name string, img Image) error {
+	if !img.Exists {
+		return root.Remove(name)
+	}
+	if len(img.Data) > MaxFileBytes {
+		return fmt.Errorf("file exceeds %d bytes", MaxFileBytes)
+	}
+	dir := filepath.Dir(name)
+	if err := root.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	tmp := filepath.Join(dir, ".goru-"+uuid.New().String())
+	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	defer root.Remove(tmp)
+	_, err = f.Write(img.Data)
+	if err == nil {
+		err = f.Chmod(img.Mode.Perm())
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	return root.Rename(tmp, name)
+}

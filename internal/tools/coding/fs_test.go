@@ -61,3 +61,39 @@ func TestWriteFileArgValidationAndBeforeImageErrors(t *testing.T) {
 		t.Fatalf("expected empty file after writing empty string, got %q", string(got))
 	}
 }
+
+func TestWorkspaceBoundary(t *testing.T) {
+	ws, out := t.TempDir(), t.TempDir()
+	other := filepath.Join(out, "other")
+	if err := os.WriteFile(other, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "local"), []byte("local"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	reg := tools.NewRegistry()
+	RegisterFilesystem(reg, Options{Workspace: ws})
+	RegisterSearch(reg, ws)
+	check := func(name string, args map[string]any) {
+		t.Helper()
+		tool, ok := reg.Get(name)
+		if !ok {
+			t.Fatal(name)
+		}
+		if _, err := tool.Execute(t.Context(), args); err == nil {
+			t.Errorf("accepted %s %+v", name, args)
+		}
+	}
+	for _, name := range []string{"read_file", "write_file", "edit_file", "delete_file", "list_dir", "glob", "grep"} {
+		check(name, map[string]any{"path": other, "pattern": "original", "content": "bad", "target": "original", "replacement": "bad"})
+	}
+	check("move_file", map[string]any{"source": "local", "destination": other})
+	check("move_file", map[string]any{"source": other, "destination": "local"})
+	if err := os.Symlink(out, filepath.Join(ws, "link")); err == nil {
+		check("write_file", map[string]any{"path": "link/other", "content": "bad"})
+		check("grep", map[string]any{"path": "link", "pattern": "original"})
+	}
+	if data, err := os.ReadFile(other); err != nil || string(data) != "original" {
+		t.Fatalf("outside changed: %q %v", data, err)
+	}
+}

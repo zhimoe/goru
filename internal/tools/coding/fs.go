@@ -1,28 +1,47 @@
 package coding
 
 import (
+	"bytes"
 	"context"
-	"errors"
 	"fmt"
+	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/zhimoe/goru/internal/diff"
 	"github.com/zhimoe/goru/internal/protocol"
 	"github.com/zhimoe/goru/internal/tools"
+	"github.com/zhimoe/goru/internal/workspace"
 )
 
-// FileMutationHook is invoked once after a file mutation succeeds, receiving the
-// pre-mutation snapshot (read before writing) and post-mutation content for rewind recording.
-type FileMutationHook func(ctx context.Context, absPath string, before []byte, beforeExist bool, after []byte, afterExist bool)
-
-// Options configures the built-in coding tools.
 type Options struct {
 	Workspace    string
-	OnFileMutate FileMutationHook
+	Journal      workspace.Journal
 	OnPlanUpdate func(ctx context.Context, items []protocol.PlanItem)
+}
+
+func closeRoot(root *os.Root) {
+	if err := root.Close(); err != nil {
+		slog.Error("close workspace", "error", err)
+	}
+}
+
+func preview(ws, path string) (string, error) {
+	root, err := os.OpenRoot(ws)
+	if err != nil {
+		return "", err
+	}
+	defer closeRoot(root)
+	rel, err := workspace.Relative(ws, path)
+	if err != nil {
+		return "", err
+	}
+	img, err := workspace.Read(root, rel)
+	return string(img.Data), err
 }
 
 func resolvePath(workspace, raw string) string {
@@ -52,6 +71,60 @@ func intArg(args map[string]any, key string, def int) int {
 // RegisterFilesystem registers read_file, write_file, edit_file, delete_file, move_file, and list_dir.
 func RegisterFilesystem(reg *tools.Registry, opts Options) {
 	ws := opts.Workspace
+	var mu sync.Mutex
+	apply := func(ctx context.Context, changes []workspace.Change, commit func() error) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		checked := func() error {
+			root, err := os.OpenRoot(ws)
+			if err != nil {
+				return err
+			}
+			defer closeRoot(root)
+			for _, change := range changes {
+				rel, err := workspace.Relative(ws, change.Path)
+				if err != nil {
+					return err
+				}
+				current, err := workspace.Read(root, rel)
+				if err != nil {
+					return err
+				}
+				if current.Exists != change.Before.Exists || current.Mode != change.Before.Mode || !bytes.Equal(current.Data, change.Before.Data) {
+					return fmt.Errorf("file changed during operation: %s", change.Path)
+				}
+			}
+			return commit()
+		}
+		if opts.Journal != nil {
+			return opts.Journal(ctx, changes, checked)
+		}
+		return checked()
+	}
+	mutate := func(ctx context.Context, p string, build func(workspace.Image) (workspace.Image, error)) error {
+		mu.Lock()
+		defer mu.Unlock()
+		root, err := os.OpenRoot(ws)
+		if err != nil {
+			return err
+		}
+		defer closeRoot(root)
+		rel, err := workspace.Relative(ws, p)
+		if err != nil {
+			return err
+		}
+		before, err := workspace.Read(root, rel)
+		if err != nil {
+			return err
+		}
+		after, err := build(before)
+		if err != nil {
+			return err
+		}
+		changes := []workspace.Change{{Path: filepath.Join(ws, rel), Before: before, After: after}}
+		return apply(ctx, changes, func() error { return workspace.Replace(root, rel, after) })
+	}
 
 	reg.Register(&tools.FuncTool{
 		ToolName: "read_file",
@@ -69,11 +142,23 @@ func RegisterFilesystem(reg *tools.Registry, opts Options) {
 		Parallel: true,
 		ExecuteFn: func(_ context.Context, args map[string]any) (string, error) {
 			p, _ := args["path"].(string)
-			abs := resolvePath(ws, p)
-			data, err := os.ReadFile(abs)
+			root, err := os.OpenRoot(ws)
 			if err != nil {
 				return "", err
 			}
+			defer closeRoot(root)
+			rel, err := workspace.Relative(ws, p)
+			if err != nil {
+				return "", err
+			}
+			img, err := workspace.Read(root, rel)
+			if err != nil {
+				return "", err
+			}
+			if !img.Exists {
+				return "", fmt.Errorf("%s: %w", p, os.ErrNotExist)
+			}
+			data := img.Data
 			lines := strings.Split(string(data), "\n")
 			start := max(1, intArg(args, "start_line", 1))
 			end := intArg(args, "end_line", min(len(lines), start+499))
@@ -108,11 +193,11 @@ func RegisterFilesystem(reg *tools.Registry, opts Options) {
 		PreviewFn: func(args map[string]any) string {
 			p, _ := args["path"].(string)
 			content, _ := args["content"].(string)
-			var oldBytes []byte
-			if b, err := os.ReadFile(resolvePath(ws, p)); err == nil {
-				oldBytes = b
+			oldBytes, err := preview(ws, p)
+			if err != nil {
+				return ""
 			}
-			return diff.Unified(p, string(oldBytes), content)
+			return diff.Unified(p, oldBytes, content)
 		},
 		ExecuteFn: func(ctx context.Context, args map[string]any) (string, error) {
 			p, ok := args["path"].(string)
@@ -127,22 +212,16 @@ func RegisterFilesystem(reg *tools.Registry, opts Options) {
 			if !ok {
 				return "", fmt.Errorf("content must be a string")
 			}
-			abs := resolvePath(ws, p)
-			before, err := os.ReadFile(abs)
-			beforeExist := false
-			if err == nil {
-				beforeExist = true
-			} else if !errors.Is(err, os.ErrNotExist) {
-				return "", fmt.Errorf("read before-image %s: %w", p, err)
-			}
-			if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+			err := mutate(ctx, p, func(img workspace.Image) (workspace.Image, error) {
+				if !img.Exists {
+					img.Mode = 0644
+				}
+				img.Exists = true
+				img.Data = []byte(content)
+				return img, nil
+			})
+			if err != nil {
 				return "", err
-			}
-			if err := os.WriteFile(abs, []byte(content), 0o644); err != nil {
-				return "", err
-			}
-			if opts.OnFileMutate != nil {
-				opts.OnFileMutate(ctx, abs, before, beforeExist, []byte(content), true)
 			}
 			return fmt.Sprintf("Wrote %d bytes to %s", len(content), p), nil
 		},
@@ -168,11 +247,11 @@ func RegisterFilesystem(reg *tools.Registry, opts Options) {
 			target, _ := args["target"].(string)
 			repl, _ := args["replacement"].(string)
 			all, _ := args["replace_all"].(bool)
-			oldBytes, err := os.ReadFile(resolvePath(ws, p))
+			oldBytes, err := preview(ws, p)
 			if err != nil {
 				return ""
 			}
-			oldStr := string(oldBytes)
+			oldStr := oldBytes
 			var next string
 			if all {
 				next = strings.ReplaceAll(oldStr, target, repl)
@@ -189,30 +268,26 @@ func RegisterFilesystem(reg *tools.Registry, opts Options) {
 			if target == "" {
 				return "", fmt.Errorf("target must not be empty")
 			}
-			abs := resolvePath(ws, p)
-			before, err := os.ReadFile(abs)
+			if _, ok := args["replacement"].(string); !ok {
+				return "", fmt.Errorf("replacement must be a string")
+			}
+			err := mutate(ctx, p, func(img workspace.Image) (workspace.Image, error) {
+				if !img.Exists {
+					return img, os.ErrNotExist
+				}
+				text := string(img.Data)
+				count := strings.Count(text, target)
+				if count == 0 {
+					return img, fmt.Errorf("target text not found in %s", p)
+				}
+				if count > 1 && !all {
+					return img, fmt.Errorf("target appears %d times in %s; provide more context or set replace_all=true", count, p)
+				}
+				img.Data = []byte(strings.Replace(text, target, repl, count))
+				return img, nil
+			})
 			if err != nil {
 				return "", err
-			}
-			oldStr := string(before)
-			count := strings.Count(oldStr, target)
-			if count == 0 {
-				return "", fmt.Errorf("target text not found in %s", p)
-			}
-			var next string
-			if all {
-				next = strings.ReplaceAll(oldStr, target, repl)
-			} else {
-				if count > 1 {
-					return "", fmt.Errorf("target appears %d times in %s; provide more context or set replace_all=true", count, p)
-				}
-				next = strings.Replace(oldStr, target, repl, 1)
-			}
-			if err := os.WriteFile(abs, []byte(next), 0o644); err != nil {
-				return "", err
-			}
-			if opts.OnFileMutate != nil {
-				opts.OnFileMutate(ctx, abs, before, true, []byte(next), true)
 			}
 			return fmt.Sprintf("Edited %s successfully", p), nil
 		},
@@ -235,19 +310,14 @@ func RegisterFilesystem(reg *tools.Registry, opts Options) {
 			if !ok || strings.TrimSpace(p) == "" {
 				return "", fmt.Errorf("path must be a non-empty string")
 			}
-			abs := resolvePath(ws, p)
-			before, err := os.ReadFile(abs)
-			beforeExist := false
-			if err == nil {
-				beforeExist = true
-			} else if !errors.Is(err, os.ErrNotExist) {
-				return "", fmt.Errorf("read before-image %s: %w", p, err)
-			}
-			if err := os.Remove(abs); err != nil {
+			err := mutate(ctx, p, func(img workspace.Image) (workspace.Image, error) {
+				if !img.Exists {
+					return img, os.ErrNotExist
+				}
+				return workspace.Image{}, nil
+			})
+			if err != nil {
 				return "", err
-			}
-			if opts.OnFileMutate != nil {
-				opts.OnFileMutate(ctx, abs, before, beforeExist, nil, false)
 			}
 			return fmt.Sprintf("Deleted %s", p), nil
 		},
@@ -272,28 +342,47 @@ func RegisterFilesystem(reg *tools.Registry, opts Options) {
 			if !okSrc || strings.TrimSpace(src) == "" || !okDst || strings.TrimSpace(dst) == "" {
 				return "", fmt.Errorf("source and destination must be non-empty strings")
 			}
-			absSrc := resolvePath(ws, src)
-			absDst := resolvePath(ws, dst)
-			beforeSrc, err := os.ReadFile(absSrc)
+			mu.Lock()
+			defer mu.Unlock()
+			root, err := os.OpenRoot(ws)
 			if err != nil {
-				return "", fmt.Errorf("read source %s: %w", src, err)
-			}
-			beforeDst, errDst := os.ReadFile(absDst)
-			dstExist := false
-			if errDst == nil {
-				dstExist = true
-			} else if !errors.Is(errDst, os.ErrNotExist) {
-				return "", fmt.Errorf("read destination %s: %w", dst, errDst)
-			}
-			if err := os.MkdirAll(filepath.Dir(absDst), 0o755); err != nil {
 				return "", err
 			}
-			if err := os.Rename(absSrc, absDst); err != nil {
+			defer closeRoot(root)
+			from, err := workspace.Relative(ws, src)
+			if err != nil {
 				return "", err
 			}
-			if opts.OnFileMutate != nil {
-				opts.OnFileMutate(ctx, absSrc, beforeSrc, true, nil, false)
-				opts.OnFileMutate(ctx, absDst, beforeDst, dstExist, beforeSrc, true)
+			to, err := workspace.Relative(ws, dst)
+			if err != nil {
+				return "", err
+			}
+			if from == to {
+				return "", fmt.Errorf("source and destination are identical")
+			}
+			source, err := workspace.Read(root, from)
+			if err != nil {
+				return "", err
+			}
+			if !source.Exists {
+				return "", os.ErrNotExist
+			}
+			dest, err := workspace.Read(root, to)
+			if err != nil {
+				return "", err
+			}
+			changes := []workspace.Change{
+				{Path: filepath.Join(ws, from), Before: source},
+				{Path: filepath.Join(ws, to), Before: dest, After: source},
+			}
+			err = apply(ctx, changes, func() error {
+				if err := root.MkdirAll(filepath.Dir(to), 0755); err != nil {
+					return err
+				}
+				return root.Rename(from, to)
+			})
+			if err != nil {
+				return "", err
 			}
 			return fmt.Sprintf("Moved %s -> %s", src, dst), nil
 		},
@@ -312,8 +401,16 @@ func RegisterFilesystem(reg *tools.Registry, opts Options) {
 		Parallel: true,
 		ExecuteFn: func(_ context.Context, args map[string]any) (string, error) {
 			p, _ := args["path"].(string)
-			abs := resolvePath(ws, p)
-			entries, err := os.ReadDir(abs)
+			root, err := os.OpenRoot(ws)
+			if err != nil {
+				return "", err
+			}
+			defer closeRoot(root)
+			rel, err := workspace.Relative(ws, p)
+			if err != nil {
+				return "", err
+			}
+			entries, err := fs.ReadDir(root.FS(), filepath.ToSlash(rel))
 			if err != nil {
 				return "", err
 			}

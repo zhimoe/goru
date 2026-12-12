@@ -84,15 +84,15 @@ func TestRuntimeTurnAuditAndRewind(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListAudit: %v", err)
 	}
-	var sawWriteAudit bool
+	var allowed, executed bool
 	for _, a := range audits {
-		if a.SessionID == "s1" && a.Action == "write_file" && (a.Outcome == "allow" || a.Outcome == "ok") {
-			sawWriteAudit = true
-			break
+		if a.SessionID == "s1" && a.TurnID == trace.TurnID && a.Action == "write_file" {
+			allowed = allowed || a.Category == "permission" && a.Outcome == "allow"
+			executed = executed || a.Category == "tool" && a.Outcome == "ok"
 		}
 	}
-	if !sawWriteAudit {
-		t.Fatalf("expected audit event for session=s1 action=write_file outcome=allow|ok, got %+v", audits)
+	if !allowed || !executed {
+		t.Fatalf("missing write decision or execution audit for %s: %+v", trace.TurnID, audits)
 	}
 
 	// Verify rewind restores workspace by deleting hello.txt back to user message.
@@ -166,6 +166,13 @@ func TestSameSessionMutualExclusion(t *testing.T) {
 	}, nil)
 	if !errors.Is(err2, engine.ErrSessionBusy) {
 		t.Fatalf("expected ErrSessionBusy, got %v", err2)
+	}
+
+	if _, err := rt.Engine.Rewind(t.Context(), "same-sess", "x"); !errors.Is(err, engine.ErrSessionBusy) {
+		t.Errorf("rewind busy: %v", err)
+	}
+	if _, err := rt.Engine.Compact(t.Context(), "same-sess", nil); !errors.Is(err, engine.ErrSessionBusy) {
+		t.Errorf("compact busy: %v", err)
 	}
 
 	// Cancel the active turn and verify next turn succeeds.
@@ -416,7 +423,9 @@ func TestConcurrentReloadDoctorAndSubagentLookup(t *testing.T) {
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		for range 20 {
-			_ = rt.Reload(t.Context())
+			if err := rt.Reload(t.Context()); err != nil {
+				t.Errorf("reload: %v", err)
+			}
 		}
 	})
 	wg.Go(func() {

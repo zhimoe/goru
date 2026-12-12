@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -71,6 +72,17 @@ func runStoreSuite(t *testing.T, st Store) {
 		t.Fatalf("unexpected old branch: %+v", oldBranch)
 	}
 
+	if err := st.CreateSession(ctx, protocol.Session{ID: "other", Workspace: sess.Workspace}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AppendMessage(ctx, protocol.Message{ID: "foreign", SessionID: "other"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, head := range []string{"foreign", "missing"} {
+		if branch, err := st.ListBranch(ctx, sess.ID, head); !errors.Is(err, ErrInvalidBranch) || len(branch) != 0 {
+			t.Fatalf("invalid branch %s: %+v, %v", head, branch, err)
+		}
+	}
 	hash, err := st.PutBlob(ctx, []byte("file-content"))
 	if err != nil {
 		t.Fatalf("PutBlob: %v", err)
@@ -110,4 +122,57 @@ func TestSQLiteStore(t *testing.T) {
 	}
 	defer st.Close()
 	runStoreSuite(t, st)
+}
+
+func TestWorkspaceIsolation(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "shared.db")
+	open := func(root string) *SQLiteStore {
+		st, err := NewWorkspaceSQLite(path, root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := st.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+		return st
+	}
+	a, b := open("a"), open("b")
+	if err := a.CreateSession(ctx, protocol.Session{ID: "s", Workspace: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.AppendMessage(ctx, protocol.Message{ID: "m", SessionID: "s"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.AppendAudit(ctx, protocol.AuditEvent{ID: "audit", SessionID: "s"}); err != nil {
+		t.Fatal(err)
+	}
+	if sessions, err := b.ListSessions(ctx, 1); err != nil || len(sessions) != 0 {
+		t.Fatalf("foreign sessions: %v, %v", sessions, err)
+	}
+	if _, err := b.GetMessage(ctx, "m"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("foreign message: %v", err)
+	}
+	if _, err := b.ListBranch(ctx, "s", ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("foreign branch: %v", err)
+	}
+	if err := b.SaveTurnRun(ctx, protocol.TurnRun{SessionID: "s", TurnID: "run"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("foreign run: %v", err)
+	}
+	if err := b.DeleteSession(ctx, "s"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("foreign delete: %v", err)
+	}
+	if err := a.DeleteSession(ctx, "s"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.CreateSession(ctx, protocol.Session{ID: "s", Workspace: "b"}); err != nil {
+		t.Fatal(err)
+	}
+	for st, want := range map[*SQLiteStore]int{a: 1, b: 0} {
+		if events, err := st.ListAudit(ctx, "", 10); err != nil || len(events) != want {
+			t.Fatalf("audit after reuse: %v, %v", events, err)
+		}
+	}
 }

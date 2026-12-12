@@ -28,6 +28,7 @@ import (
 	"github.com/zhimoe/goru/internal/tools/codemode"
 	"github.com/zhimoe/goru/internal/tools/coding"
 	"github.com/zhimoe/goru/internal/tools/web"
+	"github.com/zhimoe/goru/internal/workspace"
 )
 
 // Options configures Runtime creation.
@@ -44,6 +45,7 @@ type Options struct {
 	TrustProject   bool
 	DisableMCP     bool
 	DisableTools   bool
+	EnableFiles    bool
 	HTTPClient     *http.Client
 	CustomProvider llm.Provider
 }
@@ -59,6 +61,7 @@ type DoctorReport struct {
 	Sandbox          sandbox.Status       `json:"sandbox"`
 	BrowserAvailable bool                 `json:"browser_available"`
 	BrowserPath      string               `json:"browser_path,omitempty"`
+	FilesEnabled     bool                 `json:"files_enabled"`
 	ActiveTools      int                  `json:"active_tools"`
 	DeferredTools    int                  `json:"deferred_tools"`
 	SkillsCount      int                  `json:"skills_count"`
@@ -68,24 +71,28 @@ type DoctorReport struct {
 
 // Runtime owns all wired Goru subsystems for a workspace/process.
 type Runtime struct {
-	mu          sync.RWMutex
-	Config      config.Config
-	Credentials *config.Credentials
-	Store       store.Store
-	Registry    *tools.Registry
-	Policy      *security.PolicyEngine
-	Redactor    *security.Redactor
-	Auditor     *security.Auditor
-	Sandbox     *sandbox.Sandbox
-	Shells      *coding.ShellManager
-	MCP         *mcp.Manager
-	Plugins     *plugins.Manager
-	Skills      *skills.Manager
-	Commands    map[string]instructions.CustomCommand
-	Subagents   map[string]instructions.SubagentProfile
-	Engine      *engine.Engine
-	Trusted     bool
-	httpClient  *http.Client
+	mu           sync.RWMutex
+	Config       config.Config
+	Credentials  *config.Credentials
+	Store        store.Store
+	Registry     *tools.Registry
+	Policy       *security.PolicyEngine
+	Redactor     *security.Redactor
+	Auditor      *security.Auditor
+	Sandbox      *sandbox.Sandbox
+	Shells       *coding.ShellManager
+	MCP          *mcp.Manager
+	Plugins      *plugins.Manager
+	Skills       *skills.Manager
+	Commands     map[string]instructions.CustomCommand
+	Subagents    map[string]instructions.SubagentProfile
+	Engine       *engine.Engine
+	Trusted      bool
+	httpClient   *http.Client
+	filesEnabled bool
+	disableMCP   bool
+	disableTools bool
+	reloadMu     sync.Mutex
 }
 
 type sessionCtxKey struct{}
@@ -129,11 +136,10 @@ func sessionIDFromCtx(ctx context.Context) string {
 
 // New constructs and initializes a complete Goru Runtime.
 func New(ctx context.Context, opts Options) (*Runtime, error) {
-	ws := opts.Workspace
-	if ws == "" {
-		ws, _ = os.Getwd()
+	absWS, err := filepath.Abs(opts.Workspace)
+	if err != nil {
+		return nil, fmt.Errorf("resolve workspace: %w", err)
 	}
-	absWS, _ := filepath.Abs(ws)
 	trusted := opts.TrustProject || security.IsWorkspaceTrusted(absWS)
 
 	cfg, creds, err := config.Load(absWS, opts.ConfigPath, trusted)
@@ -157,16 +163,13 @@ func New(ctx context.Context, opts Options) (*Runtime, error) {
 	if opts.InMemoryStore {
 		st = store.NewMemory()
 	} else {
-		st, err = store.NewSQLite(cfg.SessionDB)
+		st, err = store.NewWorkspaceSQLite(cfg.SessionDB, absWS)
 		if err != nil {
 			return nil, fmt.Errorf("init sqlite store: %w", err)
 		}
 	}
 
 	redactor := security.NewRedactor(creds.AllSecretValues()...)
-	if opts.APIKey != "" {
-		redactor.AddSecrets(opts.APIKey)
-	}
 	pol := security.NewPolicyEngine(absWS, cfg.Permissions)
 	sb := sandbox.New(absWS, cfg.Sandbox)
 	auditor := &security.Auditor{
@@ -181,6 +184,7 @@ func New(ctx context.Context, opts Options) (*Runtime, error) {
 	}
 	apiKey := cmp.Or(opts.APIKey, cfg.ResolveAPIKey(creds, provName))
 
+	redactor.AddSecrets(apiKey)
 	var prov llm.Provider
 	if opts.CustomProvider != nil {
 		prov = opts.CustomProvider
@@ -201,22 +205,23 @@ func New(ctx context.Context, opts Options) (*Runtime, error) {
 	subagents := instructions.LoadSubagentProfiles(absWS, trusted)
 
 	rt := &Runtime{
-		Config:      cfg,
-		Credentials: creds,
-		Store:       st,
-		Registry:    reg,
-		Policy:      pol,
-		Redactor:    redactor,
-		Auditor:     auditor,
-		Sandbox:     sb,
-		Shells:      shells,
-		MCP:         mcpMgr,
-		Plugins:     plugMgr,
-		Skills:      skillsMgr,
-		Commands:    cmds,
-		Subagents:   subagents,
-		Trusted:     trusted,
-		httpClient:  opts.HTTPClient,
+		Config:       cfg,
+		Credentials:  creds,
+		Store:        st,
+		Registry:     reg,
+		Policy:       pol,
+		Redactor:     redactor,
+		Auditor:      auditor,
+		Sandbox:      sb,
+		Shells:       shells,
+		MCP:          mcpMgr,
+		Plugins:      plugMgr,
+		Skills:       skillsMgr,
+		Commands:     cmds,
+		Subagents:    subagents,
+		Trusted:      trusted,
+		httpClient:   opts.HTTPClient,
+		filesEnabled: opts.EnableFiles && !opts.DisableTools, disableMCP: opts.DisableMCP, disableTools: opts.DisableTools,
 	}
 
 	rt.Engine = engine.New(engine.Dependencies{
@@ -236,10 +241,15 @@ func New(ctx context.Context, opts Options) (*Runtime, error) {
 	if !opts.DisableTools {
 		rt.registerBuiltinTools()
 	}
-	if cfg.Plugins.Enabled {
-		plugMgr.LoadAll()
+	if cfg.Plugins.Enabled && !opts.DisableTools {
+		for _, info := range plugMgr.LoadAll() {
+			if info.Error != "" {
+				_ = rt.Close()
+				return nil, fmt.Errorf("load plugin %s: %s", info.Path, info.Error)
+			}
+		}
 	}
-	if !opts.DisableMCP && len(cfg.MCPServers) > 0 {
+	if !opts.DisableTools && !opts.DisableMCP && len(cfg.MCPServers) > 0 {
 		mcpMgr.ConnectAll(ctx)
 	}
 
@@ -249,9 +259,8 @@ func New(ctx context.Context, opts Options) (*Runtime, error) {
 func (r *Runtime) registerBuiltinTools() {
 	codingOpts := coding.Options{
 		Workspace: r.Config.Workspace,
-		OnFileMutate: func(ctx context.Context, absPath string, before []byte, beforeExist bool, after []byte, afterExist bool) {
-			sid := sessionIDFromCtx(ctx)
-			r.Engine.RecordFileMutation(ctx, sid, absPath, before, beforeExist, after, afterExist)
+		Journal: func(ctx context.Context, changes []workspace.Change, apply func() error) error {
+			return r.Engine.Journal(ctx, sessionIDFromCtx(ctx), changes, apply)
 		},
 		OnPlanUpdate: func(ctx context.Context, items []protocol.PlanItem) {
 			tc := turnContextFrom(ctx)
@@ -262,6 +271,9 @@ func (r *Runtime) registerBuiltinTools() {
 	}
 
 	coding.RegisterFilesystem(r.Registry, codingOpts)
+	if r.filesEnabled {
+		r.registerArtifactTool()
+	}
 	coding.RegisterSearch(r.Registry, r.Config.Workspace)
 	coding.RegisterShell(r.Registry, r.Config.Workspace, r.Sandbox, r.Shells)
 	coding.RegisterGitAndPlan(r.Registry, codingOpts)
@@ -468,6 +480,7 @@ func (r *Runtime) SwitchModel(providerName, model string) error {
 	if apiKey == "" {
 		return fmt.Errorf("no API key configured for provider %q (run `goru login`)", name)
 	}
+	r.Redactor.AddSecrets(apiKey)
 	prov, err := llm.NewProvider(prof, apiKey, r.httpClient)
 	if err != nil {
 		return err
@@ -485,33 +498,42 @@ func (r *Runtime) SwitchModel(providerName, model string) error {
 
 // Reload hot-reloads credentials, skills, instructions, commands, plugins, and MCP servers.
 func (r *Runtime) Reload(ctx context.Context) error {
+	r.reloadMu.Lock()
+	defer r.reloadMu.Unlock()
 	r.mu.RLock()
 	ws := r.Config.Workspace
 	skillsDirs := slices.Clone(r.Config.SkillsDirs)
 	trusted := r.Trusted
-	pluginsEnabled := r.Config.Plugins.Enabled
-	hasMCP := len(r.Config.MCPServers) > 0
+	pluginsEnabled := !r.disableTools && r.Config.Plugins.Enabled
+	hasMCP := !r.disableTools && !r.disableMCP && len(r.Config.MCPServers) > 0
 	r.mu.RUnlock()
 
 	newCreds, credsErr := config.LoadCredentials()
+	if credsErr != nil {
+		return fmt.Errorf("reload credentials: %w", credsErr)
+	}
+	if pluginsEnabled {
+		for _, info := range r.Plugins.Reload() {
+			if info.Error != "" {
+				return fmt.Errorf("reload plugin %s: %s", info.Path, info.Error)
+			}
+		}
+	}
 	newSkills := skills.Discover(ws, skillsDirs, trusted)
 	newCmds := instructions.LoadCustomCommands(ws, trusted)
 	newSubagents := instructions.LoadSubagentProfiles(ws, trusted)
 
 	r.mu.Lock()
-	if credsErr == nil {
-		r.Credentials = newCreds
-		r.Redactor.AddSecrets(newCreds.AllSecretValues()...)
-	}
+	r.Credentials = newCreds
+	r.Redactor.AddSecrets(newCreds.AllSecretValues()...)
 	r.Skills = newSkills
 	r.Commands = newCmds
 	r.Subagents = newSubagents
 	sysPrompt := r.buildSystemPromptLocked()
 	r.mu.Unlock()
 
-	newSkills.RegisterTool(r.Registry)
-	if pluginsEnabled {
-		r.Plugins.Reload()
+	if !r.disableTools {
+		newSkills.RegisterTool(r.Registry)
 	}
 	if hasMCP {
 		r.MCP.Reload(ctx)
@@ -559,6 +581,7 @@ func (r *Runtime) Doctor() DoctorReport {
 		BrowserAvailable: bOK,
 		BrowserPath:      bPath,
 		ActiveTools:      len(active),
+		FilesEnabled:     r.filesEnabled,
 		DeferredTools:    len(deferred),
 		SkillsCount:      len(skillsMgr.List()),
 		Plugins:          r.Plugins.List(),

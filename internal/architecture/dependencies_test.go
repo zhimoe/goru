@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"io/fs"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -28,7 +29,10 @@ func collectPackageImports(t *testing.T, dir string) map[string][]string {
 			return err
 		}
 		for _, imp := range f.Imports {
-			p := strings.Trim(imp.Path.Value, `"`)
+			p, err := strconv.Unquote(imp.Path.Value)
+			if err != nil {
+				return err
+			}
 			if strings.HasPrefix(p, modulePrefix) {
 				importsByFile[path] = append(importsByFile[path], strings.TrimPrefix(p, modulePrefix))
 			}
@@ -41,39 +45,40 @@ func collectPackageImports(t *testing.T, dir string) map[string][]string {
 	return importsByFile
 }
 
-func TestV2ImportBoundaries(t *testing.T) {
-	repoRoot, err := filepath.Abs("../..")
-	if err != nil {
-		t.Fatal(err)
+func allowedImport(layer, dep string) bool {
+	switch layer {
+	case "protocol":
+		return false // Protocol is a leaf shared by every surface.
+	case "core/engine":
+		return dep == "internal/workspace" || dep == "internal/tools" || dep == "internal/config" || dep == "internal/llm" ||
+			dep == "internal/plugins" || dep == "internal/protocol" || dep == "internal/security" || dep == "internal/store"
+	case "store":
+		return dep == "internal/protocol"
+	default:
+		return false
 	}
+}
 
-	// 1. internal/protocol must not depend on runtime, engine, or transport.
-	protoImports := collectPackageImports(t, filepath.Join(repoRoot, "internal", "protocol"))
-	for file, imps := range protoImports {
-		for _, imp := range imps {
-			if strings.HasPrefix(imp, "internal/core/") || strings.HasPrefix(imp, "internal/transport/") {
-				t.Errorf("protocol boundary violation: %s imports %s", file, imp)
+func TestV2ImportBoundaries(t *testing.T) {
+	for _, layer := range []string{"protocol", "core/engine", "store"} {
+		for file, imports := range collectPackageImports(t, filepath.Join("..", "..", "internal", layer)) {
+			for _, dep := range imports {
+				if !allowedImport(layer, dep) {
+					t.Errorf("%s imports %s outside the %s boundary", file, dep, layer)
+				}
 			}
 		}
 	}
+}
 
-	// 2. internal/core/engine must not depend on transport or concrete tool implementations.
-	engineImports := collectPackageImports(t, filepath.Join(repoRoot, "internal", "core", "engine"))
-	forbiddenEnginePrefixes := []string{
-		"internal/transport/",
-		"internal/tools/coding",
-		"internal/tools/web",
-		"internal/tools/browser",
-		"internal/tools/codemode",
-		"internal/core/runtime",
-	}
-	for file, imps := range engineImports {
-		for _, imp := range imps {
-			for _, bad := range forbiddenEnginePrefixes {
-				if imp == bad || strings.HasPrefix(imp, bad+"/") {
-					t.Errorf("engine boundary violation: %s imports %s", file, imp)
-				}
-			}
+func TestEngineImportRules(t *testing.T) {
+	for dep, want := range map[string]bool{
+		"internal/transport/httpapi": false, "internal/transport/future": false,
+		"internal/tools/office": false, "internal/core/runtime": false,
+		"internal/tools": true, "internal/protocol": true,
+	} {
+		if allowedImport("core/engine", dep) != want {
+			t.Errorf("wrong engine import policy for %s", dep)
 		}
 	}
 }

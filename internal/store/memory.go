@@ -19,11 +19,13 @@ type MemoryStore struct {
 	snapshots map[string][]protocol.FileSnapshot
 	traces    map[string][]protocol.TurnTrace
 	runs      map[string][]protocol.TurnRun
+	artifacts map[string][]artifactData
 	audits    []protocol.AuditEvent
 }
 
 func NewMemory() *MemoryStore {
 	return &MemoryStore{
+		artifacts: make(map[string][]artifactData),
 		sessions:  make(map[string]protocol.Session),
 		messages:  make(map[string]protocol.Message),
 		sessMsgs:  make(map[string][]string),
@@ -90,6 +92,7 @@ func (m *MemoryStore) DeleteSession(_ context.Context, id string) error {
 	delete(m.snapshots, id)
 	delete(m.traces, id)
 	delete(m.runs, id)
+	delete(m.artifacts, id)
 	return nil
 }
 
@@ -140,19 +143,7 @@ func (m *MemoryStore) ListBranch(_ context.Context, sessionID string, headID str
 	if cur == "" {
 		return nil, nil
 	}
-	var rev []protocol.Message
-	seen := make(map[string]bool)
-	for cur != "" && !seen[cur] {
-		seen[cur] = true
-		msg, ok := m.messages[cur]
-		if !ok {
-			break
-		}
-		rev = append(rev, msg)
-		cur = msg.ParentID
-	}
-	slices.Reverse(rev)
-	return rev, nil
+	return branch(sessionID, cur, m.messages)
 }
 
 func (m *MemoryStore) PutBlob(_ context.Context, data []byte) (string, error) {
@@ -175,10 +166,30 @@ func (m *MemoryStore) GetBlob(_ context.Context, hash string) ([]byte, error) {
 	return slices.Clone(b), nil
 }
 
-func (m *MemoryStore) SaveFileSnapshot(_ context.Context, snap protocol.FileSnapshot) error {
+func (m *MemoryStore) SaveFileSnapshot(ctx context.Context, snaps ...protocol.FileSnapshot) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.snapshots[snap.SessionID] = append(m.snapshots[snap.SessionID], snap)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	for _, snap := range snaps {
+		m.snapshots[snap.SessionID] = append(m.snapshots[snap.SessionID], snap)
+	}
+	return nil
+}
+
+func (m *MemoryStore) FinishSnapshots(_ context.Context, sid string, ids []string, applied bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	entries := m.snapshots[sid]
+	for i := range entries {
+		if slices.Contains(ids, entries[i].ID) {
+			entries[i].Pending = false
+		}
+	}
+	if !applied {
+		m.snapshots[sid] = slices.DeleteFunc(entries, func(s protocol.FileSnapshot) bool { return slices.Contains(ids, s.ID) })
+	}
 	return nil
 }
 

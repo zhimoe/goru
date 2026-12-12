@@ -1,0 +1,194 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"time"
+	"uuid"
+
+	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/goru/internal/store"
+	"github.com/zhimoe/goru/internal/workspace"
+)
+
+type messageKey struct{}
+
+func (e *Engine) reserveSession(sid string) (func(), error) {
+	e.activeMu.Lock()
+	defer e.activeMu.Unlock()
+	if _, busy := e.cancels[sid]; busy {
+		return nil, fmt.Errorf("%w: %s", ErrSessionBusy, sid)
+	}
+	e.cancels[sid] = nil
+	return func() { e.activeMu.Lock(); delete(e.cancels, sid); e.activeMu.Unlock() }, nil
+}
+
+func (e *Engine) Journal(ctx context.Context, sid string, changes []workspace.Change, apply func() error) error {
+	msgID, _ := ctx.Value(messageKey{}).(string)
+	if sid == "" || msgID == "" {
+		return errors.New("file mutation requires an active message")
+	}
+	e.fileMu.Lock()
+	defer e.fileMu.Unlock()
+	snaps := make([]protocol.FileSnapshot, 0, len(changes))
+	ids := make([]string, 0, len(changes))
+	for _, change := range changes {
+		snap := protocol.FileSnapshot{ID: uuid.New().String(), SessionID: sid, MessageID: msgID, Path: change.Path, BeforeExist: change.Before.Exists, AfterExist: change.After.Exists, Pending: true, CreatedAt: time.Now().UTC()}
+		if change.Before.Exists {
+			hash, err := e.store.PutBlob(ctx, change.Before.Data)
+			if err != nil {
+				return fmt.Errorf("persist before-image: %w", err)
+			}
+			snap.BeforeHash = hash
+			snap.BeforeMode = new(uint32(change.Before.Mode.Perm()))
+		}
+		if change.After.Exists {
+			if len(change.After.Data) > workspace.MaxFileBytes {
+				return fmt.Errorf("snapshot too large: %s", change.Path)
+			}
+			snap.AfterHash = store.HashBytes(change.After.Data)
+		}
+		snaps = append(snaps, snap)
+		ids = append(ids, snap.ID)
+	}
+	if err := e.store.SaveFileSnapshot(ctx, snaps...); err != nil {
+		return fmt.Errorf("prepare snapshots: %w", err)
+	}
+	err := ctx.Err()
+	if err == nil {
+		err = apply()
+	}
+	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if finalize := e.store.FinishSnapshots(finishCtx, sid, ids, err == nil); finalize != nil {
+		return errors.Join(err, fmt.Errorf("finalize snapshots after apply=%t: %w", err == nil, finalize))
+	}
+	return err
+}
+
+// Rewind restores files modified after targetMsgID using atomic per-file replacement,
+// and resets session head to targetMsgID only if every restoration succeeds.
+// On partial failure, it returns the number of files restored so far along with the error,
+// leaving the session head unchanged so the caller can diagnose and retry.
+func (e *Engine) Rewind(ctx context.Context, sessionID, targetMsgID string) (int, error) {
+	release, err := e.reserveSession(sessionID)
+	if err != nil {
+		return 0, err
+	}
+	defer release()
+	e.fileMu.Lock()
+	defer e.fileMu.Unlock()
+	sess, err := e.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return 0, err
+	}
+	branch, err := e.store.ListBranch(ctx, sessionID, sess.HeadEventID)
+	if err != nil {
+		return 0, err
+	}
+	targetIdx := slices.IndexFunc(branch, func(m protocol.Message) bool { return m.ID == targetMsgID })
+	if targetIdx < 0 {
+		return 0, fmt.Errorf("message %q not found on current branch", targetMsgID)
+	}
+	undoMsgIDs := make(map[string]bool)
+	for _, m := range branch[targetIdx+1:] {
+		undoMsgIDs[m.ID] = true
+	}
+
+	snaps, err := e.store.ListFileSnapshots(ctx, sessionID)
+	if err != nil {
+		return 0, err
+	}
+
+	type restoreStep struct {
+		snap protocol.FileSnapshot
+		data []byte
+	}
+	// Pre-flight check: verify every required before-image blob is present before mutating disk.
+	var steps []restoreStep
+	for i := len(snaps) - 1; i >= 0; i-- {
+		sn := snaps[i]
+		if !undoMsgIDs[sn.MessageID] {
+			continue
+		}
+		if !sn.BeforeExist {
+			steps = append(steps, restoreStep{snap: sn})
+			continue
+		}
+		if sn.BeforeHash == "" {
+			return 0, fmt.Errorf("cannot rewind %s: before-image snapshot unavailable (file exceeded limit or failed to store)", sn.Path)
+		}
+		data, err := e.store.GetBlob(ctx, sn.BeforeHash)
+		if err != nil {
+			return 0, fmt.Errorf("cannot rewind %s: missing snapshot blob %s: %w", sn.Path, sn.BeforeHash, err)
+		}
+		steps = append(steps, restoreStep{snap: sn, data: data})
+	}
+
+	root, err := os.OpenRoot(e.cfg.Workspace)
+	if err != nil {
+		return 0, err
+	}
+	defer func() {
+		if err := root.Close(); err != nil {
+			e.recordAudit(ctx, sessionID, "", "tool", "close_workspace", "error", protocol.RiskWrite, err.Error(), nil)
+		}
+	}()
+	restored := 0
+	// Collapse repeated writes to one restore per path so retries also recognize
+	// the oldest preimage after a later file or head update failed.
+	oldest := map[string]restoreStep{}
+	for _, step := range steps {
+		if later, ok := oldest[step.snap.Path]; ok && (step.snap.AfterHash != "" || !step.snap.AfterExist) && (later.snap.BeforeExist != step.snap.AfterExist || later.snap.BeforeHash != step.snap.AfterHash) {
+			return 0, fmt.Errorf("rewind conflict: history diverged at %s", step.snap.Path)
+		}
+		oldest[step.snap.Path] = step
+	}
+	for _, step := range steps {
+		if err := ctx.Err(); err != nil {
+			return restored, err
+		}
+		last := step.snap
+		target, ok := oldest[last.Path]
+		if !ok {
+			continue
+		}
+		delete(oldest, last.Path)
+		rel, err := workspace.Relative(e.cfg.Workspace, last.Path)
+		if err != nil {
+			return restored, err
+		}
+		current, err := workspace.Read(root, rel)
+		if err != nil {
+			return restored, err
+		}
+		hash := ""
+		if current.Exists {
+			hash = store.HashBytes(current.Data)
+		}
+		first := target.snap
+		if current.Exists == first.BeforeExist && hash == first.BeforeHash && (first.BeforeMode == nil || uint32(current.Mode) == *first.BeforeMode) {
+			restored++
+			continue
+		}
+		if (!last.AfterExist || last.AfterHash != "") && (current.Exists != last.AfterExist || hash != last.AfterHash) {
+			return restored, fmt.Errorf("rewind conflict: %s changed outside this turn", last.Path)
+		}
+		mode := os.FileMode(0600)
+		if first.BeforeMode != nil {
+			mode = os.FileMode(*first.BeforeMode)
+		} else if current.Exists {
+			mode = current.Mode
+		}
+		if err := workspace.Replace(root, rel, workspace.Image{Data: target.data, Exists: first.BeforeExist, Mode: mode}); err != nil {
+			return restored, fmt.Errorf("rewind %s: %w", last.Path, err)
+		}
+		restored++
+	}
+	sess.HeadEventID = targetMsgID
+	sess.UpdatedAt = time.Now().UTC()
+	return restored, e.store.UpdateSession(ctx, sess)
+}
