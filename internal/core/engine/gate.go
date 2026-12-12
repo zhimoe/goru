@@ -1,0 +1,311 @@
+package engine
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"sync"
+	"time"
+	"uuid"
+
+	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/goru/internal/security"
+	"github.com/zhimoe/goru/internal/tools"
+)
+
+// ExecuteToolGate runs a single tool call through plugins, policy, approval, redaction, and audit.
+// Also used by codemode so inner script calls are subject to the exact same security gate.
+func (e *Engine) ExecuteToolGate(
+	ctx context.Context,
+	sessionID, turnID string,
+	tc protocol.ToolCall,
+	readOnly bool,
+	approvalHook protocol.ApprovalHook,
+	send func(protocol.EventType, map[string]any),
+) (result protocol.ToolResult, trace protocol.ToolTrace) {
+	if send != nil {
+		defer func() {
+			send(protocol.EventToolCallResult, protocol.ResultPayload(tc, result, trace.Status))
+		}()
+	}
+	start := time.Now()
+	tTrace := protocol.ToolTrace{
+		CallID:   tc.ID,
+		ToolName: tc.Name,
+		Args:     maps.Clone(tc.Arguments),
+	}
+
+	tool, ok := e.registry.Get(tc.Name)
+	if !ok || !tools.Allowed(ctx, tc.Name) {
+		errMsg := fmt.Sprintf("unknown tool %q", tc.Name)
+		tTrace.Status = "error"
+		tTrace.Error = errMsg
+		tTrace.DurationMS = time.Since(start).Milliseconds()
+		return protocol.ToolResult{ToolCallID: tc.ID, Name: tc.Name, Content: errMsg, IsError: true, DurationMS: tTrace.DurationMS}, tTrace
+	}
+	tTrace.RiskLevel = protocol.RiskLevel(tool.RiskLevel())
+
+	if e.plugins != nil {
+		if blocked, reason := e.plugins.RunHooks(ctx, "before_tool", map[string]any{
+			"session_id": sessionID,
+			"tool":       tc.Name,
+			"args":       tc.Arguments,
+		}); blocked {
+			e.recordAudit(ctx, sessionID, turnID, "plugin", tc.Name, "deny", tool.RiskLevel(), reason, tc.Arguments)
+			tTrace.Status = "denied"
+			tTrace.Error = reason
+			tTrace.DurationMS = time.Since(start).Milliseconds()
+			return protocol.ToolResult{ToolCallID: tc.ID, Name: tc.Name, Content: "Blocked by plugin: " + reason, IsError: true, DurationMS: tTrace.DurationMS}, tTrace
+		}
+	}
+
+	if readOnly && !security.IsReadOnlyAllowed(tool.RiskLevel()) {
+		reason := "read-only subagent cannot invoke mutating/exec tool"
+		e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "deny", tool.RiskLevel(), reason, tc.Arguments)
+		tTrace.Status = "denied"
+		tTrace.Error = reason
+		tTrace.DurationMS = time.Since(start).Milliseconds()
+		return protocol.ToolResult{ToolCallID: tc.ID, Name: tc.Name, Content: "Denied: " + reason, IsError: true, DurationMS: tTrace.DurationMS}, tTrace
+	}
+
+	cp, ok := tool.(tools.ConfirmationPolicy)
+	mode := ""
+	if state := CurrentTurn(ctx); state != nil {
+		mode = state.Mode
+	}
+	decision, reason := e.policy.EvaluateMode(mode, sessionID, tc.Name, tool.RiskLevel(), tc.Arguments, ok && cp.SkipConfirmation())
+	switch decision {
+	case security.DecisionDeny:
+		e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "deny", tool.RiskLevel(), reason, tc.Arguments)
+		tTrace.Status = "denied"
+		tTrace.Error = reason
+		tTrace.DurationMS = time.Since(start).Milliseconds()
+		return protocol.ToolResult{ToolCallID: tc.ID, Name: tc.Name, Content: "Permission denied: " + reason, IsError: true, DurationMS: tTrace.DurationMS}, tTrace
+
+	case security.DecisionAsk:
+		var diffStr string
+		if dp, ok := tool.(tools.DiffPreviewer); ok {
+			diffStr = dp.PreviewDiff(tc.Arguments)
+		}
+		req := protocol.ApprovalRequest{
+			ID:        uuid.New().String(),
+			SessionID: sessionID,
+			TurnID:    turnID,
+			ToolName:  tc.Name,
+			RiskLevel: tool.RiskLevel(),
+			Summary:   fmt.Sprintf("Allow %s (%s)?", tc.Name, tool.RiskLevel()),
+			Diff:      diffStr,
+			Args:      tc.Arguments,
+		}
+		if send != nil {
+			send(protocol.EventApprovalRequired, map[string]any{
+				"approval_id": req.ID,
+				"tool_name":   req.ToolName,
+				"risk_level":  req.RiskLevel,
+				"summary":     req.Summary,
+				"diff":        req.Diff,
+				"args":        req.Args,
+			})
+		}
+		if approvalHook == nil {
+			reason = "approval required but no interactive approval handler is attached"
+			e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "deny", tool.RiskLevel(), reason, tc.Arguments)
+			tTrace.Status = "denied"
+			tTrace.Error = reason
+			tTrace.DurationMS = time.Since(start).Milliseconds()
+			return protocol.ToolResult{ToolCallID: tc.ID, Name: tc.Name, Content: "Permission denied: " + reason, IsError: true, DurationMS: tTrace.DurationMS}, tTrace
+		}
+		dec, err := approvalHook.RequestApproval(ctx, req)
+		if send != nil {
+			send(protocol.EventApprovalResolved, map[string]any{
+				"approval_id": req.ID,
+				"approved":    dec.Approved && err == nil,
+				"always":      dec.AlwaysAllow,
+			})
+		}
+		if err != nil || !dec.Approved {
+			r := cmp.Or(dec.Reason, "user rejected tool execution")
+			if err != nil {
+				r = err.Error()
+			}
+			e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "prompt_deny", tool.RiskLevel(), r, tc.Arguments)
+			tTrace.Status = "denied"
+			tTrace.Error = r
+			tTrace.DurationMS = time.Since(start).Milliseconds()
+			return protocol.ToolResult{ToolCallID: tc.ID, Name: tc.Name, Content: "Denied by user: " + r, IsError: true, DurationMS: tTrace.DurationMS}, tTrace
+		}
+		if dec.AlwaysAllow {
+			e.policy.GrantSession(sessionID, tc.Name, tc.Arguments)
+		}
+		e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "prompt_allow", tool.RiskLevel(), "approved by user", tc.Arguments)
+
+	case security.DecisionAllow:
+		e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "allow", tool.RiskLevel(), reason, tc.Arguments)
+	}
+
+	if send != nil {
+		send(protocol.EventToolCallStart, protocol.CallPayload(tc, tool.RiskLevel()))
+	}
+
+	var out tools.Output
+	var execErr error
+	if st, ok := tool.(tools.StructuredTool); ok {
+		out, execErr = st.ExecuteOutput(ctx, tc.Arguments)
+	} else {
+		out.Text, execErr = tool.Execute(ctx, tc.Arguments)
+	}
+	dur := time.Since(start).Milliseconds()
+	tTrace.DurationMS = dur
+
+	res := protocol.ToolResult{
+		ToolCallID: tc.ID,
+		Name:       tc.Name,
+		Tainted:    tool.Tainted(),
+		DurationMS: dur,
+	}
+	if execErr != nil {
+		res.IsError = true
+		res.Content = execErr.Error()
+		tTrace.Status = "error"
+		tTrace.Error = execErr.Error()
+		if ce, ok := errors.AsType[interface {
+			error
+			CommandStatus() (string, int)
+		}](execErr); ok {
+			status, code := ce.CommandStatus()
+			res.Status, _ = protocol.ParseToolStatus(status)
+			if res.Status == "" {
+				res.Status = "error"
+			}
+			res.ExitCode = new(code)
+			res.TimedOut = status == "timeout"
+			tTrace.Status = res.Status
+			tTrace.ExitCode = res.ExitCode
+			tTrace.TimedOut = res.TimedOut
+		}
+	} else {
+		tTrace.Status = "ok"
+		res.Content = out.Text
+		res.Images = out.Images
+		if tc.Name == "run_command" && tc.Arguments["background"] == true {
+			res.Status = "started"
+			tTrace.Status = res.Status
+		} else if tc.Name == "run_command" {
+			res.Status = "ok"
+			res.ExitCode = new(0)
+			tTrace.ExitCode = res.ExitCode
+		}
+	}
+	if e.redactor != nil {
+		var changed bool
+		res.Content, changed = e.redactor.RedactString(res.Content)
+		if changed {
+			e.recordAudit(ctx, sessionID, turnID, "redaction", tc.Name, "redacted", tool.RiskLevel(), "scrubbed secret from tool output", nil)
+		}
+	}
+	if !res.IsError {
+		res.Content, res.SpillPath = tools.SpillOutput(e.cfg.DataDir, sessionID, res.Content)
+	}
+	if res.Tainted && !res.IsError {
+		res.Content = security.FrameUntrusted(tc.Name, res.Content)
+	}
+
+	if e.plugins != nil {
+		e.plugins.RunHooks(ctx, "after_tool", map[string]any{
+			"session_id": sessionID,
+			"tool":       tc.Name,
+			"is_error":   res.IsError,
+			"duration":   dur,
+		})
+	}
+	e.recordAudit(ctx, sessionID, turnID, "tool", tc.Name, string(tTrace.Status), tool.RiskLevel(), tTrace.Error, tc.Arguments)
+
+	return res, tTrace
+}
+
+func (e *Engine) executeToolBatch(
+	ctx context.Context,
+	sessionID, turnID, msgID string,
+	calls []protocol.ToolCall,
+	in TurnInput,
+	send func(protocol.EventType, map[string]any),
+) ([]protocol.ToolResult, []protocol.ToolTrace) {
+	ctx = context.WithValue(ctx, messageKey{}, msgID)
+
+	results := make([]protocol.ToolResult, len(calls))
+	traces := make([]protocol.ToolTrace, len(calls))
+
+	maxPar := e.cfg.Agent.MaxParallelTools
+	if maxPar <= 0 {
+		maxPar = 4
+	}
+	sem := make(chan struct{}, maxPar)
+
+	i := 0
+	for i < len(calls) {
+		if ctx.Err() != nil || CurrentTurn(ctx).Exhausted() {
+			reason := "cost limit reached"
+			if ctx.Err() != nil {
+				reason = ctx.Err().Error()
+			}
+			results[i] = missingResult(calls[i], reason)
+			traces[i] = protocol.ToolTrace{CallID: calls[i].ID, ToolName: calls[i].Name, Status: "error", Error: reason}
+			i++
+			continue
+		}
+		// Group consecutive parallel-safe read-only tools.
+		if t, ok := e.registry.Get(calls[i].Name); ok && t.ParallelSafe() && t.RiskLevel() == protocol.RiskRead {
+			j := i
+			for j < len(calls) {
+				if tj, ok := e.registry.Get(calls[j].Name); ok && tj.ParallelSafe() && tj.RiskLevel() == protocol.RiskRead {
+					j++
+				} else {
+					break
+				}
+			}
+			var wg sync.WaitGroup
+			for k := i; k < j; k++ {
+				idx := k
+				wg.Go(func() {
+					sem <- struct{}{}
+					defer func() { <-sem }()
+					results[idx], traces[idx] = e.ExecuteToolGate(ctx, sessionID, turnID, calls[idx], in.ReadOnly, in.ApprovalHook, send)
+				})
+			}
+			wg.Wait()
+			i = j
+			continue
+		}
+		results[i], traces[i] = e.ExecuteToolGate(ctx, sessionID, turnID, calls[i], in.ReadOnly, in.ApprovalHook, send)
+		i++
+	}
+	return results, traces
+}
+
+func (e *Engine) recordAudit(ctx context.Context, sessionID, turnID, category, action, outcome, risk, reason string, args map[string]any) {
+	if e.auditor == nil {
+		return
+	}
+	details := map[string]any{}
+	if reason != "" {
+		details["reason"] = reason
+	}
+	if len(args) > 0 {
+		details["args"] = args
+	}
+	if err := e.auditor.Record(ctx, protocol.AuditEvent{
+		SessionID: sessionID,
+		TurnID:    turnID,
+		Category:  category,
+		Action:    action,
+		Outcome:   outcome,
+		RiskLevel: risk,
+		Actor:     "agent",
+		Details:   details,
+	}); err != nil {
+		slog.Error("persist audit event failed", "session_id", sessionID, "turn_id", turnID, "operation", "append_audit", "action", action, "error", err.Error())
+	}
+}

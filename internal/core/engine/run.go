@@ -1,0 +1,446 @@
+package engine
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+	"uuid"
+
+	"github.com/zhimoe/goru/internal/llm"
+
+	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/goru/internal/store"
+	"github.com/zhimoe/goru/internal/tools"
+)
+
+// RunTurn executes a full streaming agent turn (LLM calls + tool execution + compaction + tracing).
+func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.Event)) (protocol.TurnTrace, error) {
+	e.mu.RLock()
+	prov := e.provider
+	provName := e.providerName
+	model := e.model
+	if c, ok := e.sessions[in.SessionID]; ok {
+		prov, provName, model = c.Provider, c.Name, c.Model
+	}
+	if parent := CurrentTurn(ctx); parent != nil {
+		prov, provName, model = parent.Provider, parent.Name, parent.Model
+	}
+	model = cmp.Or(in.Model, model)
+	sysPrompt := e.systemPrompt
+	e.mu.RUnlock()
+
+	if in.ExpectedProvider != "" && provName != in.ExpectedProvider {
+		return protocol.TurnTrace{}, fmt.Errorf("queued provider is no longer active")
+	}
+	if prov == nil {
+		return protocol.TurnTrace{}, fmt.Errorf("no LLM provider configured (run `goru login` or set API key)")
+	}
+
+	// Atomically claim the session before reading branch state or appending messages.
+	schema, err := ResolveSchema(in.OutputSchema)
+	if err != nil {
+		return protocol.TurnTrace{}, err
+	}
+	sessID := strings.TrimSpace(in.SessionID)
+	if sessID == "" {
+		sessID = uuid.New().String()
+	}
+	timeoutSec := cmp.Or(e.cfg.Agent.TurnTimeoutSec, 600)
+	turnCtx, cancel := context.WithTimeout(tools.WithScope(ctx, sessID, in.AllowedTools), time.Duration(timeoutSec)*time.Second)
+
+	e.activeMu.Lock()
+	if _, busy := e.cancels[sessID]; busy {
+		e.activeMu.Unlock()
+		cancel()
+		return protocol.TurnTrace{SessionID: sessID}, fmt.Errorf("%w: %s", ErrSessionBusy, sessID)
+	}
+	e.cancels[sessID] = cancel
+	e.activeMu.Unlock()
+	defer func() {
+		cancel()
+		e.activeMu.Lock()
+		delete(e.cancels, sessID)
+		e.activeMu.Unlock()
+	}()
+
+	title := in.Prompt
+	if len(title) > 60 {
+		title = strings.ToValidUTF8(title[:60], "") + "..."
+	}
+	sess, err := e.EnsureSession(turnCtx, sessID, title, "", "")
+	if err != nil {
+		return protocol.TurnTrace{SessionID: sessID}, err
+	}
+
+	turnID := in.TurnID
+	if turnID == "" {
+		turnID = uuid.New().String()
+	}
+	started := time.Now().UTC()
+	trace := protocol.TurnTrace{
+		TurnID:    turnID,
+		SessionID: sess.ID,
+		Provider:  provName,
+		Model:     model,
+		UserInput: in.Prompt,
+		StartedAt: started,
+	}
+
+	send := func(evType protocol.EventType, payload map[string]any) {
+		if emit == nil {
+			return
+		}
+		if e.redactor != nil {
+			payload = e.redactor.RedactMap(payload)
+		}
+		emit(protocol.Event{
+			Seq:       e.seq.Add(1),
+			ID:        uuid.New().String(),
+			SessionID: sess.ID,
+			TurnID:    turnID,
+			Timestamp: time.Now().UTC(),
+			Type:      evType,
+			Payload:   payload,
+		})
+	}
+
+	state := &TurnState{ID: turnID, ModelChoice: ModelChoice{prov, provName, model}, Send: send, usage: &trace.Usage, limit: e.cfg.Agent.MaxCostUSD, Mode: e.policy.SessionMode(sessID)}
+	if state.Mode != "read-only" && in.ApprovalMode != "" {
+		state.Mode = in.ApprovalMode
+	}
+	if parent := CurrentTurn(ctx); parent != nil {
+		state.Mode = parent.Mode
+		if parent.limit > 0 {
+			state.limit = parent.limit - parent.usage.CostUSD
+		}
+	}
+	turnCtx = context.WithValue(turnCtx, stateKey{}, state)
+	send(protocol.EventTurnStart, map[string]any{
+		"provider": provName,
+		"model":    model,
+	})
+
+	if e.plugins != nil {
+		if blocked, reason := e.plugins.RunHooks(turnCtx, "user_prompt", map[string]any{
+			"session_id": sess.ID,
+			"prompt":     in.Prompt,
+		}); blocked {
+			err := fmt.Errorf("prompt blocked by plugin: %s", reason)
+			return e.finishTurn(turnCtx, trace, send, err)
+		}
+	}
+
+	// Append user message to session tree.
+	userMsg := protocol.Message{
+		ID:        uuid.New().String(),
+		ParentID:  sess.HeadEventID,
+		SessionID: sess.ID,
+		Role:      protocol.RoleUser,
+		Content:   in.Prompt,
+		Images:    in.Images,
+		CreatedAt: time.Now().UTC(),
+	}
+	if err := e.store.AppendMessage(turnCtx, userMsg); err != nil {
+		return e.finishTurn(turnCtx, trace, send, err)
+	}
+	headID := userMsg.ID
+
+	if in.SystemExtra != "" {
+		sysPrompt = sysPrompt + "\n\n" + in.SystemExtra
+	}
+
+	if schema != nil {
+		sysPrompt += "\nReturn only valid JSON matching this schema in the final answer:\n" + in.OutputSchema
+	}
+	validOutput := schema == nil
+	var correction []protocol.Message
+	maxTurns := cmp.Or(in.MaxTurns, e.cfg.Agent.MaxTurns, 50)
+	var recent [][32]byte
+	var previousInput int
+
+	retriedOverflow := false
+	for step := 1; step <= maxTurns; step++ {
+		trace.Steps = step
+		if turnCtx.Err() != nil {
+			trace.StopReason = "cancelled"
+			trace.Error = turnCtx.Err().Error()
+			break
+		}
+
+		// Inject any queued mid-turn steer messages.
+		var pending []protocol.Message
+		if q, ok := e.store.(store.SteerQueue); ok {
+			pending, err = q.PendingSteers(turnCtx, sess.ID)
+			if err != nil {
+				return e.finishTurn(turnCtx, trace, send, err)
+			}
+		} else {
+			for _, text := range e.drainSteer(sess.ID) {
+				pending = append(pending, protocol.Message{ID: uuid.New().String(), Content: text})
+			}
+		}
+		for _, item := range pending {
+			steerText := item.Content
+			sm := protocol.Message{ID: item.ID,
+				ParentID:  headID,
+				SessionID: sess.ID,
+				Role:      protocol.RoleUser,
+				Content:   "[User Steer] " + steerText,
+				Kind:      "steer",
+				CreatedAt: time.Now().UTC(),
+			}
+			if err := e.store.AppendMessage(turnCtx, sm); err != nil {
+				return e.finishTurn(turnCtx, trace, send, err)
+			}
+			headID = sm.ID
+			send(protocol.EventSteerInjected, protocol.TextPayload(steerText))
+		}
+
+		history, err := e.buildContextMessages(turnCtx, sess.ID, headID)
+		if err != nil {
+			return e.finishTurn(turnCtx, trace, send, err)
+		}
+
+		// Auto-compaction if estimated tokens exceed threshold.
+		specs := e.registry.SpecsFor(turnCtx)
+		estimate := estimateTokens(history) + (len(sysPrompt)+len(protocol.MarshalJSONString(specs)))/4
+		if e.cfg.Agent.CompactThreshold > 0 && max(estimate, previousInput) > e.cfg.Agent.CompactThreshold {
+			newHead, err := e.compact(turnCtx, sess.ID, send)
+			if err != nil {
+				return e.finishTurn(turnCtx, trace, send, err)
+			}
+			if newHead != "" && newHead != headID {
+				headID = newHead
+				history, err = e.buildContextMessages(turnCtx, sess.ID, headID)
+				if err != nil {
+					return e.finishTurn(turnCtx, trace, send, err)
+				}
+			}
+		}
+
+		if state.Exhausted() {
+			trace.StopReason = "cost_limit"
+			break
+		}
+		req := llm.Request{
+			OutputSchema: in.OutputSchema,
+			Model:        model,
+			System:       sysPrompt,
+			Messages:     append(history, correction...),
+			Tools:        specs,
+		}
+		if correction != nil {
+			req.Tools = nil
+		}
+		if prof, ok := e.cfg.Profiles[provName]; ok {
+			req.MaxTokens = prof.MaxTokens
+			req.Temperature = prof.Temperature
+			req.ReasoningEffort = prof.ReasoningEffort
+			req.ThinkingBudget = prof.ThinkingBudget
+		}
+
+		text, thinking := e.redactor.Stream(), e.redactor.Stream()
+		emitText := func(kind protocol.EventType, chunk string) {
+			if chunk != "" {
+				send(kind, protocol.TextPayload(chunk))
+			}
+		}
+		resp, err := prov.Stream(turnCtx, req, func(d llm.Delta) {
+			emitText(protocol.EventThinkingDelta, thinking.Push(d.Thinking))
+			if schema == nil {
+				emitText(protocol.EventTextDelta, text.Push(d.Text))
+			}
+		})
+		emitText(protocol.EventThinkingDelta, thinking.Flush())
+		emitText(protocol.EventTextDelta, text.Flush())
+		if err != nil {
+			// On context overflow, attempt emergency compaction once and retry step.
+			if apiErr, ok := errors.AsType[*llm.APIError](err); ok && !retriedOverflow && apiErr.Kind == llm.ErrKindContextOverflow {
+				retriedOverflow = true
+				if newHead, cErr := e.compact(turnCtx, sess.ID, send); cErr == nil && newHead != "" && newHead != headID {
+					headID = newHead
+					previousInput = 0
+					step--
+					continue
+				}
+			}
+			return e.finishTurn(turnCtx, trace, send, err)
+		}
+
+		previousInput = resp.Usage.InputTokens
+		trace.Usage.Add(resp.Usage)
+		send(protocol.EventUsage, protocol.UsagePayload(resp.Usage, trace.Usage.CostUSD))
+
+		if schema != nil && len(resp.ToolCalls) == 0 {
+			if err := validateOutput(schema, resp.Text); err != nil {
+				if correction != nil || state.Exhausted() {
+					return e.finishTurn(turnCtx, trace, send, err)
+				}
+				correction = []protocol.Message{{Role: protocol.RoleAssistant, Content: resp.Text}, {Role: protocol.RoleUser, Content: "Correct the JSON and return only the result. Validation error: " + err.Error()}}
+				step--
+				continue
+			}
+			validOutput = true
+			send(protocol.EventTextDelta, protocol.TextPayload(resp.Text))
+		}
+		// Persist assistant message.
+		asstMsg := protocol.Message{
+			ID:        uuid.New().String(),
+			ParentID:  headID,
+			SessionID: sess.ID,
+			Role:      protocol.RoleAssistant,
+			Content:   resp.Text,
+			Thinking:  resp.Thinking, Metadata: resp.Metadata,
+			ToolCalls: resp.ToolCalls,
+			CreatedAt: time.Now().UTC(),
+		}
+		if err := e.store.AppendMessage(turnCtx, asstMsg); err != nil {
+			return e.finishTurn(turnCtx, trace, send, err)
+		}
+		headID = asstMsg.ID
+
+		if len(resp.ToolCalls) == 0 {
+			trace.StopReason, err = protocol.ParseStopReason(cmp.Or(resp.StopReason, "end_turn"))
+			if err != nil {
+				trace.StopReason = "other"
+			}
+			if state.Exhausted() {
+				trace.StopReason = "cost_limit"
+			}
+			break
+		}
+		results, toolTraces := e.executeToolBatch(turnCtx, sess.ID, turnID, headID, resp.ToolCalls, in, send)
+		trace.Tools = append(trace.Tools, toolTraces...)
+		loopStopped := false
+		for i, tr := range results {
+			toolMsg := protocol.Message{
+				ID:        uuid.New().String(),
+				ParentID:  headID,
+				SessionID: sess.ID,
+				Role:      protocol.RoleTool,
+				ToolRes:   &tr,
+				CreatedAt: time.Now().UTC(),
+			}
+			persistCtx, stop := context.WithTimeout(context.WithoutCancel(turnCtx), 5*time.Second)
+			err := e.store.AppendMessage(persistCtx, toolMsg)
+			stop()
+			if err != nil {
+				return e.finishTurn(turnCtx, trace, send, err)
+			}
+			headID = toolMsg.ID
+
+			raw, marshalErr := json.Marshal([]any{tr.Name, resp.ToolCalls[i].Arguments, tr.IsError, tr.Content, tr.Images}, json.Deterministic(true))
+			if marshalErr != nil {
+				continue
+			}
+			sig := sha256.Sum256(raw)
+			recent = append(recent, sig)
+			if len(recent) > 12 {
+				recent = recent[1:]
+			}
+			repeats := 0
+			for _, prev := range recent {
+				if prev == sig {
+					repeats++
+				}
+			}
+			loopStopped = loopStopped || repeats >= 4
+		}
+		if state.Exhausted() {
+			trace.StopReason = "cost_limit"
+			send(protocol.EventNotice, map[string]any{"message": "Reached cost budget"})
+			break
+		}
+		if turnCtx.Err() != nil {
+			trace.StopReason = "cancelled"
+			break
+		}
+		if loopStopped {
+			trace.StopReason = "loop_detected"
+			send(protocol.EventNotice, map[string]any{"message": "Stopped turn due to repeated tool calls without progress"})
+			break
+		}
+	}
+	if trace.StopReason == "" {
+		trace.StopReason = "max_turns"
+		send(protocol.EventNotice, map[string]any{"message": fmt.Sprintf("Reached maximum turns (%d)", maxTurns)})
+	}
+
+	if e.plugins != nil {
+		e.plugins.RunHooks(turnCtx, "stop", map[string]any{
+			"session_id":  sess.ID,
+			"stop_reason": string(trace.StopReason),
+		})
+	}
+	if !validOutput {
+		return e.finishTurn(turnCtx, trace, send, fmt.Errorf("no valid schema output: %s", trace.StopReason))
+	}
+	return e.finishTurn(turnCtx, trace, send, nil)
+}
+
+func (e *Engine) finishTurn(ctx context.Context, trace protocol.TurnTrace, send func(protocol.EventType, map[string]any), err error) (protocol.TurnTrace, error) {
+	trace.FinishedAt = time.Now().UTC()
+	trace.DurationMS = trace.FinishedAt.Sub(trace.StartedAt).Milliseconds()
+	if err != nil {
+		trace.Error = err.Error()
+		if ctx.Err() != nil {
+			trace.StopReason = "cancelled"
+		}
+		if trace.StopReason == "" {
+			trace.StopReason = "error"
+		}
+		if send != nil {
+			send(protocol.EventError, map[string]any{"error": err.Error()})
+		}
+	}
+	if e.redactor != nil {
+		trace.UserInput, _ = e.redactor.RedactString(trace.UserInput)
+		trace.Error, _ = e.redactor.RedactString(trace.Error)
+		if err != nil && trace.Error != err.Error() {
+			err = errors.New(trace.Error)
+		}
+		for i := range trace.Tools {
+			t := &trace.Tools[i]
+			t.Args = e.redactor.RedactMap(t.Args)
+			t.Error, _ = e.redactor.RedactString(t.Error)
+		}
+	}
+	persisted := true
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if saveErr := e.store.SaveTrace(persistCtx, trace); saveErr != nil {
+		persisted = false
+		msg := saveErr.Error()
+		if e.redactor != nil {
+			msg, _ = e.redactor.RedactString(msg)
+		}
+		slog.Error("persist turn trace failed", "session_id", trace.SessionID, "turn_id", trace.TurnID, "operation", "save_trace", "error", msg)
+		if send != nil {
+			send(protocol.EventError, map[string]any{
+				"operation":  "save_trace",
+				"session_id": trace.SessionID,
+				"turn_id":    trace.TurnID,
+				"error":      msg,
+			})
+		}
+		if err == nil {
+			err = fmt.Errorf("persist turn trace: %s", msg)
+		}
+	}
+	if send != nil {
+		send(protocol.EventDone, map[string]any{
+			"stop_reason":     string(trace.StopReason),
+			"steps":           trace.Steps,
+			"duration_ms":     trace.DurationMS,
+			"usage":           trace.Usage,
+			"trace_persisted": persisted,
+		})
+	}
+	return trace, err
+}
