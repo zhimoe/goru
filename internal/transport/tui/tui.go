@@ -4,11 +4,11 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	goruntime "runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
-	"uuid"
 
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textarea"
@@ -139,6 +139,7 @@ type model struct {
 	draftImages      []protocol.ImageAttachment
 	clipboardReading bool
 	disabledTools    map[string]bool
+	sessionTools     map[string]map[string]bool
 
 	queue           []tea.Msg
 	shellCancel     context.CancelFunc
@@ -152,19 +153,29 @@ type model struct {
 var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
 // Run launches the interactive Bubble Tea v2 Terminal Coding TUI.
-func Run(ctx context.Context, rt *runtime.Runtime, sessionID string) error {
+func Run(ctx context.Context, rt *runtime.Runtime, sessionID, approval string) error {
 	restoreConsole := prepareConsole()
 	defer restoreConsole()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	if sessionID == "" {
-		sessionID = uuid.New().String()
+	sess, err := rt.Engine.EnsureSession(ctx, strings.TrimSpace(sessionID), "CLI Session", "", "")
+	if err != nil {
+		return err
 	}
-	_, _ = rt.Engine.EnsureSession(ctx, sessionID, "CLI Session", "", "")
-
-	m := newModel(ctx, rt, sessionID)
+	msgs, err := rt.Store.ListBranch(ctx, sess.ID, "")
+	if err != nil {
+		return err
+	}
+	if approval != "" && sess.PermissionMode != "plan" && sess.PermissionMode != approval {
+		sess.PermissionMode, err = rt.SetSessionMode(ctx, sess.ID, approval)
+		if err != nil {
+			return err
+		}
+	}
+	m := newModel(ctx, rt, sess.ID)
+	m.applySession(sess, msgs)
 	p := tea.NewProgram(m, tea.WithContext(ctx))
-	_, err := p.Run()
+	_, err = p.Run()
 	return err
 }
 
@@ -217,6 +228,7 @@ func newModel(ctx context.Context, rt *runtime.Runtime, sessionID string) *model
 		evCh:          make(chan tea.Msg, 256),
 		toolEntries:   map[string]int{},
 		disabledTools: map[string]bool{},
+		sessionTools:  make(map[string]map[string]bool),
 		historyIdx:    0,
 		bannerDirty:   true,
 	}
@@ -1257,6 +1269,9 @@ func (m *model) handleSlash(line string) (quit bool) {
 		} else if mode, err := m.rt.SetSessionMode(m.ctx, m.sessionID, arg); err != nil {
 			m.appendError("Invalid mode: " + err.Error())
 		} else {
+			if mode == "plan" {
+				m.restorePlanMode()
+			}
 			m.appendNotice("Mode set to " + mode)
 		}
 	case "/expand":
@@ -1279,11 +1294,20 @@ func (m *model) handleSlash(line string) (quit bool) {
 			m.appendNotice("Conversation compacted")
 		}
 	case "/fork":
+		if m.busy {
+			m.appendError("Finish or cancel the current turn before forking")
+			return
+		}
 		if f, err := m.rt.Engine.Fork(m.ctx, m.sessionID, "", arg); err != nil {
 			m.appendError(err.Error())
 		} else {
-			m.sessionID = f.ID
-			m.refreshBanner()
+			msgs, err := m.rt.Store.ListBranch(m.ctx, f.ID, "")
+			if err != nil {
+				m.appendError(err.Error())
+				return
+			}
+			m.sessionTools[f.ID] = maps.Clone(m.disabledTools)
+			m.applySession(f, msgs)
 			m.appendNotice("Forked into session " + f.ID)
 		}
 	case "/skills":

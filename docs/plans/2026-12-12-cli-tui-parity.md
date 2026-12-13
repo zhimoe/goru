@@ -4,8 +4,8 @@
 - 仓库：`/Users/zhimoe/code/goru`
 - 分支：`feat/cli-niya-parity`
 - 基线：`87412a9`
-- 状态：Phase 0-9 已实现（Phase 9 的剩余限制见该节）。各 Phase 的 commit 在工作树历史中可查。
-- 用法：保留为实施基线；后续变更先更新“风险与未决”，不要回退安全边界。
+- 状态：归档。Phase 0–9 记录当时的交付范围。当前对照版本、修复与未完成项见 [工程 TODO](../../TODO.md)。
+- 阅读说明：第 0–6 节中的“当前”和将来时均相对于原基线。第 7 节记录复核结果。
 
 ---
 
@@ -1101,54 +1101,16 @@ powershell -NoProfile -File scripts/test-windows.ps1
 
 ## 7. 风险与未决
 
-1. **后台常驻 subagents**：`spawn_agent` 目前同步；真正的 background spawn 需要新的 manager、事件路由、usage 归属、取消/steer/answer。第一版 `/agents` 只做 list/report/stop；如果用户坚持后台常驻，放 Phase 9 并单独设计。
-2. **`/tools` toggle**：需要 gate 级 session 工具覆盖 + Plan Mode 硬 allowlist；不要在 Phase 2 草率加。
-3. **Windows TUI 自动化**：Bubble Tea/conhost 的 PTY 测试成本高；第一版用 Windows-only 单测 + PowerShell smoke + 手动清单，不阻塞。
-4. **session mode 持久化**：当前 session mode 只在内存；重启后恢复 default。`/plan` 的 PrevMode 只在进程内；需要持久化时再扩展 `protocol.Session.Metadata`。
-5. **prompt caching**：动态 mode 段会使尾部 cache 失效；模式不常变，可接受；不要把动态段放前面。
-6. **`@file` 与 ask 规则**：第一版对 Ask/Deny 都 skip 并提示，不弹审批；如果用户希望“附文件也走审批”，后续在 TUI 层加 confirm。
-7. **`/search` 大 session**：无索引，只扫 active branch；结果上限 50；后续需要再引入 SQLite FTS。
-8. **`/export` 8 MiB cap**：大 session 会报错而不是截断；后续可流式写。
-9. **HTTP/RPC/ACP images**：首版 TUI/headless；ACP 先修 capability 或解析，避免虚报；HTTP/RPC/SDK 后续。
-10. **`auto` 的 classifier**：本次不实现 Claude 风格的 auto classifier；如果要做，单独设计，不要和改名混在一起。
+2026-12-13 复核。后台 spawn、steer、工具切换、权限持久化以及 HTTP/RPC/SDK 图片已交付。具体使用范围见 [TUI 命令](../tui-commands.md)。
 
----
+- 后台代理与父级分开记账，共用工作区。关闭 Runtime 会取消并等待后台任务。进程退出不会留下常驻 worker。并发预算、后代回收、结果路由与工作树隔离见 TODO A01–A04。
+- 工具选择仅在当前 TUI 进程内按会话保存。计划草稿和进入前模式不持久化。恢复计划后退出回到 ask。跨进程一致性见 C06。
+- ACP 图片、Windows 控制台和搜索性能见 C07。当前搜索扫描活动分支，导出上限 8 MiB。
+- 保留现有选择：文件引用遇到 ask 或 deny 跳过并提示，auto 按工具风险分级。动态模式信息仍放在提示词尾部。
 
-## 8. 新会话 kickoff
+## 8. 后续维护
 
-新会话直接复制下面这段作为第一条消息：
-
-```text
-继续 goru 的 CLI/TUI parity 里程碑。仓库：/Users/zhimoe/code/goru，分支 feat/cli-niya-parity，基线 87412a9。
-先完整读 docs/plans/2026-12-12-cli-tui-parity.md，然后从 Phase 0 开始实现；一次只做一个 Phase，每个 Phase 完成后运行 gofmt、go test ./...、golangci-lint run ./...，并单独 commit。
-关键决策已定，不要重新讨论：
-- -p/--print 改为布尔开关 + 位置 prompt；不保留 --prompt/-p=... 兼容，直接报错。
-- 模式 canonical 为 ask/auto/plan/yolo；不保留 auto-edit/read-only/full-auto 别名，旧值直接报错；auto 不等于 yolo。
-- 系统提示词加精简 Working style + 每轮 mode/sandbox/read-only；不要照搬 Codex 长 prompt。
-- /agents 第一版只做 list/report/stop，不做后台 spawn；/tools 第一版只做 list/details。
-- @file 在 runtime 展开，workspace-only，单文件 64 KiB、总计 256 KiB、最多 20 个。
-- 图片只收 PNG，10 MiB；TUI Ctrl+V/Alt+V//paste；Windows Ctrl+V 保留文本粘贴。
-安全边界不能削弱：ExecuteToolGate、危险命令/deny/protected path、read-only/plan 硬边界、owner scoping、workspace confinement、approval hook。不要打印或提交 API key。
-如果遇到与计划冲突的实现细节，先记录到计划文件的“风险与未决”，选择不削弱安全的方案，再继续。
-完成后报告：每个 Phase 的测试结果、commit、未完成项、以及需要用户决定的问题。
-```
-
-**第一条命令建议**
-
-```bash
-cd /Users/zhimoe/code/goru
-git status --short
-git log --oneline -5
-sed -n '1,120p' docs/plans/2026-12-12-cli-tui-parity.md
-```
-
-**Definition of done**
-
-- Phase 0-8 全部完成并 commit。
-- 本文件第 6 节验收标准全部满足。
-- 没有未解释的 skipped test；Windows CI 绿。
-- 没有 secret/临时 auth 文件进入工作树或 commit。
-- 最终报告列出：完成项、测试命令/结果、遗留项、建议下一步。
+开发前从 [工程 TODO](../../TODO.md) 选择待办并复现。完成后同步用户文档、运行回归并记录剩余限制。原 Phase 无需重新执行。
 
 ---
 
@@ -1198,7 +1160,3 @@ sed -n '1,120p' docs/plans/2026-12-12-cli-tui-parity.md
 - `internal/transport/tui/selection.go`
 - `internal/store/store.go`
 - `internal/protocol/protocol.go`
-
----
-
-*本计划是实施基线；如果实现中发现新的安全/兼容问题，先更新本文件的“风险与未决”，再改代码。*

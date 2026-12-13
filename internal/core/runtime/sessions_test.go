@@ -163,3 +163,29 @@ func TestLogoutProviderSwitchesSession(t *testing.T) {
 		t.Fatalf("session provider = %q, want openai", prov)
 	}
 }
+
+func TestModeFailureDoesNotChangePolicy(t *testing.T) {
+	for _, memory := range []bool{true, false} {
+		t.Setenv("GORU_CONFIG_DIR", t.TempDir())
+		t.Setenv("GORU_DATA_DIR", t.TempDir())
+		rt, err := New(t.Context(), Options{Workspace: t.TempDir(), InMemoryStore: memory, DisableMCP: true, ApprovalMode: "ask", CustomProvider: &capturingProvider{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rt.Close()
+		if _, err := rt.SetSessionMode(t.Context(), "missing", "yolo"); err == nil || rt.Policy.SessionMode("missing") != "ask" {
+			t.Fatal("missing session changed policy")
+		}
+		s, err := rt.NewSession(t.Context(), "saved")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rt.SetSessionMode(t.Context(), s.ID, "plan"); err != nil {
+			t.Fatal(err)
+		}
+		saved, err := rt.Store.GetSession(t.Context(), s.ID)
+		if err != nil || saved.PermissionMode != "plan" || saved.Title != s.Title {
+			t.Fatal(saved, err)
+		}
+	}
+}

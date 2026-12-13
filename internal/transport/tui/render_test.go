@@ -32,6 +32,9 @@ func newTestModel(t *testing.T, envKey string) (*model, *runtime.Runtime) {
 	}
 	t.Cleanup(func() { _ = rt.Close() })
 
+	if _, err := rt.Engine.EnsureSession(t.Context(), "test-session", "CLI Session", "", ""); err != nil {
+		t.Fatal(err)
+	}
 	m := newModel(t.Context(), rt, "test-session")
 	m.width, m.height = 100, 30
 	m.layout()

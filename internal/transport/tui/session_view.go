@@ -9,6 +9,7 @@ import (
 
 // applySession replaces the visible transcript with a persisted session branch.
 func (m *model) applySession(sess protocol.Session, msgs []protocol.Message) {
+	m.sessionTools[m.sessionID] = m.disabledTools
 	m.sessionID = sess.ID
 	m.entries = nil
 	m.selection = nil
@@ -19,10 +20,13 @@ func (m *model) applySession(sess protocol.Session, msgs []protocol.Message) {
 	m.thinkBuf.Reset()
 	m.phase = ""
 	m.phaseDetail = ""
-	m.plan = nil
+	m.restorePlanMode()
 	m.draftImages = nil
 	m.clipboardReading = false
-	m.disabledTools = map[string]bool{}
+	m.disabledTools = m.sessionTools[sess.ID]
+	if m.disabledTools == nil {
+		m.disabledTools = map[string]bool{}
+	}
 	m.autoClosed = false
 	m.menuCacheKey = ""
 	m.input.SetValue("")

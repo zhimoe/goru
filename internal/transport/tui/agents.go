@@ -113,7 +113,7 @@ func (m *model) showAgents() {
 		if m.rt.AgentRunning(sess.ID) {
 			status = "running"
 		}
-		lines = append(lines, fmt.Sprintf("  %s  %-10s  %-8s  %s", shortID(sess.ID), sess.AgentProfile, status, sessionTitle(sess.Title)))
+		lines = append(lines, fmt.Sprintf("  %s  %-10s  %-8s  %s", sess.ID, sess.AgentProfile, status, sessionTitle(sess.Title)))
 	}
 	m.appendEntry(entry{kind: entryRaw, lines: lines})
 }

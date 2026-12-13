@@ -1,6 +1,6 @@
 # Goru Cloud Web 与 Coding CLI 路线图
 
-Cloud Web 面向远程工作区，Terminal TUI 面向开发者的本地仓库。两个入口共用模型、工具、权限和会话引擎。桌面 sidecar 的专有事项见 [GUI 客户端路线图](gui-kernel-plan.md)。
+Cloud Web 面向远程工作区，Terminal TUI 面向开发者的本地仓库。两个入口共用模型、工具、权限和会话引擎。桌面客户端复用 HTTP、RPC 与 Go SDK。桌面专有需求保留来源限制、同会话消息排队、快照差异预览和选择性回退，待客户端立项时验收。
 
 本文只维护能力、交付顺序和接口契约；具体工程缺陷、复现证据和验收条件统一记录在 [工程 TODO](../TODO.md)。历史全盘审计和进度表已合并到该 TODO，不再单独维护。
 
@@ -16,7 +16,7 @@ Cloud Web 面向远程工作区，Terminal TUI 面向开发者的本地仓库。
 | 浏览器 | `browser` 调用外部 `agent-browser`，支持打开、可访问性快照、点击、表单、截图和 JavaScript。 | 会话删除和运行时关闭会请求关闭各浏览器标签。异常退出后的进程清理由部署环境保证。`open` 的 URL 检查覆盖初始入口，云 worker 仍需要独立的出口策略。产品还需要截图/下载产物、交互审批和用户接管。 |
 | 用户扩展 | 本机及受信任项目目录里的 JS/TS 插件可注册工具、钩子和 TUI 命令。用户可配置额外技能目录。重名检查、重载失败保留原 JS/TS 插件已有回归。 | 插件清单、稳定 ID 与 API 版本、启停、权限声明、扩展安装历史和 MCP 失败恢复。 |
 | SDK 与可观测性 | Go SDK 支持工具、模型、会话、回退、产物、压缩和诊断。Python SDK 支持 HTTP 或 stdio RPC。可查询追踪和审计。 | Web/RPC/SDK 统一轮次选项、预算、错误和遥测。 |
-| 模型与成本 | 缓存读写、推理签名、按模型适配参数、配置单价、子任务费用汇总 | 价格仅作估算 |
+| 模型与成本 | 缓存读写、推理签名、按模型适配参数、配置单价、同步子任务费用汇总 | 价格仅作估算。后台子任务独立记账 |
 | 安全与沙箱 | macOS Seatbelt、Linux bwrap、子进程环境白名单、精确会话授权 | Windows 后端、容器总量配额与出口实测 |
 | 会话与资源 | 会话级模型与模式、轮次级工具发现、后台命令归属、SQLite 队列与事件重放 | 独立进程 Worker、多实例交互路由 |
 | 工程质量 | 依赖边界、race、格式、文档引用和 Python 类型检查已接入 CI。 | 扩展事件类型化、线上出口及异常退出验收。离线回归见[工程 TODO](../TODO.md)。 |
@@ -36,6 +36,7 @@ Cloud Web 面向远程工作区，Terminal TUI 面向开发者的本地仓库。
 - profiles 中可用 `requires_api_key: false` 和显式 base_url 配置免密 OpenAI 兼容端点。Anthropic 的 `thinking_budget` 为零时不开启手动思考，启用时最少 1024 且小于 max_tokens。o 系列可设置 `reasoning_effort`。
 - `prices_per_million` 可覆盖 input、output、cache_read、cache_write 四项美元单价，配置时请完整填写。未配置的未知模型按 15、75、15、18.75 估算。内置估算沿用 c075e8b 价格表，不代表最新报价。
 - 子任务 front matter 可指定同一提供方的 `model`、`allowed_tools` 和 `max_turns`。省略白名单时继承父级，空数组禁用全部工具。默认 15 步，max_subagent_depth=0 禁用委派。
+- 后台委派继承有效模式、只读限制、工具交集和模型选择。后台任务与父会话共享工作区，独立计费，不能使用父轮次的审批或问答回调。Runtime 关闭时取消并等待后台代理退出。统一预算和多层取消见 [工程 TODO](../TODO.md) A01–A02。
 
 ### 执行环境与验收
 
@@ -93,7 +94,7 @@ SSE 与 WebSocket 先查 512 条内存记录，较早游标从持久日志恢复
 
 prompt、turn.run 和 session/prompt 可带 output_schema，Go SDK 提供 RunStructured，Python run_turn 支持 output_schema。CLI 仍支持内联 Schema 或文件。引擎在首次验证失败后带错误信息纠正一次，最终答案通过校验后才输出。
 
-这一批还让项目技能遵循工作区信任，CLI 和 TUI 显示技能来源。`read_skill_resource` 支持按需读取技能目录中不超过 128 KiB 的 UTF-8 文件。`agent-browser` 的默认会话和可选标签按运行时实例及 Goru 会话分配，已用本机 Chrome 和 `agent-browser` 0.45.0 验证同名标签下的 Cookie 隔离。托管浏览器后端、异常退出回收、网络出口和用户接管继续按 P1 验收。Windows 路径匹配和沙箱测试已修正，CI 已接入 `windows-latest` 测试任务；原生 Windows 打包和沙箱后端验收仍待完成（TODO T19）。
+这一批还让项目技能遵循工作区信任，CLI 和 TUI 显示技能来源。`read_skill_resource` 支持按需读取技能目录中不超过 128 KiB 的 UTF-8 文件。`agent-browser` 的默认会话和可选标签按运行时实例及 Goru 会话分配，已用本机 Chrome 和 `agent-browser` 0.45.0 验证同名标签下的 Cookie 隔离。托管浏览器后端、异常退出回收、网络出口和用户接管继续按 P1 验收。Windows 路径匹配和沙箱测试已修正，CI 已接入 `windows-latest` 测试任务；原生 Windows 打包和沙箱后端验收仍待完成（T19 已完成缺失后端告警，原生验收另见 C07）。
 
 ## 文件与月结报告
 

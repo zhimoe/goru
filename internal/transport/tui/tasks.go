@@ -146,7 +146,7 @@ func (m *model) showTasks() {
 	}
 	lines := []string{brandStyle.Render(fmt.Sprintf("Tasks · %d", len(jobs)))}
 	for _, job := range jobs {
-		lines = append(lines, fmt.Sprintf("  %s  %-9s  %s", shortID(job.ID), job.Status, truncateCells(oneLine(m.redact(job.Command)), 80)))
+		lines = append(lines, fmt.Sprintf("  %s  %-9s  %s", job.ID, job.Status, truncateCells(oneLine(m.redact(job.Command)), 80)))
 	}
 	m.appendEntry(entry{kind: entryRaw, lines: lines})
 }

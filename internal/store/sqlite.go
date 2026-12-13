@@ -301,6 +301,25 @@ func (s *SQLiteStore) UpdateSession(ctx context.Context, sess protocol.Session) 
 	return nil
 }
 
+// Do not overwrite a head advanced by an in-flight turn.
+func (s *SQLiteStore) UpdateSessionMode(ctx context.Context, workspace, id, mode string) error {
+	if s.workspace != "" && s.workspace != workspace {
+		return ErrNotFound
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE sessions SET permission_mode=?,updated_at=? WHERE id=? AND workspace=?`, mode, time.Now().UTC().Format(time.RFC3339Nano), id, workspace)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *SQLiteStore) DeleteSession(ctx context.Context, id string) (err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

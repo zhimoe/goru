@@ -47,3 +47,47 @@ func TestPlanUpdateReusesEntry(t *testing.T) {
 		t.Fatalf("plan lines = %q", joined)
 	}
 }
+
+func TestResumePlanGuardsAndToolSelection(t *testing.T) {
+	m, rt := newTestModel(t, "fixture-key")
+	s, err := rt.NewSession(t.Context(), "plan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.applySession(s, nil)
+	m.cmdTools("-grep")
+	m.enterPlanMode()
+	m.cmdNew()
+	if m.disabledTools["grep"] || m.inPlanMode() {
+		t.Fatal("new session inherited prior settings")
+	}
+	m.cmdResume(s.ID)
+	if !m.inPlanMode() || !m.disabledTools["grep"] {
+		t.Fatalf("lost plan or tools on resume: %v %v", m.plan, m.disabledTools)
+	}
+	m.handleSlash("/mode yolo")
+	if rt.Policy.SessionMode(s.ID) != "plan" {
+		t.Fatal("resumed plan was writable")
+	}
+	m.cmdPlan("off")
+	if rt.Policy.SessionMode(s.ID) != "ask" {
+		t.Fatal("expected safe fallback")
+	}
+}
+
+func TestForkPlanAndTools(t *testing.T) {
+	m, rt := newTestModel(t, "fixture-key")
+	m.cmdNew()
+	parent := m.sessionID
+	m.cmdTools("-grep")
+	m.handleSlash("/mode plan")
+	m.handleSlash("/fork branch")
+	if parent == m.sessionID || !m.inPlanMode() || rt.Policy.SessionMode(m.sessionID) != "plan" || !m.disabledTools["grep"] {
+		t.Fatal("fork lost plan or tool restrictions")
+	}
+	m.cmdTools("+grep")
+	m.cmdResume(parent)
+	if !m.disabledTools["grep"] {
+		t.Fatal("fork changed parent tools")
+	}
+}

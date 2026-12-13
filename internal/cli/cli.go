@@ -172,7 +172,7 @@ func runTUI(ctx context.Context, args []string, stderr io.Writer) int {
 		return 1
 	}
 	defer rt.Close()
-	if err := tui.Run(ctx, rt, *sessionID); err != nil {
+	if err := tui.Run(ctx, rt, *sessionID, cf.approval); err != nil {
 		fmt.Fprintf(stderr, "tui error: %v\n", err)
 		return 1
 	}
@@ -196,7 +196,16 @@ func runHeadless(ctx context.Context, args []string, stdin io.Reader, stdout, st
 			fmt.Fprintln(stderr, "error: prompt is required (pass a positional prompt or pipe stdin)")
 			return 2
 		}
-		data, _ := io.ReadAll(io.LimitReader(stdin, 2<<20))
+		const maxPrompt = 2 << 20
+		data, err := io.ReadAll(io.LimitReader(stdin, maxPrompt+1))
+		if err != nil {
+			fmt.Fprintf(stderr, "error reading stdin: %v\n", err)
+			return 1
+		}
+		if len(data) > maxPrompt {
+			fmt.Fprintln(stderr, "error: stdin prompt exceeds 2 MiB")
+			return 2
+		}
 		prompt = strings.TrimSpace(string(data))
 	}
 	if prompt == "" {
@@ -221,6 +230,7 @@ func runHeadless(ctx context.Context, args []string, stdin io.Reader, stdout, st
 	}
 	_, err = headless.Run(ctx, rt, headless.Options{
 		SessionID:    parsed.SessionID,
+		ApprovalMode: parsed.approval,
 		Prompt:       prompt,
 		Images:       images,
 		OutputFormat: outputFormat,

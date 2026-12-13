@@ -46,7 +46,6 @@ func parseHeadlessArgs(args []string) (headlessArgs, error) {
 				return out, fmt.Errorf("%s does not take a value; pass the prompt positionally or via stdin", key)
 			}
 			out.Print = true
-			out.Help = false
 		case "-h", "--help":
 			out.Help = true
 		case "--json", "-json":

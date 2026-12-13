@@ -23,6 +23,7 @@ type Store interface {
 	GetSession(ctx context.Context, id string) (protocol.Session, error)
 	ListSessions(ctx context.Context, limit int) ([]protocol.Session, error)
 	UpdateSession(ctx context.Context, s protocol.Session) error
+	UpdateSessionMode(ctx context.Context, workspace, id, mode string) error
 	DeleteSession(ctx context.Context, id string) error
 
 	// Messages (append-only tree via ParentID)

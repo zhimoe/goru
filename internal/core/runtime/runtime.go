@@ -97,8 +97,12 @@ type Runtime struct {
 	disableMCP   bool
 	disableTools bool
 	reloadMu     sync.Mutex
+	modeMu       sync.Mutex
 	baseCtx      context.Context
 	baseCancel   context.CancelFunc
+	agentMu      sync.Mutex
+	agentWG      sync.WaitGroup
+	background   map[string]context.CancelFunc
 }
 
 type turnCtxKey struct{}
@@ -137,7 +141,7 @@ func (r *Runtime) DeleteSession(ctx context.Context, id string) error {
 	if sessions, err := r.Store.ListSessions(ctx, 0); err == nil {
 		for _, sess := range sessions {
 			if sess.ParentSession == id && strings.TrimSpace(sess.AgentProfile) != "" {
-				r.Engine.Cancel(sess.ID)
+				r.cancelAgent(sess.ID)
 				_ = r.Browsers.CloseSession(sess.ID)
 				r.Engine.ForgetSession(sess.ID)
 				if r.Shells != nil {
@@ -380,7 +384,7 @@ func (r *Runtime) registerBuiltinTools() {
 			"properties": map[string]any{
 				"profile":    map[string]any{"type": "string", "description": "Subagent profile name (default: general)"},
 				"task":       map[string]any{"type": "string", "description": "Clear task prompt for the subagent"},
-				"background": map[string]any{"type": "boolean", "description": "Run without blocking the parent turn"},
+				"background": map[string]any{"type": "boolean", "description": "Run without blocking the parent turn. Cannot request interactive approval or answers."},
 			},
 			"required": []string{"task"},
 		},
@@ -420,15 +424,18 @@ func (r *Runtime) registerBuiltinTools() {
 				}
 			}
 			childReadOnly := parentTC.readOnly || prof.ReadOnly
-			childID := "sub-" + uuid.New().String()[:8]
-			if _, err := r.Engine.EnsureSession(ctx, childID, "Subagent: "+prof.Name, parentTC.sessionID, prof.Name); err != nil {
+			childID := "sub-" + uuid.New().String()
+			// EnsureSession snapshots policy and model into the new session. A detached
+			// turn reloads that snapshot without access to the parent's turn state.
+			if err := r.Policy.SetSessionMode(childID, parent.Mode); err != nil {
 				return "", err
 			}
-			r.Engine.SetSessionModel(childID, parent.ModelChoice)
-			if parent.Mode != "" {
-				if err := r.Policy.SetSessionMode(childID, parent.Mode); err != nil {
-					return "", err
-				}
+			choice := parent.ModelChoice
+			choice.Model = cmp.Or(prof.Model, choice.Model)
+			r.Engine.SetSessionModel(childID, choice)
+			if _, err := r.Engine.EnsureSession(ctx, childID, "Subagent: "+prof.Name, parentTC.sessionID, prof.Name); err != nil {
+				r.Engine.ForgetSession(childID)
+				return "", err
 			}
 			input := engine.TurnInput{
 				SessionID:    childID,
@@ -449,9 +456,9 @@ func (r *Runtime) registerBuiltinTools() {
 			}
 
 			if background {
-				go func() {
-					_, _ = r.Engine.RunTurn(withTurnContext(r.baseCtx, childTurn), input, func(protocol.Event) {})
-				}()
+				if err := r.startBackgroundAgent(childTurn, input); err != nil {
+					return "", err
+				}
 				return fmt.Sprintf("Started background subagent %s (%s)", childID, prof.Name), nil
 			}
 
@@ -798,7 +805,10 @@ func (r *Runtime) Doctor() DoctorReport {
 // Close cleanly shuts down MCP connections, background shells, plugins, and SQLite store.
 func (r *Runtime) Close() error {
 	if r.baseCancel != nil {
+		r.agentMu.Lock()
 		r.baseCancel()
+		r.agentMu.Unlock()
+		r.agentWG.Wait()
 	}
 	if r.MCP != nil {
 		r.MCP.Close()

@@ -34,6 +34,11 @@ func (e *Engine) Fork(ctx context.Context, sessionID, atMsgID, title string) (pr
 	if err := e.store.CreateSession(ctx, forked); err != nil {
 		return protocol.Session{}, err
 	}
+	if forked.PermissionMode != "" {
+		if err := e.policy.SetSessionMode(forked.ID, forked.PermissionMode); err != nil {
+			return protocol.Session{}, err
+		}
+	}
 	var parentID string
 	for _, m := range msgs {
 		nm := m

@@ -16,6 +16,14 @@ type planState struct {
 	entry    int
 }
 
+// The draft and previous mode are not persisted. Resume conservatively.
+func (m *model) restorePlanMode() {
+	m.plan = nil
+	if m.rt.Policy.SessionMode(m.sessionID) == "plan" {
+		m.plan = &planState{active: true, prevMode: "ask", entry: -1}
+	}
+}
+
 func (m *model) inPlanMode() bool {
 	return m.plan != nil && m.plan.active
 }

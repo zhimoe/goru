@@ -5,6 +5,7 @@ import (
 	"context"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/zhimoe/goru/internal/protocol"
 )
@@ -79,6 +80,19 @@ func (m *MemoryStore) UpdateSession(_ context.Context, s protocol.Session) error
 		return ErrNotFound
 	}
 	m.sessions[s.ID] = s
+	return nil
+}
+
+func (m *MemoryStore) UpdateSessionMode(_ context.Context, workspace, id, mode string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.sessions[id]
+	if !ok || s.Workspace != workspace {
+		return ErrNotFound
+	}
+	s.PermissionMode = mode
+	s.UpdatedAt = time.Now().UTC()
+	m.sessions[id] = s
 	return nil
 }
 

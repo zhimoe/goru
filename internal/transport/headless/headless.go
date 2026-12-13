@@ -21,6 +21,7 @@ import (
 // Options configures a headless one-shot run.
 type Options struct {
 	SessionID    string
+	ApprovalMode string
 	Prompt       string
 	Images       []protocol.ImageAttachment
 	OutputFormat string // "text" | "json" | "stream-json"
@@ -129,7 +130,7 @@ func Run(ctx context.Context, rt *runtime.Runtime, opts Options) (protocol.TurnT
 	}
 
 	trace, err := rt.RunTurn(ctx, engine.TurnInput{
-		OutputSchema: schema, SessionID: opts.SessionID,
+		OutputSchema: schema, SessionID: opts.SessionID, ApprovalMode: opts.ApprovalMode,
 		Prompt:         opts.Prompt,
 		Images:         opts.Images,
 		ExpandMentions: true,

@@ -83,3 +83,13 @@ func TestHeadlessRejectsRemovedPromptFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestHeadlessInputBoundaries(t *testing.T) {
+	var out, fail strings.Builder
+	if rc := Run([]string{"run", "--help", "-p"}, strings.NewReader(""), &out, &fail); rc != 0 || !strings.Contains(out.String(), "Usage:") {
+		t.Fatalf("help: %d %s", rc, fail.String())
+	}
+	if rc := Run([]string{"-p"}, strings.NewReader(strings.Repeat("x", (2<<20)+1)), &out, &fail); rc != 2 || !strings.Contains(fail.String(), "2 MiB") {
+		t.Fatalf("oversize: %d %s", rc, fail.String())
+	}
+}

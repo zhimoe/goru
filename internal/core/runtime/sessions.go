@@ -68,22 +68,12 @@ func (r *Runtime) SetSessionMode(ctx context.Context, id, mode string) (string, 
 	if err != nil {
 		return "", err
 	}
+	r.modeMu.Lock()
+	defer r.modeMu.Unlock()
+	if err := r.Store.UpdateSessionMode(ctx, r.Config.Workspace, id, normalized); err != nil {
+		return "", err
+	}
 	if err := r.Policy.SetSessionMode(id, normalized); err != nil {
-		return "", err
-	}
-	sess, err := r.Store.GetSession(ctx, id)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return normalized, nil
-		}
-		return "", err
-	}
-	if sess.Workspace != r.Config.Workspace {
-		return "", store.ErrNotFound
-	}
-	sess.PermissionMode = normalized
-	sess.UpdatedAt = time.Now().UTC()
-	if err := r.Store.UpdateSession(ctx, sess); err != nil {
 		return "", err
 	}
 	return normalized, nil

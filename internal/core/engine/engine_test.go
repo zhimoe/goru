@@ -730,3 +730,18 @@ func TestSplitSecrets(t *testing.T) {
 		}
 	}
 }
+
+func TestRewindRejectsPlanBeforeResume(t *testing.T) {
+	eng, st := newTestEngineWithSQLite(t, t.TempDir())
+	first, last := seedTwoMessageBranch(t, st, "planned")
+	if err := st.UpdateSessionMode(t.Context(), "", "planned", "plan"); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := eng.Rewind(t.Context(), "planned", first); n != 0 || err == nil || !strings.Contains(err.Error(), "read-only") {
+		t.Fatalf("rewind: %d, %v", n, err)
+	}
+	sess, err := st.GetSession(t.Context(), "planned")
+	if err != nil || sess.HeadEventID != last {
+		t.Fatal(sess, err)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/zhimoe/goru/internal/config"
 	"github.com/zhimoe/goru/internal/protocol"
 	"github.com/zhimoe/goru/internal/store"
 	"github.com/zhimoe/goru/internal/workspace"
@@ -84,6 +85,10 @@ func (e *Engine) Rewind(ctx context.Context, sessionID, targetMsgID string) (int
 	sess, err := e.store.GetSession(ctx, sessionID)
 	if err != nil {
 		return 0, err
+	}
+	// A transport may request rewind before the first turn loads the saved policy.
+	if config.IsReadOnlyMode(sess.PermissionMode) || config.IsReadOnlyMode(e.policy.SessionMode(sessionID)) {
+		return 0, errors.New("plan mode is read-only; exit plan mode before rewinding")
 	}
 	branch, err := e.store.ListBranch(ctx, sessionID, sess.HeadEventID)
 	if err != nil {

@@ -11,7 +11,9 @@
 | `plan` | 只读硬边界：写和执行直接拒绝。`/plan` 和 `/review` 使用。 |
 | `yolo` | 跳过审批，但危险命令、显式 deny、protected path 仍然拦截。 |
 
-不保留别名：`auto-edit`、`read-only`、`full-auto` 会报 invalid mode。模式会随 session 持久化，`/resume` 后恢复。
+不保留别名：`auto-edit`、`read-only`、`full-auto` 会报 invalid mode。模式随会话保存。用 `goru tui --session ID` 启动会加载当前分支。显式传入 `--approval` 会更新该会话模式，已处于 plan 的会话需先用 `/plan off` 退出。计划草稿与之前的权限模式只在当前视图保留，重新打开计划会话后退出回到 ask。
+
+`goru -p --session ID --approval plan "检查改动"` 对已有会话只覆盖本轮，下一轮恢复保存的模式。已保存的 plan 不能通过单轮参数放宽。新建会话以启动模式为初始值。
 
 ## 会话与工作区
 
@@ -25,7 +27,7 @@
 | `/rewind [message-id]` | 选择/指定消息，恢复文件快照并把 branch 移到该消息；plan mode 下禁用。 |
 | `/diff [staged\|path]` | 显示 git diff；使用 `--no-ext-diff --no-textconv --no-pager`。 |
 | `/copy [last\|user\|tool\|selection\|code]` | 复制 transcript/选中文本/最近代码块到 OSC52 + 系统剪贴板。 |
-| `/tools [+name\|-name\|reset]` | 列出/切换当前 session 的工具；关闭的工具不会出现在模型 schema，也会被 gate 拒绝。 |
+| `/tools [+name\|-name\|reset]` | 列出/切换当前 session 的工具；关闭的工具不会出现在模型 schema，也会被 gate 拒绝。选择在同一 TUI 进程内随会话恢复，fork 复制后独立调整。 |
 | `/trust [status\|allow\|deny]` | 查看/修改 workspace trust；信任后需重启加载项目配置/插件/MCP。 |
 | `/logout [provider]` | 删除已保存的 provider 凭据；环境变量 key 不会被删除。 |
 | `/clear` | 清空当前显示 transcript，不创建新 session。 |
@@ -44,9 +46,11 @@
 | `/tasks [list\|log <id>\|stop <id>\|run <cmd>]` | 管理当前 session 的 background shell jobs；`run` 先走 policy（deny/ask/allow），ask 会弹确认。 |
 | `/agents [list\|report <id>\|stop <id>\|steer <id> <text>]` | 管理当前 session 的 child subagent sessions；fork 不会出现在列表中。`spawn_agent` 可传 `background=true`。 |
 | `/search <query>` | 搜索当前 active branch；结果用 picker 展示。 |
-
-模型可调用 `spawn_agent` 并传 `background=true`，立即返回 agent ID；之后用 `/agents` 查看/报告/steer/stop。后台 agent 的 usage 记在子 session，不并入父 turn；父 session 删除时会 cancel 子 agent。
 | `/export [path]` | 导出当前 branch 为 `.md`、`.jsonl` 或 `.html`；默认 `goru-session-<id8>.md`。 |
+
+`/agents list` 和 `/tasks list` 显示可直接传给管理命令的完整 ID。模型调用 `spawn_agent` 时默认同步执行。设为 `background=true` 会立即返回子会话 ID。后台任务继承父轮次的权限和工具限制，不使用父轮次的交互回调。需要审批的操作会被拒绝，无法向用户提问。
+
+后台费用记录在子会话，未并入父轮次预算。删除父会话会请求取消直接子代理。退出 Goru 时会取消并等待后台代理，因此单次脚本需要结果时应使用同步委派。
 
 ## 附件
 

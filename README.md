@@ -66,6 +66,10 @@ go build -o bin/goru-server ./cmd/goru-server
 
 **Windows/CMD**: the TUI switches the console to UTF-8 (65001) and restores the original code pages on exit. Use Windows Terminal for the best experience. `Ctrl+V` remains text paste in CMD/Windows Terminal; use `Alt+V` or `/paste` for clipboard images. Native OS sandboxing is unavailable on Windows, so `sandbox.require=true` must be relaxed to `off` or run with `sandbox.require=false`. Cross-builds and a CLI/CMD smoke script run in CI.
 
+For scripts, `--json` returns one result object. Use `--output-format stream-json` for JSONL events. When no positional prompt is given, stdin over 2 MiB is rejected. On an existing session, headless `--approval` applies to one turn. Interactive `--approval` updates the saved mode. A saved plan stays read-only until you exit it.
+
+Use synchronous delegation when a script needs the result. Background agents share the workspace, have separate cost accounting, and cannot request interactive approval or answers. Runtime shutdown cancels them and waits for them to exit. See the [CLI and agent comparison and backlog](TODO.md).
+
 Web Terminal reconnects to running turns and restores pending approvals and questions. The HTTP API exposes run IDs, terminal status and reconnect cursors. SQLite persists queued work, request keys and recent events. Use an `Idempotency-Key` header when retrying prompts. Started runs interrupted by a crash require a new decision to retry. Include `session_id` when changing the model or permission mode. See the [Web runtime API and deployment boundary](docs/runtime-roadmap.md#web-运行时首批交付).
 
 ## Optional Web files
@@ -84,7 +88,6 @@ See the [Office MCP example and file API](docs/runtime-roadmap.md#文件与月�
 - [JS/TS Plugin Development Guide (MoeJS)](docs/plugins.md) includes [JavaScript](examples/plugins/git_guard.js) and [TypeScript](examples/plugins/release_helper.ts) examples.
 - [Codemode Tutorial & Demo](docs/codemode.md) runs locally with `go run ./examples/codemode` and needs no API key.
 - [Cloud Web and Coding CLI Roadmap](docs/runtime-roadmap.md) tracks runtime, office, browser, MCP, and extension work.
-- [GUI Kernel Roadmap](docs/gui-kernel-plan.md) tracks desktop integration work.
 - [Coding and Cloud capabilities](docs/项目目标与架构.md) tracks current features and acceptance scenarios.
 - [Engineering TODO](TODO.md) tracks outstanding engineering findings, acceptance criteria, and verification results.
 

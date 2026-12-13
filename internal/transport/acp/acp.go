@@ -174,7 +174,7 @@ func (s *Server) handle(ctx context.Context, req rpcFrame) {
 		reply(map[string]any{
 			"sessionId": sess.ID,
 			"modes": map[string]any{
-				"currentModeId":  s.rt.Policy.SessionMode(str("sessionId")),
+				"currentModeId":  s.rt.Policy.SessionMode(sess.ID),
 				"availableModes": acpPermissionModes(),
 			},
 		}, nil)
@@ -185,12 +185,12 @@ func (s *Server) handle(ctx context.Context, req rpcFrame) {
 
 	case "session/load", "session/resume":
 		sid := cmp.Or(str("sessionId"), str("session_id"))
-		sess, err := s.rt.Store.GetSession(ctx, sid)
+		sess, msgs, err := s.rt.LoadSession(ctx, sid)
 		if err != nil {
 			reply(nil, err)
 			return
 		}
-		msgs, _ := s.rt.Store.ListBranch(ctx, sid, "")
+
 		for _, m := range msgs {
 			if m.Role == protocol.RoleAssistant && m.Content != "" {
 				_ = s.send(rpcFrame{
@@ -205,7 +205,7 @@ func (s *Server) handle(ctx context.Context, req rpcFrame) {
 				})
 			}
 		}
-		reply(map[string]any{"sessionId": sess.ID, "mode": s.rt.Policy.SessionMode(str("sessionId"))}, nil)
+		reply(map[string]any{"sessionId": sess.ID, "mode": s.rt.Policy.SessionMode(sess.ID)}, nil)
 
 	case "session/set_mode":
 		mode := cmp.Or(str("modeId"), str("mode"))

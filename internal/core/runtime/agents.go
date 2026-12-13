@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/zhimoe/goru/internal/core/engine"
 	"github.com/zhimoe/goru/internal/protocol"
 	"github.com/zhimoe/goru/internal/store"
 )
@@ -53,7 +54,7 @@ func (r *Runtime) StopAgent(ctx context.Context, parentID, childID string) (bool
 	if err := r.validateAgent(ctx, parentID, childID); err != nil {
 		return false, err
 	}
-	return r.Engine.Cancel(childID), nil
+	return r.cancelAgent(childID), nil
 }
 
 // SteerAgent injects a steering instruction into a running child agent.
@@ -67,13 +68,14 @@ func (r *Runtime) SteerAgent(ctx context.Context, parentID, childID, instruction
 	if !r.Engine.Running(childID) {
 		return errors.New("agent is not running")
 	}
-	r.Engine.Steer(childID, instruction)
-	return nil
+	return r.Engine.QueueSteer(ctx, childID, instruction)
 }
 
 // AgentRunning reports whether a child session currently has a running turn.
 func (r *Runtime) AgentRunning(childID string) bool {
-	return r.Engine.Running(childID)
+	r.agentMu.Lock()
+	defer r.agentMu.Unlock()
+	return r.background[childID] != nil || r.Engine.Running(childID)
 }
 
 func (r *Runtime) validateAgent(ctx context.Context, parentID, childID string) error {
@@ -90,4 +92,43 @@ func (r *Runtime) validateAgent(ctx context.Context, parentID, childID string) e
 		return store.ErrNotFound
 	}
 	return nil
+}
+
+// Register cancellation before handing the ID to the caller. Close fences
+// registration with the same lock and waits for traces before closing stores.
+func (r *Runtime) startBackgroundAgent(child turnContext, in engine.TurnInput) error {
+	r.agentMu.Lock()
+	defer r.agentMu.Unlock()
+	if err := r.baseCtx.Err(); err != nil {
+		return err
+	}
+	if r.background == nil {
+		r.background = make(map[string]context.CancelFunc)
+	}
+	ctx, cancel := context.WithCancel(r.baseCtx)
+	r.background[in.SessionID] = cancel
+	// Parent transports can disappear as soon as the spawning turn returns.
+	child.approvalHook, child.askHook = nil, nil
+	in.ApprovalHook, in.AskHook = nil, nil
+	r.agentWG.Go(func() {
+		defer func() {
+			cancel()
+			r.agentMu.Lock()
+			delete(r.background, in.SessionID)
+			r.agentMu.Unlock()
+		}()
+		_, _ = r.Engine.RunTurn(withTurnContext(ctx, child), in, nil)
+	})
+	return nil
+}
+
+func (r *Runtime) cancelAgent(id string) bool {
+	r.agentMu.Lock()
+	cancel := r.background[id]
+	r.agentMu.Unlock()
+	if cancel != nil {
+		cancel()
+		return true
+	}
+	return r.Engine.Cancel(id)
 }

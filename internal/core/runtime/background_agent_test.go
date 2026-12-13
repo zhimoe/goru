@@ -52,7 +52,7 @@ func TestBackgroundSubagentLifecycle(t *testing.T) {
 	}
 	defer rt.Close()
 
-	if _, err := rt.RunTurn(t.Context(), engine.TurnInput{SessionID: "parent", Prompt: "parent task"}, nil); err != nil {
+	if _, err := rt.RunTurn(t.Context(), engine.TurnInput{SessionID: "parent", Prompt: "parent task", ApprovalMode: "plan"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	agents, err := rt.ListAgents(t.Context(), "parent")
@@ -60,6 +60,9 @@ func TestBackgroundSubagentLifecycle(t *testing.T) {
 		t.Fatalf("agents = %+v, %v", agents, err)
 	}
 	childID := agents[0].ID
+	if agents[0].PermissionMode != "plan" {
+		t.Errorf("background child inherited %q", agents[0].PermissionMode)
+	}
 	deadline := time.Now().Add(3 * time.Second)
 	var report string
 	for time.Now().Before(deadline) {
@@ -80,5 +83,47 @@ func TestBackgroundSubagentLifecycle(t *testing.T) {
 	}
 	if report == "" {
 		t.Fatal("background child did not produce a report")
+	}
+}
+
+type blockingChild struct {
+	backgroundProvider
+	started, finished chan struct{}
+}
+
+func (p *blockingChild) Stream(ctx context.Context, req llm.Request, emit func(llm.Delta)) (llm.Response, error) {
+	if strings.Contains(req.System, "Permission mode: plan") && req.Messages[len(req.Messages)-1].Content == "child task" {
+		close(p.started)
+		<-ctx.Done()
+		close(p.finished)
+		return llm.Response{}, ctx.Err()
+	}
+	return p.backgroundProvider.Stream(ctx, req, emit)
+}
+
+func TestCloseWaitsForBackgroundAgent(t *testing.T) {
+	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
+	provider := &blockingChild{started: make(chan struct{}), finished: make(chan struct{})}
+	rt, err := New(t.Context(), Options{Workspace: t.TempDir(), InMemoryStore: true, DisableMCP: true, ApprovalMode: "yolo", CustomProvider: provider})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.RunTurn(t.Context(), engine.TurnInput{SessionID: "parent", Prompt: "parent task", ApprovalMode: "plan"}, nil); err != nil {
+		rt.Close()
+		t.Fatal(err)
+	}
+	select {
+	case <-provider.started:
+	case <-time.After(3 * time.Second):
+		rt.Close()
+		t.Fatal("child did not start in plan mode")
+	}
+	if err := rt.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-provider.finished:
+	default:
+		t.Fatal("runtime closed before child exited")
 	}
 }

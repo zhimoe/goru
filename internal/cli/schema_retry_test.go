@@ -39,3 +39,39 @@ func TestSchemaRetry(t *testing.T) {
 		t.Errorf("%d %d %s %s", rc, calls.Load(), out.String(), fail.String())
 	}
 }
+
+func TestHeadlessResumeApproval(t *testing.T) {
+	t.Setenv("GORU_DATA_DIR", t.TempDir())
+	dir := t.TempDir()
+	t.Setenv("GORU_CONFIG_DIR", dir)
+	t.Setenv("DEEPSEEK_API_KEY", "fixture-key")
+	modes := make(chan string, 3)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mode := "unknown"
+		for _, v := range []string{"plan", "ask", "yolo"} {
+			if bytes.Contains(b, []byte("Permission mode: "+v)) {
+				mode = v
+			}
+		}
+		modes <- mode
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\ndata: [DONE]\n")
+	}))
+	defer srv.Close()
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"profiles":{"deepseek":{"base_url":"`+srv.URL+`"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ flag, want string }{{"yolo", "yolo"}, {"plan", "plan"}, {"", "yolo"}} {
+		args := []string{"-p", "hello", "--session", "resume", "--workspace", dir, "--no-mcp"}
+		if tc.flag != "" {
+			args = append(args, "--approval", tc.flag)
+		}
+		var fail bytes.Buffer
+		if rc := Run(args, strings.NewReader(""), io.Discard, &fail); rc != 0 {
+			t.Fatal(rc, fail.String())
+		}
+		if got := <-modes; got != tc.want {
+			t.Fatalf("approval %q: got %s, want %s", tc.flag, got, tc.want)
+		}
+	}
+}
