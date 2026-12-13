@@ -51,7 +51,11 @@ func (e *Engine) Journal(ctx context.Context, sid string, changes []workspace.Ch
 			if len(change.After.Data) > workspace.MaxFileBytes {
 				return fmt.Errorf("snapshot too large: %s", change.Path)
 			}
-			snap.AfterHash = store.HashBytes(change.After.Data)
+			hash, err := e.store.PutBlob(ctx, change.After.Data)
+			if err != nil {
+				return fmt.Errorf("persist after-image: %w", err)
+			}
+			snap.AfterHash = hash
 		}
 		snaps = append(snaps, snap)
 		ids = append(ids, snap.ID)
@@ -197,4 +201,132 @@ func (e *Engine) Rewind(ctx context.Context, sessionID, targetMsgID string) (int
 	sess.HeadEventID = targetMsgID
 	sess.UpdatedAt = time.Now().UTC()
 	return restored, e.store.UpdateSession(ctx, sess)
+}
+
+// PreviewRewind inspects the workspace and snapshots without modifying disk or
+// session state, reporting which files would be restored/deleted and any conflicts.
+func (e *Engine) PreviewRewind(ctx context.Context, sessionID, targetMsgID string) (protocol.RewindPreview, error) {
+	preview := protocol.RewindPreview{
+		SessionID:       sessionID,
+		TargetMessageID: targetMsgID,
+		Files:           []protocol.RewindFilePreview{},
+		Note:            "Shell commands and external side effects cannot be reverted by session rewind.",
+	}
+	sess, err := e.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return preview, err
+	}
+	if config.IsReadOnlyMode(sess.PermissionMode) || config.IsReadOnlyMode(e.policy.SessionMode(sessionID)) {
+		preview.Reason = "plan mode is read-only; exit plan mode before rewinding"
+		return preview, nil
+	}
+	branch, err := e.store.ListBranch(ctx, sessionID, sess.HeadEventID)
+	if err != nil {
+		return preview, err
+	}
+	targetIdx := slices.IndexFunc(branch, func(m protocol.Message) bool { return m.ID == targetMsgID })
+	if targetIdx < 0 {
+		return preview, fmt.Errorf("message %q not found on current branch", targetMsgID)
+	}
+	undoMsgIDs := make(map[string]bool)
+	for _, m := range branch[targetIdx+1:] {
+		undoMsgIDs[m.ID] = true
+	}
+	snaps, err := e.store.ListFileSnapshots(ctx, sessionID)
+	if err != nil {
+		return preview, err
+	}
+	var steps []protocol.FileSnapshot
+	for i := len(snaps) - 1; i >= 0; i-- {
+		sn := snaps[i]
+		if sn.Pending || !undoMsgIDs[sn.MessageID] {
+			continue
+		}
+		steps = append(steps, sn)
+	}
+
+	root, err := os.OpenRoot(e.cfg.Workspace)
+	if err != nil {
+		return preview, err
+	}
+	defer func() { _ = root.Close() }()
+
+	oldest := map[string]protocol.FileSnapshot{}
+	diverged := map[string]string{}
+	for _, sn := range steps {
+		if later, ok := oldest[sn.Path]; ok && (sn.AfterHash != "" || !sn.AfterExist) && (later.BeforeExist != sn.AfterExist || later.BeforeHash != sn.AfterHash) {
+			diverged[sn.Path] = "history diverged"
+		}
+		oldest[sn.Path] = sn
+	}
+
+	canRewind := true
+	seen := map[string]bool{}
+	for _, last := range steps {
+		if seen[last.Path] {
+			continue
+		}
+		seen[last.Path] = true
+		first := oldest[last.Path]
+		fp := protocol.RewindFilePreview{Path: last.Path, Action: "restore"}
+		if !first.BeforeExist {
+			fp.Action = "delete"
+		}
+		if reason, ok := diverged[last.Path]; ok {
+			fp.Conflict = true
+			fp.Reason = reason
+			canRewind = false
+			preview.Files = append(preview.Files, fp)
+			continue
+		}
+		if first.BeforeExist {
+			if first.BeforeHash == "" {
+				fp.Conflict = true
+				fp.Reason = "before-image snapshot unavailable"
+				canRewind = false
+				preview.Files = append(preview.Files, fp)
+				continue
+			}
+			if _, err := e.store.GetBlob(ctx, first.BeforeHash); err != nil {
+				fp.Conflict = true
+				fp.Reason = "missing before-image blob"
+				canRewind = false
+				preview.Files = append(preview.Files, fp)
+				continue
+			}
+		}
+		rel, err := workspace.Relative(e.cfg.Workspace, last.Path)
+		if err != nil {
+			fp.Conflict = true
+			fp.Reason = err.Error()
+			canRewind = false
+			preview.Files = append(preview.Files, fp)
+			continue
+		}
+		current, err := workspace.Read(root, rel)
+		if err != nil {
+			fp.Conflict = true
+			fp.Reason = err.Error()
+			canRewind = false
+			preview.Files = append(preview.Files, fp)
+			continue
+		}
+		hash := ""
+		if current.Exists {
+			hash = store.HashBytes(current.Data)
+		}
+		if current.Exists == first.BeforeExist && hash == first.BeforeHash && (first.BeforeMode == nil || uint32(current.Mode) == *first.BeforeMode) {
+			fp.Action = "unchanged"
+		} else if (!last.AfterExist || last.AfterHash != "") && (current.Exists != last.AfterExist || hash != last.AfterHash) {
+			fp.Conflict = true
+			fp.Reason = "changed outside this turn"
+			canRewind = false
+		}
+		preview.Files = append(preview.Files, fp)
+	}
+	preview.CanRewind = canRewind
+	if !canRewind && preview.Reason == "" {
+		preview.Reason = "one or more files have rewind conflicts"
+	}
+	return preview, nil
 }

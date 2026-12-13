@@ -16,8 +16,15 @@ func TestNativeBoundary(t *testing.T) {
 	}
 	s := New(ws, defaults)
 	if runtime.GOOS == "windows" {
+		if st := s.Detect(); st.Backend != "none" || st.Available {
+			t.Fatalf("expected windows backend=none available=false, got %+v", st)
+		}
+		if _, err := s.Command(t.Context(), "cmd", "/c", "echo ok"); err != nil {
+			t.Fatalf("expected windows without NoNetwork to degrade gracefully (aligned with Pi): %v", err)
+		}
+		s.Cfg.NoNetwork = true
 		if _, err := s.Command(t.Context(), "cmd", "/c", "echo unsafe"); err == nil {
-			t.Fatal("missing enforcement")
+			t.Fatal("expected windows NoNetwork=true to reject")
 		}
 		return
 	}

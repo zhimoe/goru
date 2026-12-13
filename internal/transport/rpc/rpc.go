@@ -2,9 +2,11 @@ package rpc
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -14,7 +16,9 @@ import (
 
 	"github.com/zhimoe/goru/internal/core/engine"
 	"github.com/zhimoe/goru/internal/core/runtime"
+	"github.com/zhimoe/goru/internal/core/sessionbus"
 	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/goru/internal/store"
 )
 
 type jsonRPCMessage struct {
@@ -32,11 +36,12 @@ type jsonRPCError struct {
 	Message string `json:"message"`
 }
 
-// Server serves bidirectional JSON-RPC 2.0 over stdio for Python SDK and subprocess embedding.
+// Server serves bidirectional JSON-RPC 2.0 over stdio for desktop hosts, Python SDK, and subprocess embedding.
 type Server struct {
 	rt      *runtime.Runtime
 	in      io.Reader
 	out     io.Writer
+	bus     *sessionbus.Bus
 	writeMu sync.Mutex
 
 	pendingMu sync.Mutex
@@ -45,10 +50,15 @@ type Server struct {
 }
 
 func NewServer(rt *runtime.Runtime, in io.Reader, out io.Writer) *Server {
+	var st store.Store
+	if rt != nil {
+		st = rt.Store
+	}
 	return &Server{
 		rt:      rt,
 		in:      in,
 		out:     out,
+		bus:     sessionbus.New(context.Background(), st),
 		pending: make(map[string]chan jsonRPCMessage),
 	}
 }
@@ -63,6 +73,19 @@ func (s *Server) send(msg jsonRPCMessage) error {
 	defer s.writeMu.Unlock()
 	_, err = fmt.Fprintln(s.out, string(b))
 	return err
+}
+
+func (s *Server) sendEvent(ev protocol.Event) {
+	_ = s.send(jsonRPCMessage{
+		Method: "event",
+		Params: map[string]any{"event": ev},
+	})
+}
+
+func (s *Server) publishEvent(sid string, ev protocol.Event) protocol.Event {
+	published := s.bus.For(sid).Publish(ev)
+	s.sendEvent(published)
+	return published
 }
 
 func (s *Server) callClient(ctx context.Context, method string, params map[string]any) (jsonRPCMessage, error) {
@@ -92,6 +115,48 @@ func (s *Server) callClient(ctx context.Context, method string, params map[strin
 func (s *Server) Serve(ctx context.Context) error {
 	conn, cancel := context.WithCancel(ctx)
 	defer cancel()
+	defer s.bus.Clear()
+
+	if a := s.rt.Auditor; a != nil {
+		prevOnEvent := a.OnEvent
+		prevOnError := a.OnError
+		publishAudit := func(ev protocol.AuditEvent, status string) {
+			s.sendEvent(protocol.Event{
+				SessionID: ev.SessionID,
+				TurnID:    ev.TurnID,
+				Timestamp: ev.Timestamp,
+				Type:      protocol.EventAudit,
+				Payload: map[string]any{
+					"id":           ev.ID,
+					"category":     ev.Category,
+					"action":       ev.Action,
+					"outcome":      status,
+					"risk_level":   ev.RiskLevel,
+					"actor":        ev.Actor,
+					"target":       ev.Target,
+					"sandbox_mode": ev.SandboxMode,
+					"details":      ev.Details,
+				},
+			})
+		}
+		a.OnEvent = func(ev protocol.AuditEvent) {
+			if prevOnEvent != nil {
+				prevOnEvent(ev)
+			}
+			publishAudit(ev, ev.Outcome)
+		}
+		a.OnError = func(ev protocol.AuditEvent, err error) {
+			if prevOnError != nil {
+				prevOnError(ev, err)
+			}
+			publishAudit(ev, "audit_error")
+		}
+		defer func() {
+			a.OnEvent = prevOnEvent
+			a.OnError = prevOnError
+		}()
+	}
+
 	scanner := bufio.NewScanner(s.in)
 	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
 
@@ -156,28 +221,150 @@ func (s *Server) handleRequest(ctx context.Context, req jsonRPCMessage) {
 		v, _ := p[k].(string)
 		return v
 	}
+	boolParam := func(k string) bool {
+		v, _ := p[k].(bool)
+		return v
+	}
+	intParam := func(k string) int {
+		switch v := p[k].(type) {
+		case float64:
+			return int(v)
+		case int64:
+			return int(v)
+		case int:
+			return v
+		default:
+			return 0
+		}
+	}
+	int64Param := func(k string) int64 {
+		switch v := p[k].(type) {
+		case float64:
+			return int64(v)
+		case int64:
+			return v
+		case int:
+			return int64(v)
+		default:
+			return 0
+		}
+	}
 
 	switch req.Method {
-	case "initialize":
-		prov, model := s.rt.Engine.ActiveModel()
-		reply(map[string]any{
-			"name":     "goru",
-			"version":  "2.0.0",
-			"provider": prov,
-			"model":    model,
-		}, nil)
+	case "initialize", "capabilities":
+		reply(s.rt.Capabilities(), nil)
+
+	case "models.list":
+		reply(s.rt.ModelsCatalog(str("session_id")), nil)
 
 	case "session.create":
 		sess, err := s.rt.Engine.EnsureSession(ctx, str("session_id"), str("title"), "", "")
 		reply(sess, err)
 
 	case "session.list":
-		list, err := s.rt.Store.ListSessions(ctx, 50)
+		list, err := s.rt.ListSessionsFiltered(ctx, intParam("limit"), boolParam("include_subagents"))
 		reply(map[string]any{"sessions": list}, err)
 
+	case "session.rename":
+		sid := str("session_id")
+		if err := s.rt.RenameSession(ctx, sid, str("title")); err != nil {
+			reply(nil, err)
+			return
+		}
+		sess, err := s.rt.Store.GetSession(ctx, sid)
+		reply(map[string]any{"session": sess}, err)
+
+	case "session.delete":
+		sid := str("session_id")
+		err := s.bus.CloseSession(sid, func() error {
+			return s.rt.DeleteSession(ctx, sid)
+		})
+		reply(map[string]any{"ok": err == nil}, err)
+
+	case "session.mode":
+		mode, err := s.rt.SetSessionMode(ctx, str("session_id"), str("mode"))
+		reply(map[string]any{"mode": mode}, err)
+
+	case "session.effort":
+		level, err := s.rt.SetThinkingLevel(str("session_id"), str("level"))
+		reply(map[string]any{"level": level}, err)
+
+	case "session.usage":
+		usage, turns, err := s.rt.SessionUsage(ctx, str("session_id"))
+		reply(map[string]any{"usage": usage, "turns": turns}, err)
+
+	case "session.search":
+		hits, err := s.rt.Store.SearchMessages(ctx, str("query"), intParam("limit"))
+		if hits == nil {
+			hits = []protocol.SearchHit{}
+		}
+		reply(map[string]any{"hits": hits}, err)
+
+	case "session.changes":
+		snaps, err := s.rt.SessionChanges(ctx, str("session_id"), str("message_id"))
+		reply(map[string]any{"changes": snaps}, err)
+
+	case "session.diff":
+		diff, err := s.rt.SessionDiff(ctx, str("session_id"), str("message_id"), intParam("max_preview_bytes"))
+		reply(diff, err)
+
+	case "session.rewind_preview":
+		preview, err := s.rt.PreviewRewind(ctx, str("session_id"), str("message_id"))
+		reply(preview, err)
+
+	case "session.export":
+		content, err := s.rt.ExportSession(ctx, str("session_id"), str("format"))
+		reply(map[string]any{"content": content, "format": cmp.Or(str("format"), "markdown")}, err)
+
 	case "session.history":
-		msgs, err := s.rt.Store.ListBranch(ctx, str("session_id"), "")
-		reply(map[string]any{"messages": msgs}, err)
+		sid := str("session_id")
+		broker := s.bus.For(sid)
+		broker.Lock()
+		msgs, err := s.rt.Store.ListBranch(ctx, sid, "")
+		lastSeq := broker.LastSeqLocked()
+		draft := broker.DraftLocked()
+		if len(msgs) > 0 && msgs[len(msgs)-1].Role == protocol.RoleAssistant {
+			draft = ""
+		}
+		broker.Unlock()
+		reply(map[string]any{"messages": msgs, "last_seq": lastSeq, "draft": draft}, err)
+
+	case "session.state":
+		sid := str("session_id")
+		if _, err := s.rt.Store.GetSession(ctx, sid); err != nil {
+			reply(nil, err)
+			return
+		}
+		state := s.bus.For(sid).State()
+		prov, model := s.rt.Engine.SessionModel(sid)
+		state.Provider = prov
+		state.Model = model
+		state.ThinkingLevel = s.rt.ThinkingLevel(sid)
+		state.Mode = s.rt.Policy.SessionMode(sid)
+		if steering, followUp, err := s.rt.ListQueue(ctx, sid); err == nil {
+			state.Steering = steering
+			state.FollowUp = followUp
+			state.PendingQueueCount = len(steering) + len(followUp)
+		}
+		if traces, err := s.rt.Store.ListTraces(ctx, sid, 1); err == nil && len(traces) > 0 {
+			tr := traces[0]
+			state.LastTurn = &sessionbus.TurnSummary{TurnID: tr.TurnID, StopReason: tr.StopReason, FinishedAt: tr.FinishedAt, DurationMS: tr.DurationMS}
+		}
+		if run, err := s.rt.Store.GetTurnRun(ctx, sid, ""); err == nil {
+			if run.Status == protocol.TurnRunRunning && !state.Busy {
+				run.Status = protocol.TurnRunInterrupted
+			}
+			state.LatestRun = &run
+		}
+		reply(state, nil)
+
+	case "session.events":
+		sid := str("session_id")
+		events, lastSeq, resync := s.bus.For(sid).EventsAfter(ctx, int64Param("from_seq"))
+		if events == nil {
+			events = []protocol.Event{}
+		}
+		reply(map[string]any{"events": events, "last_seq": lastSeq, "resync_required": resync}, nil)
 
 	case "turn.run":
 		sid := str("session_id")
@@ -189,62 +376,66 @@ func (s *Server) handleRequest(ctx context.Context, req jsonRPCMessage) {
 			reply(nil, err)
 			return
 		}
-		approvalHook := protocol.ApprovalHookFunc(func(aCtx context.Context, aReq protocol.ApprovalRequest) (protocol.ApprovalDecision, error) {
-			resp, err := s.callClient(aCtx, "approval.request", map[string]any{
-				"approval_id": aReq.ID,
-				"session_id":  aReq.SessionID,
-				"tool_name":   aReq.ToolName,
-				"risk_level":  aReq.RiskLevel,
-				"summary":     aReq.Summary,
-				"diff":        aReq.Diff,
-				"args":        aReq.Args,
-			})
-			if err != nil {
-				return protocol.ApprovalDecision{Approved: false, Reason: err.Error()}, err
-			}
-			m, _ := resp.Result.(map[string]any)
-			approved, _ := m["approved"].(bool)
-			always, _ := m["always_allow"].(bool)
-			reason, _ := m["reason"].(string)
-			return protocol.ApprovalDecision{Approved: approved, AlwaysAllow: always, Reason: reason}, nil
-		})
-		askHook := protocol.AskHookFunc(func(aCtx context.Context, aReq protocol.AskRequest) (protocol.AskResponse, error) {
-			resp, err := s.callClient(aCtx, "ask.request", map[string]any{
-				"ask_id":     aReq.ID,
-				"session_id": aReq.SessionID,
-				"question":   aReq.Question,
-				"options":    aReq.Options,
-			})
-			if err != nil {
-				return protocol.AskResponse{}, err
-			}
-			m, _ := resp.Result.(map[string]any)
-			ans, _ := m["answer"].(string)
-			return protocol.AskResponse{Answer: ans}, nil
-		})
-
-		trace, err := s.rt.RunTurn(ctx, engine.TurnInput{
-			SessionID:    sid,
-			OutputSchema: engine.SchemaText(req.Params["output_schema"]), Prompt: str("prompt"), Images: images,
-			ApprovalHook: approvalHook,
-			AskHook:      askHook,
-		}, func(ev protocol.Event) {
-			_ = s.send(jsonRPCMessage{
-				Method: "event",
-				Params: map[string]any{"event": ev},
-			})
-		})
+		trace, err := s.runTurnLoop(ctx, sid, str("prompt"), engine.SchemaText(req.Params["output_schema"]), images)
 		reply(map[string]any{"session_id": sid, "trace": trace}, err)
 
 	case "turn.steer":
-		if err := s.rt.Engine.QueueSteer(ctx, str("session_id"), str("instruction")); err != nil {
+		sid := str("session_id")
+		text := cmp.Or(str("instruction"), str("text"))
+		item, err := s.rt.QueueSteer(ctx, sid, text)
+		if err != nil {
 			reply(nil, err)
 			return
 		}
-		reply(map[string]any{"ok": true}, nil)
+		s.publishEvent(sid, protocol.Event{SessionID: sid, Type: protocol.EventQueueUpdate, Payload: s.rt.QueueUpdatePayload(ctx, sid)})
+		reply(map[string]any{"ok": true, "item": item}, nil)
+
+	case "turn.followup":
+		sid := str("session_id")
+		text := cmp.Or(str("prompt"), str("text"))
+		images, err := rpcImages(p["images"])
+		if err != nil {
+			reply(nil, err)
+			return
+		}
+		item, err := s.rt.QueueFollowUp(ctx, sid, text, images)
+		if err != nil {
+			reply(nil, err)
+			return
+		}
+		s.publishEvent(sid, protocol.Event{SessionID: sid, Type: protocol.EventQueueUpdate, Payload: s.rt.QueueUpdatePayload(ctx, sid)})
+		reply(map[string]any{"ok": true, "item": item}, nil)
+
+	case "queue.list":
+		sid := str("session_id")
+		steering, followUp, err := s.rt.ListQueue(ctx, sid)
+		reply(map[string]any{"steering": steering, "followup": followUp}, err)
+
+	case "queue.remove":
+		sid := str("session_id")
+		removed, err := s.rt.RemoveQueued(ctx, sid, str("id"))
+		if err == nil && removed {
+			s.publishEvent(sid, protocol.Event{SessionID: sid, Type: protocol.EventQueueUpdate, Payload: s.rt.QueueUpdatePayload(ctx, sid)})
+		}
+		reply(map[string]any{"removed": removed}, err)
+
+	case "queue.clear":
+		sid := str("session_id")
+		err := s.rt.ClearQueue(ctx, sid)
+		if err == nil {
+			s.publishEvent(sid, protocol.Event{SessionID: sid, Type: protocol.EventQueueUpdate, Payload: s.rt.QueueUpdatePayload(ctx, sid)})
+		}
+		reply(map[string]any{"ok": err == nil}, err)
 
 	case "turn.cancel":
-		ok := s.rt.Engine.Cancel(str("session_id"))
+		sid := str("session_id")
+		ok := false
+		if broker := s.bus.Get(sid); broker != nil && broker.Cancel() {
+			ok = true
+		}
+		if s.rt.Engine.Cancel(sid) {
+			ok = true
+		}
 		reply(map[string]any{"cancelled": ok}, nil)
 
 	case "session.compact":
@@ -263,8 +454,40 @@ func (s *Server) handleRequest(ctx context.Context, req jsonRPCMessage) {
 		err := s.rt.SwitchSessionModel(str("session_id"), str("provider"), str("model"))
 		reply(map[string]any{"ok": err == nil}, err)
 
+	case "skills.list":
+		reply(map[string]any{"skills": s.rt.ListSkills()}, nil)
+
+	case "mcp.status":
+		reply(map[string]any{"servers": s.rt.MCP.Status()}, nil)
+
+	case "mcp.reload":
+		reply(map[string]any{"servers": s.rt.MCP.Reload(ctx)}, nil)
+
+	case "plugins.list":
+		reply(map[string]any{"plugins": s.rt.Plugins.List()}, nil)
+
+	case "agents.list":
+		agents, err := s.rt.ListAgents(ctx, str("session_id"))
+		reply(map[string]any{"agents": agents}, err)
+
+	case "agents.report":
+		sess, msgs, err := s.rt.AgentReport(ctx, str("session_id"), str("agent_id"))
+		reply(map[string]any{"session": sess, "messages": msgs}, err)
+
+	case "agents.steer":
+		err := s.rt.SteerAgent(ctx, str("session_id"), str("agent_id"), cmp.Or(str("instruction"), str("text")))
+		reply(map[string]any{"ok": err == nil}, err)
+
+	case "agents.stop":
+		stopped, err := s.rt.StopAgent(ctx, str("session_id"), str("agent_id"))
+		reply(map[string]any{"stopped": stopped}, err)
+
 	case "audit.list":
-		audits, err := s.rt.Store.ListAudit(ctx, str("session_id"), 100)
+		limit := intParam("limit")
+		if limit <= 0 {
+			limit = 100
+		}
+		audits, err := s.rt.Store.ListAudit(ctx, str("session_id"), limit)
 		reply(map[string]any{"audit_events": audits}, err)
 
 	case "doctor":
@@ -273,6 +496,179 @@ func (s *Server) handleRequest(ctx context.Context, req jsonRPCMessage) {
 	default:
 		reply(nil, fmt.Errorf("unknown method %q", req.Method))
 	}
+}
+
+func (s *Server) runTurnLoop(ctx context.Context, sid, prompt, outputSchema string, images []protocol.ImageAttachment) (protocol.TurnTrace, error) {
+	curPrompt := prompt
+	curSchema := outputSchema
+	curImages := images
+	var lastTrace protocol.TurnTrace
+	for {
+		trace, err := s.runSingleTurn(ctx, sid, curPrompt, curSchema, curImages)
+		lastTrace = trace
+		if err != nil || ctx.Err() != nil {
+			return lastTrace, err
+		}
+		next, ok, popErr := s.rt.PopFollowUp(ctx, sid)
+		if popErr != nil || !ok {
+			return lastTrace, nil
+		}
+		s.publishEvent(sid, protocol.Event{
+			SessionID: sid,
+			Type:      protocol.EventQueueUpdate,
+			Payload:   s.rt.QueueUpdatePayload(ctx, sid),
+		})
+		curPrompt = next.Text
+		curSchema = ""
+		curImages = next.Images
+	}
+}
+
+func (s *Server) runSingleTurn(ctx context.Context, sid, prompt, outputSchema string, images []protocol.ImageAttachment) (protocol.TurnTrace, error) {
+	broker := s.bus.For(sid)
+	turnID := uuid.New().String()
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	broker.Lock()
+	if broker.ClosedLocked() {
+		broker.Unlock()
+		return protocol.TurnTrace{}, errors.New("session closed")
+	}
+	if broker.ActiveTurnLocked() != "" {
+		broker.Unlock()
+		return protocol.TurnTrace{}, engine.ErrSessionBusy
+	}
+	broker.SetTurnLocked(turnID, cancel)
+	broker.Unlock()
+
+	defer func() {
+		broker.Lock()
+		if broker.ActiveTurnLocked() == turnID {
+			broker.ClearTurnLocked()
+		}
+		broker.Unlock()
+	}()
+
+	approvalHook := protocol.ApprovalHookFunc(func(aCtx context.Context, aReq protocol.ApprovalRequest) (decision protocol.ApprovalDecision, err error) {
+		payload := map[string]any{
+			"approval_id": aReq.ID,
+			"session_id":  aReq.SessionID,
+			"turn_id":     cmp.Or(aReq.TurnID, turnID),
+			"tool_name":   aReq.ToolName,
+			"risk_level":  aReq.RiskLevel,
+			"summary":     aReq.Summary,
+			"diff":        aReq.Diff,
+			"args":        aReq.Args,
+		}
+		if s.rt.Redactor != nil {
+			payload = s.rt.Redactor.RedactMap(payload)
+		}
+		pub := broker.PublishPending(aReq.ID, protocol.Event{
+			SessionID: sid,
+			TurnID:    cmp.Or(aReq.TurnID, turnID),
+			Type:      protocol.EventApprovalRequired,
+			Payload:   payload,
+		})
+		s.sendEvent(pub)
+		defer func() {
+			resolved := broker.ResolvePending(aReq.ID, protocol.Event{
+				SessionID: sid,
+				TurnID:    cmp.Or(aReq.TurnID, turnID),
+				Type:      protocol.EventApprovalResolved,
+				Payload: map[string]any{
+					"approval_id": aReq.ID,
+					"approved":    err == nil && decision.Approved,
+					"always":      decision.AlwaysAllow,
+				},
+			})
+			s.sendEvent(resolved)
+		}()
+		resp, err := s.callClient(aCtx, "approval.request", payload)
+		if err != nil {
+			return protocol.ApprovalDecision{Approved: false, Reason: err.Error()}, err
+		}
+		m, _ := resp.Result.(map[string]any)
+		approved, _ := m["approved"].(bool)
+		always, _ := m["always_allow"].(bool)
+		reason, _ := m["reason"].(string)
+		return protocol.ApprovalDecision{Approved: approved, AlwaysAllow: always, Reason: reason}, nil
+	})
+
+	askHook := protocol.AskHookFunc(func(aCtx context.Context, aReq protocol.AskRequest) (answer protocol.AskResponse, err error) {
+		payload := map[string]any{
+			"ask_id":      aReq.ID,
+			"session_id":  aReq.SessionID,
+			"turn_id":     turnID,
+			"question":    aReq.Question,
+			"options":     aReq.Options,
+			"multiple":    aReq.Multiple,
+			"allow_other": aReq.AllowOther,
+			"questions":   aReq.Questions,
+		}
+		if s.rt.Redactor != nil {
+			payload = s.rt.Redactor.RedactMap(payload)
+		}
+		pub := broker.PublishPending(aReq.ID, protocol.Event{
+			SessionID: sid,
+			TurnID:    turnID,
+			Type:      protocol.EventAskRequired,
+			Payload:   payload,
+		})
+		s.sendEvent(pub)
+		defer func() {
+			resolved := broker.ResolvePending(aReq.ID, protocol.Event{
+				SessionID: sid,
+				TurnID:    turnID,
+				Type:      protocol.EventAskResolved,
+				Payload: map[string]any{
+					"ask_id":    aReq.ID,
+					"cancelled": err != nil || answer.Cancelled,
+				},
+			})
+			s.sendEvent(resolved)
+		}()
+		resp, err := s.callClient(aCtx, "ask.request", payload)
+		if err != nil {
+			return protocol.AskResponse{Cancelled: true}, err
+		}
+		return parseAskClientResult(resp.Result), nil
+	})
+
+	trace, err := s.rt.RunTurn(runCtx, engine.TurnInput{
+		SessionID:    sid,
+		TurnID:       turnID,
+		OutputSchema: outputSchema,
+		Prompt:       prompt,
+		Images:       images,
+		ApprovalHook: approvalHook,
+		AskHook:      askHook,
+	}, func(ev protocol.Event) {
+		switch ev.Type {
+		case protocol.EventApprovalRequired, protocol.EventApprovalResolved:
+			return
+		}
+		published := broker.Publish(ev)
+		s.sendEvent(published)
+	})
+	return trace, err
+}
+
+func parseAskClientResult(raw any) protocol.AskResponse {
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return protocol.AskResponse{}
+	}
+	var resp protocol.AskResponse
+	resp.Answer, _ = m["answer"].(string)
+	resp.Cancelled, _ = m["cancelled"].(bool)
+	if list, ok := m["answers"].([]any); ok && len(list) > 0 {
+		b, err := json.Marshal(list)
+		if err == nil {
+			_ = json.Unmarshal(b, &resp.Answers)
+		}
+	}
+	return resp
 }
 
 func rpcImages(v any) ([]protocol.ImageAttachment, error) {

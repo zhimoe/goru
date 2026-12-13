@@ -200,8 +200,8 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 				return e.finishTurn(turnCtx, trace, send, err)
 			}
 		} else {
-			for _, text := range e.drainSteer(sess.ID) {
-				pending = append(pending, protocol.Message{ID: uuid.New().String(), Content: text})
+			for _, item := range e.drainSteer(sess.ID) {
+				pending = append(pending, protocol.Message{ID: item.ID, Content: item.Text})
 			}
 		}
 		for _, item := range pending {

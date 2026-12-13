@@ -182,6 +182,17 @@ func (s *SQLiteStore) RecoverJobs(ctx context.Context) (result []Job, err error)
 type SteerQueue interface {
 	QueueSteer(context.Context, string, string, string) error
 	PendingSteers(context.Context, string) ([]protocol.Message, error)
+	RemoveSteer(context.Context, string, string) (bool, error)
+	ClearSteers(context.Context, string) error
+}
+
+// FollowUpQueue persists post-turn follow-up prompts for a session.
+type FollowUpQueue interface {
+	EnqueueFollowUp(context.Context, protocol.QueuedPrompt) error
+	ListFollowUps(context.Context, string) ([]protocol.QueuedPrompt, error)
+	PopFollowUp(context.Context, string) (protocol.QueuedPrompt, bool, error)
+	RemoveFollowUp(context.Context, string, string) (bool, error)
+	ClearFollowUps(context.Context, string) error
 }
 
 func (s *SQLiteStore) QueueSteer(ctx context.Context, sid, id, text string) error {
@@ -213,4 +224,128 @@ func (s *SQLiteStore) PendingSteers(ctx context.Context, sid string) (result []p
 		list = append(list, msg)
 	}
 	return list, rows.Err()
+}
+
+func (s *SQLiteStore) RemoveSteer(ctx context.Context, sid, id string) (bool, error) {
+	if err := s.checkOwner(ctx, sid); err != nil {
+		return false, err
+	}
+	res, err := s.db.ExecContext(ctx, "DELETE FROM queued_steers WHERE session_id=? AND id=?", sid, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+func (s *SQLiteStore) ClearSteers(ctx context.Context, sid string) error {
+	if err := s.checkOwner(ctx, sid); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, "DELETE FROM queued_steers WHERE session_id=?", sid)
+	return err
+}
+
+func (s *SQLiteStore) EnqueueFollowUp(ctx context.Context, item protocol.QueuedPrompt) error {
+	if _, err := s.GetSession(ctx, item.SessionID); err != nil {
+		return err
+	}
+	var imgJSON string
+	if len(item.Images) > 0 {
+		b, err := json.Marshal(item.Images)
+		if err != nil {
+			return err
+		}
+		imgJSON = string(b)
+	}
+	_, err := s.db.ExecContext(ctx, "INSERT INTO queued_followups(id,session_id,prompt,images_json) VALUES(?,?,?,?)", item.ID, item.SessionID, item.Text, imgJSON)
+	return err
+}
+
+func (s *SQLiteStore) ListFollowUps(ctx context.Context, sid string) (out []protocol.QueuedPrompt, err error) {
+	if err := s.checkOwner(ctx, sid); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, "SELECT id,prompt,images_json FROM queued_followups WHERE session_id=? ORDER BY rowid", sid)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if e := rows.Close(); err == nil {
+			err = e
+		}
+	}()
+	for rows.Next() {
+		var item protocol.QueuedPrompt
+		var imgJSON string
+		if err := rows.Scan(&item.ID, &item.Text, &imgJSON); err != nil {
+			return nil, err
+		}
+		item.SessionID = sid
+		item.Kind = "followup"
+		if imgJSON != "" {
+			if err := json.Unmarshal([]byte(imgJSON), &item.Images); err != nil {
+				return nil, err
+			}
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) PopFollowUp(ctx context.Context, sid string) (item protocol.QueuedPrompt, ok bool, err error) {
+	if err := s.checkOwner(ctx, sid); err != nil {
+		return protocol.QueuedPrompt{}, false, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return protocol.QueuedPrompt{}, false, err
+	}
+	defer func() {
+		if e := tx.Rollback(); e != nil && !errors.Is(e, sql.ErrTxDone) {
+			err = errors.Join(err, e)
+		}
+	}()
+	var imgJSON string
+	err = tx.QueryRowContext(ctx, "SELECT id,prompt,images_json FROM queued_followups WHERE session_id=? ORDER BY rowid LIMIT 1", sid).Scan(&item.ID, &item.Text, &imgJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return protocol.QueuedPrompt{}, false, nil
+	}
+	if err != nil {
+		return protocol.QueuedPrompt{}, false, err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM queued_followups WHERE session_id=? AND id=?", sid, item.ID); err != nil {
+		return protocol.QueuedPrompt{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return protocol.QueuedPrompt{}, false, err
+	}
+	item.SessionID = sid
+	item.Kind = "followup"
+	if imgJSON != "" {
+		if err := json.Unmarshal([]byte(imgJSON), &item.Images); err != nil {
+			return protocol.QueuedPrompt{}, false, err
+		}
+	}
+	return item, true, nil
+}
+
+func (s *SQLiteStore) RemoveFollowUp(ctx context.Context, sid, id string) (bool, error) {
+	if err := s.checkOwner(ctx, sid); err != nil {
+		return false, err
+	}
+	res, err := s.db.ExecContext(ctx, "DELETE FROM queued_followups WHERE session_id=? AND id=?", sid, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+func (s *SQLiteStore) ClearFollowUps(ctx context.Context, sid string) error {
+	if err := s.checkOwner(ctx, sid); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, "DELETE FROM queued_followups WHERE session_id=?", sid)
+	return err
 }

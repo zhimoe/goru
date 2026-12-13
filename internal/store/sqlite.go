@@ -94,6 +94,8 @@ CREATE INDEX IF NOT EXISTS idx_turn_runs_session ON turn_runs(session_id, create
 CREATE TABLE IF NOT EXISTS session_events(session_id TEXT NOT NULL,seq INTEGER NOT NULL,event BLOB NOT NULL,PRIMARY KEY(session_id,seq));
 CREATE TABLE IF NOT EXISTS queued_steers(id TEXT PRIMARY KEY,session_id TEXT NOT NULL,instruction TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_steer_session ON queued_steers(session_id);
+CREATE TABLE IF NOT EXISTS queued_followups(id TEXT PRIMARY KEY,session_id TEXT NOT NULL,prompt TEXT NOT NULL,images_json TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS idx_followup_session ON queued_followups(session_id);
 CREATE TABLE IF NOT EXISTS turn_jobs(session_id TEXT PRIMARY KEY,turn_id TEXT UNIQUE NOT NULL,payload BLOB NOT NULL, owner TEXT NOT NULL DEFAULT '',lease INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS request_keys(session_id TEXT NOT NULL,request_key TEXT NOT NULL,digest TEXT NOT NULL,turn_id TEXT NOT NULL,PRIMARY KEY(session_id,request_key));
 CREATE TABLE IF NOT EXISTS audit_events (
@@ -160,6 +162,9 @@ func NewSQLite(dbPath string) (*SQLiteStore, error) {
 	}
 	if _, err := db.Exec(sqliteSchema); err != nil {
 		return nil, errors.Join(fmt.Errorf("migrate sqlite schema: %w", err), db.Close())
+	}
+	if err := migrateSearch(db); err != nil {
+		return nil, errors.Join(fmt.Errorf("migrate search index: %w", err), db.Close())
 	}
 	if err := migrateWorkspace(db); err != nil {
 		return nil, errors.Join(fmt.Errorf("migrate workspace: %w", err), db.Close())
@@ -345,6 +350,7 @@ func (s *SQLiteStore) DeleteSession(ctx context.Context, id string) (err error) 
 		`DELETE FROM traces WHERE session_id = ?`,
 		`DELETE FROM artifacts WHERE session_id = ?`,
 		`DELETE FROM queued_steers WHERE session_id = ?`,
+		`DELETE FROM queued_followups WHERE session_id = ?`,
 		`DELETE FROM turn_jobs WHERE session_id = ?`, `DELETE FROM request_keys WHERE session_id = ?`, `DELETE FROM session_events WHERE session_id = ?`,
 		`DELETE FROM turn_runs WHERE session_id = ?`,
 		`DELETE FROM sessions WHERE id = ?`,
@@ -352,6 +358,14 @@ func (s *SQLiteStore) DeleteSession(ctx context.Context, id string) (err error) 
 		if _, err := tx.ExecContext(ctx, q, id); err != nil {
 			return err
 		}
+	}
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM blobs WHERE hash NOT IN (
+			SELECT before_hash FROM file_snapshots WHERE before_hash != ''
+			UNION
+			SELECT after_hash FROM file_snapshots WHERE after_hash != ''
+		)`); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -807,4 +821,93 @@ func scanMessage(row scanner) (protocol.Message, error) {
 		}
 	}
 	return msg, nil
+}
+
+func migrateSearch(db *sql.DB) (err error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
+			err = errors.Join(err, rbErr)
+		}
+	}()
+	var exists bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='messages_fts')`).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		if _, err := tx.Exec(`
+CREATE VIRTUAL TABLE messages_fts USING fts5(content, thinking, content='messages', tokenize='trigram');
+CREATE TRIGGER messages_fts_insert AFTER INSERT ON messages BEGIN
+	INSERT INTO messages_fts(rowid, content, thinking) VALUES(new.rowid, new.content, new.thinking);
+END;
+CREATE TRIGGER messages_fts_delete AFTER DELETE ON messages BEGIN
+	INSERT INTO messages_fts(messages_fts, rowid, content, thinking) VALUES('delete', old.rowid, old.content, old.thinking);
+END;
+CREATE TRIGGER messages_fts_update AFTER UPDATE OF content, thinking ON messages BEGIN
+	INSERT INTO messages_fts(messages_fts, rowid, content, thinking) VALUES('delete', old.rowid, old.content, old.thinking);
+	INSERT INTO messages_fts(rowid, content, thinking) VALUES(new.rowid, new.content, new.thinking);
+END;
+INSERT INTO messages_fts(messages_fts) VALUES('rebuild');`); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// SearchMessages searches message content and thinking within the active workspace.
+// Queries of 3+ runes use the SQLite FTS5 trigram index; shorter queries fall back to substring scan.
+func (s *SQLiteStore) SearchMessages(ctx context.Context, q string, limit int) (out []protocol.SearchHit, err error) {
+	q = strings.TrimSpace(q)
+	if q == "" {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	query := `SELECT m.session_id, m.id, m.content, m.thinking, m.created_at
+	          FROM messages m JOIN sessions s ON m.session_id = s.id
+	          WHERE (?='' OR s.workspace=?)`
+	args := []any{s.workspace, s.workspace}
+	if len([]rune(q)) >= 3 {
+		query += ` AND m.rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)`
+		args = append(args, `"`+strings.ReplaceAll(q, `"`, `""`)+`"`)
+	}
+	rows, err := s.db.QueryContext(ctx, query+` ORDER BY m.created_at DESC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && err == nil {
+			err = closeErr
+		}
+	}()
+	seen := map[string]bool{}
+	for rows.Next() {
+		var sid, mid, content, thinking, created string
+		if err := rows.Scan(&sid, &mid, &content, &thinking, &created); err != nil {
+			return nil, err
+		}
+		if seen[sid] {
+			continue
+		}
+		snippet, ok := matchSnippet(q, content, thinking)
+		if !ok {
+			continue
+		}
+		ts, _ := time.Parse(time.RFC3339Nano, created)
+		seen[sid] = true
+		out = append(out, protocol.SearchHit{
+			SessionID: sid,
+			MessageID: mid,
+			Snippet:   snippet,
+			CreatedAt: ts,
+		})
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out, rows.Err()
 }

@@ -31,6 +31,9 @@ func (e *Engine) ExecuteToolGate(
 			send(protocol.EventToolCallResult, protocol.ResultPayload(tc, result, trace.Status))
 		}()
 	}
+	defer func() {
+		e.recordAudit(ctx, sessionID, turnID, "tool", tc.Name, string(trace.Status), string(trace.RiskLevel), trace.Error, tc.Arguments)
+	}()
 	start := time.Now()
 	tTrace := protocol.ToolTrace{
 		CallID:   tc.ID,
@@ -222,7 +225,6 @@ func (e *Engine) ExecuteToolGate(
 			"duration":   dur,
 		})
 	}
-	e.recordAudit(ctx, sessionID, turnID, "tool", tc.Name, string(tTrace.Status), tool.RiskLevel(), tTrace.Error, tc.Arguments)
 
 	return res, tTrace
 }
@@ -295,7 +297,7 @@ func (e *Engine) recordAudit(ctx context.Context, sessionID, turnID, category, a
 		details["reason"] = reason
 	}
 	if len(args) > 0 {
-		details["args"] = args
+		details["argument_count"] = len(args)
 	}
 	if err := e.auditor.Record(ctx, protocol.AuditEvent{
 		SessionID: sessionID,

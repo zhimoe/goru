@@ -19,6 +19,12 @@ func ConfigureGroup(cmd *exec.Cmd) {
 	}
 }
 
+// AttachGroup is a no-op on Unix where Setpgid isolates the process group.
+func AttachGroup(_ *exec.Cmd) error { return nil }
+
+// ReleaseGroup is a no-op on Unix.
+func ReleaseGroup(_ *exec.Cmd) {}
+
 // KillGroup terminates the process and its process group.
 func KillGroup(cmd *exec.Cmd) error {
 	if cmd == nil || cmd.Process == nil {

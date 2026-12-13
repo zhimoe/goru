@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/zhimoe/goru/internal/protocol"
 )
@@ -32,6 +33,7 @@ type Store interface {
 	ListMessages(ctx context.Context, sessionID string) ([]protocol.Message, error)
 	// ListBranch returns messages from root to headID (or session.HeadEventID if headID == "").
 	ListBranch(ctx context.Context, sessionID string, headID string) ([]protocol.Message, error)
+	SearchMessages(ctx context.Context, query string, limit int) ([]protocol.SearchHit, error)
 
 	// Content-addressed blobs & file snapshots for crash-safe rewind
 	PutBlob(ctx context.Context, data []byte) (string, error)
@@ -81,4 +83,24 @@ func branch(sessionID, head string, messages map[string]protocol.Message) ([]pro
 	}
 	slices.Reverse(result)
 	return result, nil
+}
+
+func matchSnippet(query string, fields ...string) (string, bool) {
+	lowerQ := strings.ToLower(query)
+	for _, value := range fields {
+		if value == "" {
+			continue
+		}
+		lower := strings.ToLower(value)
+		idx := strings.Index(lower, lowerQ)
+		if idx < 0 {
+			continue
+		}
+		runes := []rune(value)
+		matchRune := min(len([]rune(lower[:idx])), len(runes))
+		start := max(0, matchRune-60)
+		end := min(len(runes), start+180)
+		return string(runes[start:end]), true
+	}
+	return "", false
 }

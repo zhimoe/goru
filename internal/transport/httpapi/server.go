@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/zhimoe/goru/internal/core/runtime"
+	"github.com/zhimoe/goru/internal/core/sessionbus"
 	"github.com/zhimoe/goru/internal/protocol"
 	"github.com/zhimoe/goru/internal/store"
 )
@@ -54,10 +55,9 @@ type Server struct {
 	turns       sync.WaitGroup
 	stopped     chan struct{}
 
-	keyMu     sync.Mutex
-	keys      map[string]map[string]requestKey
-	brokersMu sync.Mutex
-	brokers   map[string]*sessionBroker
+	keyMu sync.Mutex
+	keys  map[string]map[string]requestKey
+	bus   *sessionbus.Bus
 
 	approvalsMu sync.Mutex
 	approvals   map[string]pendingReply[protocol.ApprovalDecision]
@@ -81,10 +81,11 @@ func NewServer(rt *runtime.Runtime, bearerToken string, enableWebUI bool) *Serve
 		lifetime:    lifetime,
 		stop:        stop,
 		stopped:     make(chan struct{}),
-		brokers:     make(map[string]*sessionBroker), keys: make(map[string]map[string]requestKey),
-		approvals: make(map[string]pendingReply[protocol.ApprovalDecision]),
-		asks:      make(map[string]pendingReply[protocol.AskResponse]),
-		tickets:   make(map[string]socketTicket),
+		bus:         sessionbus.New(lifetime, rt.Store),
+		keys:        make(map[string]map[string]requestKey),
+		approvals:   make(map[string]pendingReply[protocol.ApprovalDecision]),
+		asks:        make(map[string]pendingReply[protocol.AskResponse]),
+		tickets:     make(map[string]socketTicket),
 	}
 	if q, ok := rt.Store.(store.JobStore); ok && rt.Engine != nil {
 		s.jobs = q
@@ -112,12 +113,10 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		s.stop()
 		go func() {
 			s.turns.Wait()
-			s.brokersMu.Lock()
-			clear(s.brokers)
+			s.bus.Clear()
 			s.keyMu.Lock()
 			clear(s.keys)
 			s.keyMu.Unlock()
-			s.brokersMu.Unlock()
 			close(s.stopped)
 		}()
 	}
@@ -131,33 +130,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 }
 
 func (s *Server) brokerFor(sessionID string) *sessionBroker {
-	s.brokersMu.Lock()
-	defer s.brokersMu.Unlock()
-	b, ok := s.brokers[sessionID]
-	if !ok {
-		for id, old := range s.brokers {
-			if time.Since(old.touched) < 15*time.Minute {
-				continue
-			}
-			old.mu.Lock()
-			if old.activeTurn == "" && len(old.subs) == 0 && len(old.pending) == 0 {
-				old.closed = true
-				delete(s.brokers, id)
-			}
-			old.mu.Unlock()
-		}
-		b = newSessionBroker()
-		b.store = s.rt.Store
-		b.sid = sessionID
-
-		if events, err := b.store.EventsAfter(s.lifetime, sessionID, 0); err == nil && len(events) > 0 {
-			b.lastSeq = events[0].Seq
-			b.evictedSeq = b.lastSeq
-		}
-		s.brokers[sessionID] = b
-	}
-	b.touched = time.Now()
-	return b
+	return &sessionBroker{Session: s.bus.For(sessionID)}
 }
 
 // Handler builds the HTTP router using Go 1.27 method-aware ServeMux patterns.
@@ -203,6 +176,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/approvals/{id}", s.auth(s.handleApproval))
 	mux.HandleFunc("POST /api/v1/asks/{id}", s.auth(s.handleAsk))
 
+	s.hostRoutes(mux)
 	s.fileRoutes(mux)
 	return securityHeaders(mux)
 }

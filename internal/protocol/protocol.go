@@ -25,6 +25,7 @@ const (
 	EventCompaction       EventType = "compaction"
 	EventSubagentUpdate   EventType = "subagent_update" // Reserved for wire compatibility.
 	EventSteerInjected    EventType = "steer_injected"
+	EventQueueUpdate      EventType = "queue_update"
 	EventUsage            EventType = "usage"
 	EventAudit            EventType = "audit" // Reserved for wire compatibility.
 	EventNotice           EventType = "notice"
@@ -255,17 +256,46 @@ func (f ApprovalHookFunc) RequestApproval(ctx context.Context, req ApprovalReque
 	return f(ctx, req)
 }
 
+// AskOption is one selectable choice in a structured question.
+type AskOption struct {
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+}
+
+// AskQuestion describes one structured question presented to the user.
+type AskQuestion struct {
+	ID         string      `json:"id"`
+	Header     string      `json:"header,omitempty"`
+	Question   string      `json:"question"`
+	Options    []AskOption `json:"options,omitempty"`
+	Multiple   bool        `json:"multiple,omitzero"`
+	AllowOther bool        `json:"allow_other,omitzero"`
+}
+
+// AskAnswer captures the user's response to one AskQuestion.
+type AskAnswer struct {
+	ID         string   `json:"id"`
+	Selected   []string `json:"selected,omitempty"`
+	CustomText string   `json:"custom_text,omitempty"`
+	Cancelled  bool     `json:"cancelled,omitzero"`
+}
+
 // AskRequest represents a structured question from the agent (`ask_question` tool).
 type AskRequest struct {
-	ID        string   `json:"id"`
-	SessionID string   `json:"session_id"`
-	Question  string   `json:"question"`
-	Options   []string `json:"options,omitempty"`
+	ID         string        `json:"id"`
+	SessionID  string        `json:"session_id"`
+	Question   string        `json:"question,omitempty"`
+	Options    []string      `json:"options,omitempty"`
+	Multiple   bool          `json:"multiple,omitzero"`
+	AllowOther bool          `json:"allow_other,omitzero"`
+	Questions  []AskQuestion `json:"questions,omitempty"`
 }
 
 // AskResponse is the user's answer to an AskRequest.
 type AskResponse struct {
-	Answer string `json:"answer"`
+	Answer    string      `json:"answer,omitempty"`
+	Answers   []AskAnswer `json:"answers,omitempty"`
+	Cancelled bool        `json:"cancelled,omitzero"`
 }
 
 // AskHook abstracts interactive user clarification across all transports.
@@ -307,4 +337,58 @@ type Artifact struct {
 	Size      int       `json:"size"`
 	SHA256    string    `json:"sha256"`
 	CreatedAt time.Time `json:"created_at"`
+}
+
+// FileDiff represents a single session-scoped file change computed from snapshots.
+type FileDiff struct {
+	SnapshotID string `json:"snapshot_id"`
+	MessageID  string `json:"message_id"`
+	Path       string `json:"path"`
+	Status     string `json:"status"` // "added" | "modified" | "deleted"
+	Binary     bool   `json:"binary,omitzero"`
+	Truncated  bool   `json:"truncated,omitzero"`
+	Additions  int    `json:"additions,omitzero"`
+	Deletions  int    `json:"deletions,omitzero"`
+	Patch      string `json:"patch,omitempty"`
+}
+
+// SessionDiff aggregates session-level file diffs without requiring Git.
+type SessionDiff struct {
+	SessionID string     `json:"session_id"`
+	Files     []FileDiff `json:"files"`
+}
+
+// RewindFilePreview describes how one file would be affected by a rewind.
+type RewindFilePreview struct {
+	Path     string `json:"path"`
+	Action   string `json:"action"` // "restore" | "delete" | "unchanged"
+	Conflict bool   `json:"conflict,omitzero"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+// RewindPreview summarizes a read-only dry-run of Engine.Rewind.
+type RewindPreview struct {
+	SessionID       string              `json:"session_id"`
+	TargetMessageID string              `json:"target_message_id"`
+	CanRewind       bool                `json:"can_rewind"`
+	Reason          string              `json:"reason,omitempty"`
+	Files           []RewindFilePreview `json:"files"`
+	Note            string              `json:"note,omitempty"`
+}
+
+// SearchHit identifies one session matching a full-text message search.
+type SearchHit struct {
+	SessionID string    `json:"session_id"`
+	MessageID string    `json:"message_id"`
+	Snippet   string    `json:"snippet"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// QueuedPrompt represents a pending mid-turn steer or post-turn follow-up message.
+type QueuedPrompt struct {
+	ID        string            `json:"id"`
+	SessionID string            `json:"session_id"`
+	Kind      string            `json:"kind"` // "steer" | "followup"
+	Text      string            `json:"text"`
+	Images    []ImageAttachment `json:"images,omitempty"`
 }

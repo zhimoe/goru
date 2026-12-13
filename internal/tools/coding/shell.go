@@ -194,11 +194,13 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 					cancel()
 					return "", err
 				}
+				_ = proc.AttachGroup(cmd)
 				mgr.mu.Lock()
 				mgr.jobs[job.id] = job
 				mgr.pruneCompletedLocked()
 				mgr.mu.Unlock()
 				mgr.background.Go(func() {
+					defer proc.ReleaseGroup(cmd)
 					err := cmd.Wait()
 					timedOut := errors.Is(bgCtx.Err(), context.DeadlineExceeded)
 					cancel()
@@ -227,7 +229,11 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 			outBuf := proc.NewBoundedBuffer(mgr.outputLimit())
 			cmd.Stdout = outBuf
 			cmd.Stderr = outBuf
-			err = cmd.Run()
+			if err = cmd.Start(); err == nil {
+				_ = proc.AttachGroup(cmd)
+				err = cmd.Wait()
+				proc.ReleaseGroup(cmd)
+			}
 			outStr := outBuf.String()
 			if err != nil {
 				cmdErr := &CommandError{

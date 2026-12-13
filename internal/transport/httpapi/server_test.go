@@ -166,8 +166,7 @@ func TestHTTPAPISessionPromptWebUIAndAuth(t *testing.T) {
 func TestSessionBrokerSlowConsumerRecoveryAndWatermark(t *testing.T) {
 	// 1. Slow consumer is explicitly disconnected (channel closed) and can recover terminal EventDone from lastSeq.
 	b := newSessionBroker()
-	b.maxRing = 16
-	b.subBufSize = 2
+	b.SetLimits(16, 2)
 
 	ch, _, resync, initial, unsub := b.subscribe(0)
 	defer unsub()
@@ -209,7 +208,7 @@ func TestSessionBrokerSlowConsumerRecoveryAndWatermark(t *testing.T) {
 
 	// 2. Interleaved global sequence numbers across two sessions must NOT trigger spurious resync.
 	ba := newSessionBroker()
-	ba.maxRing = 4
+	ba.SetLimits(4, 0)
 	ba.publish(protocol.Event{Seq: 10, SessionID: "A", Type: protocol.EventTextDelta})
 	cursor := ba.state().LastSeq
 	// Suppose session B consumed seqs 11..99 globally.
@@ -231,7 +230,7 @@ func TestSessionBrokerSlowConsumerRecoveryAndWatermark(t *testing.T) {
 	_, _, resyncExpired, _, unsubExp := ba.subscribe(cursor)
 	defer unsubExp()
 	if !resyncExpired {
-		t.Fatalf("expected resync=true for evicted cursor 10 (evictedSeq=%d)", ba.evictedSeq)
+		t.Fatalf("expected resync=true for evicted cursor 10 (evictedSeq=%d)", ba.EvictedSeq())
 	}
 }
 

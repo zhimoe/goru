@@ -82,6 +82,28 @@ func TestSandboxNoNetworkEnforcement(t *testing.T) {
 	if filepath.Base(cmd.Path) != "bwrap" {
 		t.Fatalf("expected bwrap wrapper, got %q", cmd.Path)
 	}
+
+	// 5. Windows aligns with Pi: degrades when Require=true & NoNetwork=false, still rejects NoNetwork=true.
+	sbWin := New(ws, config.SandboxConfig{Mode: "workspace-write", Require: true, NoNetwork: false})
+	sbWin.detectFn = func() Status {
+		return Status{OS: "windows", Backend: "none", Available: false, Mode: "workspace-write"}
+	}
+	if _, err := sbWin.Command(t.Context(), "echo", "hi"); err != nil {
+		t.Fatalf("expected windows graceful degradation without NoNetwork, got %v", err)
+	}
+	sbWin.Cfg.NoNetwork = true
+	if _, err := sbWin.Command(t.Context(), "echo", "hi"); err == nil {
+		t.Fatalf("expected windows NoNetwork=true to fail closed")
+	}
+
+	// 6. Non-Windows (e.g. Linux) with Require=true still fails closed when backend is missing.
+	sbLinuxReq := New(ws, config.SandboxConfig{Mode: "workspace-write", Require: true, NoNetwork: false})
+	sbLinuxReq.detectFn = func() Status {
+		return Status{OS: "linux", Backend: "none", Available: false, Mode: "workspace-write"}
+	}
+	if _, err := sbLinuxReq.Command(t.Context(), "echo", "hi"); err == nil {
+		t.Fatalf("expected linux with Require=true and missing backend to fail closed")
+	}
 }
 
 func TestLinuxIsolation(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -70,7 +71,7 @@ type Engine struct {
 	seq        atomic.Int64
 	activeMu   sync.Mutex
 	cancels    map[string]context.CancelFunc
-	steerQueue map[string][]string
+	steerQueue map[string][]protocol.QueuedPrompt
 	fileMu     sync.Mutex
 }
 
@@ -103,7 +104,7 @@ func New(deps Dependencies) *Engine {
 		auditor:      deps.Auditor,
 		plugins:      deps.Plugins,
 		cancels:      make(map[string]context.CancelFunc),
-		steerQueue:   make(map[string][]string),
+		steerQueue:   make(map[string][]protocol.QueuedPrompt),
 	}
 }
 
@@ -147,16 +148,72 @@ func (e *Engine) Steer(sessionID, instruction string) {
 	}
 }
 func (e *Engine) QueueSteer(ctx context.Context, sessionID, instruction string) error {
+	_, err := e.QueueSteerItem(ctx, sessionID, instruction)
+	return err
+}
+
+func (e *Engine) QueueSteerItem(ctx context.Context, sessionID, instruction string) (protocol.QueuedPrompt, error) {
+	item := protocol.QueuedPrompt{
+		ID:        uuid.New().String(),
+		SessionID: sessionID,
+		Kind:      "steer",
+		Text:      instruction,
+	}
 	if q, ok := e.store.(store.SteerQueue); ok {
-		return q.QueueSteer(ctx, sessionID, uuid.New().String(), instruction)
+		if err := q.QueueSteer(ctx, sessionID, item.ID, instruction); err != nil {
+			return protocol.QueuedPrompt{}, err
+		}
+		return item, nil
 	}
 	e.activeMu.Lock()
 	defer e.activeMu.Unlock()
-	e.steerQueue[sessionID] = append(e.steerQueue[sessionID], instruction)
+	e.steerQueue[sessionID] = append(e.steerQueue[sessionID], item)
+	return item, nil
+}
+
+func (e *Engine) PendingSteers(ctx context.Context, sessionID string) ([]protocol.QueuedPrompt, error) {
+	if q, ok := e.store.(store.SteerQueue); ok {
+		msgs, err := q.PendingSteers(ctx, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]protocol.QueuedPrompt, 0, len(msgs))
+		for _, m := range msgs {
+			out = append(out, protocol.QueuedPrompt{ID: m.ID, SessionID: sessionID, Kind: "steer", Text: m.Content})
+		}
+		return out, nil
+	}
+	e.activeMu.Lock()
+	defer e.activeMu.Unlock()
+	return slices.Clone(e.steerQueue[sessionID]), nil
+}
+
+func (e *Engine) RemoveSteer(ctx context.Context, sessionID, id string) (bool, error) {
+	if q, ok := e.store.(store.SteerQueue); ok {
+		return q.RemoveSteer(ctx, sessionID, id)
+	}
+	e.activeMu.Lock()
+	defer e.activeMu.Unlock()
+	list := e.steerQueue[sessionID]
+	idx := slices.IndexFunc(list, func(item protocol.QueuedPrompt) bool { return item.ID == id })
+	if idx < 0 {
+		return false, nil
+	}
+	e.steerQueue[sessionID] = slices.Delete(list, idx, idx+1)
+	return true, nil
+}
+
+func (e *Engine) ClearSteers(ctx context.Context, sessionID string) error {
+	if q, ok := e.store.(store.SteerQueue); ok {
+		return q.ClearSteers(ctx, sessionID)
+	}
+	e.activeMu.Lock()
+	defer e.activeMu.Unlock()
+	delete(e.steerQueue, sessionID)
 	return nil
 }
 
-func (e *Engine) drainSteer(sessionID string) []string {
+func (e *Engine) drainSteer(sessionID string) []protocol.QueuedPrompt {
 	e.activeMu.Lock()
 	defer e.activeMu.Unlock()
 	q := e.steerQueue[sessionID]

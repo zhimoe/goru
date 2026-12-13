@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/zhimoe/goru/internal/core/engine"
+	"github.com/zhimoe/goru/internal/core/sessionbus"
 	"github.com/zhimoe/goru/internal/protocol"
 	"github.com/zhimoe/goru/internal/store"
 	"io"
@@ -88,34 +89,22 @@ func deliver[T any](mu *sync.Mutex, pending map[string]pendingReply[T], id, sid 
 
 func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	s.brokersMu.Lock()
-	defer s.brokersMu.Unlock()
-	b := s.brokers[id]
-	if b != nil {
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		if b.activeTurn != "" {
-			writeJSON(w, 409, map[string]string{"error": "session busy"})
-			return
+	err := s.bus.CloseSession(id, func() error {
+		if _, err := s.rt.Store.GetSession(r.Context(), id); err != nil {
+			return store.ErrNotFound
 		}
-	}
-	if _, err := s.rt.Store.GetSession(r.Context(), id); err != nil {
-		writeJSON(w, 404, map[string]string{"error": "session not found"})
-		return
-	}
-	if err := s.rt.DeleteSession(r.Context(), id); errors.Is(err, engine.ErrSessionBusy) {
+		return s.rt.DeleteSession(r.Context(), id)
+	})
+	switch {
+	case errors.Is(err, sessionbus.ErrSessionBusy), errors.Is(err, engine.ErrSessionBusy):
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "session busy"})
 		return
-	} else if err != nil {
-		writeJSON(w, 500, map[string]string{"error": "delete failed"})
+	case errors.Is(err, store.ErrNotFound):
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
 		return
-	}
-	if b != nil {
-		b.closed = true
-		for ch := range b.subs {
-			close(ch)
-		}
-		delete(s.brokers, id)
+	case err != nil:
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "delete failed"})
+		return
 	}
 	s.keyMu.Lock()
 	delete(s.keys, id)

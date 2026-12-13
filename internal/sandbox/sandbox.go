@@ -61,7 +61,11 @@ func (s *Sandbox) Detect() Status {
 		}
 	}
 	if !st.Available {
-		st.Warning = "OS sandbox unavailable on " + runtime.GOOS
+		if st.OS == "windows" {
+			st.Warning = "Windows OS sandbox not supported (aligned with Pi; use WSL2 for bubblewrap isolation)"
+		} else {
+			st.Warning = "OS sandbox unavailable on " + runtime.GOOS
+		}
 	} else if st.Mode == "off" || st.Mode == "" {
 		st.Warning = "OS sandbox disabled"
 	}
@@ -123,12 +127,12 @@ func (s *Sandbox) command(ctx context.Context, name string, args ...string) (*ex
 	st := s.Detect()
 	if !st.Available {
 		if s.Cfg.NoNetwork {
-			return nil, fmt.Errorf("network isolation requested (no_network=true) but no OS sandbox backend is available on %s", runtime.GOOS)
+			return nil, fmt.Errorf("network isolation requested (no_network=true) but no OS sandbox backend is available on %s", st.OS)
 		}
-		if s.Cfg.Require {
-			return nil, fmt.Errorf("sandbox required (mode=%s) but no OS sandbox backend available on %s", mode, runtime.GOOS)
+		if s.Cfg.Require && st.OS != "windows" {
+			return nil, fmt.Errorf("sandbox required (mode=%s) but no OS sandbox backend available on %s", mode, st.OS)
 		}
-		slog.Warn("running without requested sandbox", "mode", mode, "os", runtime.GOOS)
+		slog.Warn("running without requested sandbox", "mode", mode, "os", st.OS)
 		return exec.CommandContext(ctx, name, args...), nil
 	}
 

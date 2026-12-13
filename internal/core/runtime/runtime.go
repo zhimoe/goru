@@ -358,41 +358,59 @@ func (r *Runtime) registerBuiltinTools() {
 
 	r.Registry.MustRegister(&tools.FuncTool{
 		ToolName: "ask_question",
-		ToolDesc: "Ask the user a clarifying question (optionally with multiple-choice options) and wait for their answer.",
+		ToolDesc: "Ask the user one or more clarifying questions (single/multi-choice or custom text) and wait for their answer.",
 		ToolParams: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"question": map[string]any{"type": "string", "description": "Question to ask the user"},
-				"options":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional choices"},
+				"question":    map[string]any{"type": "string", "description": "Question to ask the user"},
+				"options":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional choices"},
+				"multiple":    map[string]any{"type": "boolean", "description": "Allow selecting multiple options"},
+				"allow_other": map[string]any{"type": "boolean", "description": "Allow custom free-text answer (default true)"},
+				"questions": map[string]any{
+					"type":        "array",
+					"description": "Optional list of structured questions to ask in one form",
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"id":          map[string]any{"type": "string"},
+							"header":      map[string]any{"type": "string"},
+							"question":    map[string]any{"type": "string"},
+							"multiple":    map[string]any{"type": "boolean"},
+							"allow_other": map[string]any{"type": "boolean"},
+							"options": map[string]any{
+								"type": "array",
+								"items": map[string]any{
+									"type": "object",
+									"properties": map[string]any{
+										"label":       map[string]any{"type": "string"},
+										"description": map[string]any{"type": "string"},
+									},
+								},
+							},
+						},
+						"required": []string{"question"},
+					},
+				},
 			},
-			"required": []string{"question"},
 		},
 		Risk:     protocol.RiskRead,
 		Parallel: false,
 		ExecuteFn: func(ctx context.Context, args map[string]any) (string, error) {
-			q, _ := args["question"].(string)
-			var opts []string
-			if raw, ok := args["options"].([]any); ok {
-				for _, item := range raw {
-					if s, ok := item.(string); ok {
-						opts = append(opts, s)
-					}
-				}
+			req, structured, err := parseAskToolArgs(args)
+			if err != nil {
+				return "", err
 			}
 			tc := turnContextFrom(ctx)
 			if tc.askHook == nil {
 				return "", fmt.Errorf("ask_question unavailable in non-interactive mode")
 			}
-			resp, err := tc.askHook.Ask(ctx, protocol.AskRequest{
-				ID:        uuid.New().String(),
-				SessionID: tc.sessionID,
-				Question:  q,
-				Options:   opts,
-			})
+			req.ID = uuid.New().String()
+			req.SessionID = tc.sessionID
+			resp, err := tc.askHook.Ask(ctx, req)
 			if err != nil {
 				return "", err
 			}
-			return resp.Answer, nil
+			return formatAskToolResponse(resp, structured), nil
 		},
 	})
 

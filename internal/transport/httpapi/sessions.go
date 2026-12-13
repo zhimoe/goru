@@ -46,14 +46,14 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	sid := r.PathValue("id")
 	b := s.brokerFor(sid)
-	b.mu.Lock()
+	b.Lock()
 	msgs, err := s.rt.Store.ListBranch(r.Context(), sid, "")
-	cursor := b.lastSeq
-	draft := b.draft.String()
+	cursor := b.LastSeqLocked()
+	draft := b.DraftLocked()
 	if len(msgs) > 0 && msgs[len(msgs)-1].Role == protocol.RoleAssistant {
 		draft = ""
 	}
-	b.mu.Unlock()
+	b.Unlock()
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
 		return
@@ -78,6 +78,20 @@ func (s *Server) handleSessionState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	state := s.brokerFor(sid).state()
+	if s.rt.Engine != nil {
+		state.Provider, state.Model = s.rt.Engine.SessionModel(sid)
+		state.ThinkingLevel = s.rt.ThinkingLevel(sid)
+	}
+	if s.rt.Policy != nil {
+		state.Mode = s.rt.Policy.SessionMode(sid)
+	}
+	if s.rt.Engine != nil {
+		if steering, followUp, err := s.rt.ListQueue(r.Context(), sid); err == nil {
+			state.Steering = steering
+			state.FollowUp = followUp
+			state.PendingQueueCount = len(steering) + len(followUp)
+		}
+	}
 	traces, err := s.rt.Store.ListTraces(r.Context(), sid, 1)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "could not load the latest turn"})
@@ -111,10 +125,10 @@ func (s *Server) handleTurnRun(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) getTurnRun(ctx context.Context, sid, turnID string) (protocol.TurnRun, error) {
 	broker := s.brokerFor(sid)
-	broker.mu.Lock()
-	defer broker.mu.Unlock()
+	broker.Lock()
+	defer broker.Unlock()
 	run, err := s.rt.Store.GetTurnRun(ctx, sid, turnID)
-	if err == nil && run.Status == protocol.TurnRunRunning && broker.activeTurn != run.TurnID {
+	if err == nil && run.Status == protocol.TurnRunRunning && broker.ActiveTurnLocked() != run.TurnID {
 		run.Status = protocol.TurnRunInterrupted
 	}
 	return run, err
@@ -159,16 +173,23 @@ func (s *Server) handleSteer(w http.ResponseWriter, r *http.Request) {
 	sid := r.PathValue("id")
 	var body struct {
 		Instruction string `json:"instruction"`
+		Text        string `json:"text"`
 	}
 	if err := json.UnmarshalRead(r.Body, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	if err := s.rt.Engine.QueueSteer(r.Context(), sid, body.Instruction); err != nil {
+	item, err := s.rt.QueueSteer(r.Context(), sid, cmp.Or(body.Instruction, body.Text))
+	if err != nil {
 		writeJSON(w, 409, map[string]string{"error": "could not queue steer"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	s.brokerFor(sid).publish(protocol.Event{
+		SessionID: sid,
+		Type:      protocol.EventQueueUpdate,
+		Payload:   s.rt.QueueUpdatePayload(r.Context(), sid),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "item": item})
 }
 
 func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
@@ -178,17 +199,8 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) cancelTurn(sid string) bool {
-	s.brokersMu.Lock()
-	broker := s.brokers[sid]
-	s.brokersMu.Unlock()
-	if broker != nil {
-		broker.mu.Lock()
-		cancel := broker.cancel
-		broker.mu.Unlock()
-		if cancel != nil {
-			cancel()
-			return true
-		}
+	if broker := s.bus.Get(sid); broker != nil && broker.Cancel() {
+		return true
 	}
 	return s.rt.Engine.Cancel(sid)
 }

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,6 +24,7 @@ type MemoryStore struct {
 	runs      map[string][]protocol.TurnRun
 	artifacts map[string][]artifactData
 	audits    []protocol.AuditEvent
+	followUps map[string][]protocol.QueuedPrompt
 }
 
 func NewMemory() *MemoryStore {
@@ -35,6 +37,7 @@ func NewMemory() *MemoryStore {
 		snapshots: make(map[string][]protocol.FileSnapshot),
 		traces:    make(map[string][]protocol.TurnTrace),
 		events:    make(map[string][]protocol.Event), runs: make(map[string][]protocol.TurnRun),
+		followUps: make(map[string][]protocol.QueuedPrompt),
 	}
 }
 
@@ -109,6 +112,23 @@ func (m *MemoryStore) DeleteSession(_ context.Context, id string) error {
 	delete(m.runs, id)
 	delete(m.events, id)
 	delete(m.artifacts, id)
+	delete(m.followUps, id)
+	referenced := map[string]bool{}
+	for _, snaps := range m.snapshots {
+		for _, sn := range snaps {
+			if sn.BeforeHash != "" {
+				referenced[sn.BeforeHash] = true
+			}
+			if sn.AfterHash != "" {
+				referenced[sn.AfterHash] = true
+			}
+		}
+	}
+	for h := range m.blobs {
+		if !referenced[h] {
+			delete(m.blobs, h)
+		}
+	}
 	return nil
 }
 
@@ -160,6 +180,47 @@ func (m *MemoryStore) ListBranch(_ context.Context, sessionID string, headID str
 		return nil, nil
 	}
 	return branch(sessionID, cur, m.messages)
+}
+
+func (m *MemoryStore) SearchMessages(_ context.Context, q string, limit int) ([]protocol.SearchHit, error) {
+	q = strings.TrimSpace(q)
+	if q == "" {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	msgs := make([]protocol.Message, 0, len(m.messages))
+	for _, msg := range m.messages {
+		msgs = append(msgs, msg)
+	}
+	slices.SortFunc(msgs, func(a, b protocol.Message) int {
+		return b.CreatedAt.Compare(a.CreatedAt)
+	})
+	seen := map[string]bool{}
+	var out []protocol.SearchHit
+	for _, msg := range msgs {
+		if seen[msg.SessionID] {
+			continue
+		}
+		snippet, ok := matchSnippet(q, msg.Content, msg.Thinking)
+		if !ok {
+			continue
+		}
+		seen[msg.SessionID] = true
+		out = append(out, protocol.SearchHit{
+			SessionID: msg.SessionID,
+			MessageID: msg.ID,
+			Snippet:   snippet,
+			CreatedAt: msg.CreatedAt,
+		})
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
 }
 
 func (m *MemoryStore) PutBlob(_ context.Context, data []byte) (string, error) {
@@ -281,4 +342,53 @@ func (m *MemoryStore) ListAudit(_ context.Context, sessionID string, limit int) 
 		}
 	}
 	return out, nil
+}
+
+func (m *MemoryStore) EnqueueFollowUp(_ context.Context, item protocol.QueuedPrompt) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.sessions[item.SessionID]; !ok {
+		return ErrNotFound
+	}
+	item.Kind = "followup"
+	item.Images = slices.Clone(item.Images)
+	m.followUps[item.SessionID] = append(m.followUps[item.SessionID], item)
+	return nil
+}
+
+func (m *MemoryStore) ListFollowUps(_ context.Context, sid string) ([]protocol.QueuedPrompt, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return slices.Clone(m.followUps[sid]), nil
+}
+
+func (m *MemoryStore) PopFollowUp(_ context.Context, sid string) (protocol.QueuedPrompt, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	list := m.followUps[sid]
+	if len(list) == 0 {
+		return protocol.QueuedPrompt{}, false, nil
+	}
+	item := list[0]
+	m.followUps[sid] = list[1:]
+	return item, true, nil
+}
+
+func (m *MemoryStore) RemoveFollowUp(_ context.Context, sid, id string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	list := m.followUps[sid]
+	idx := slices.IndexFunc(list, func(p protocol.QueuedPrompt) bool { return p.ID == id })
+	if idx < 0 {
+		return false, nil
+	}
+	m.followUps[sid] = slices.Delete(list, idx, idx+1)
+	return true, nil
+}
+
+func (m *MemoryStore) ClearFollowUps(_ context.Context, sid string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.followUps, sid)
+	return nil
 }

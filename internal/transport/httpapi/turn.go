@@ -26,9 +26,9 @@ func (s *Server) startTurn(ctx context.Context, job store.Job, wait bool) (proto
 		return protocol.TurnTrace{}, http.StatusBadRequest, fmt.Errorf("prompt is required")
 	}
 	broker := s.brokerFor(sid)
-	broker.mu.Lock()
-	if broker.closed {
-		broker.mu.Unlock()
+	broker.Lock()
+	if broker.ClosedLocked() {
+		broker.Unlock()
 		return protocol.TurnTrace{}, 409, fmt.Errorf("session closed")
 	}
 	if job.Key != "" && !recovering {
@@ -40,13 +40,13 @@ func (s *Server) startTurn(ctx context.Context, job store.Job, wait bool) (proto
 		if s.jobs != nil {
 			turn, hash, err := s.jobs.LookupKey(ctx, sid, job.Key)
 			if err != nil && !errors.Is(err, store.ErrNotFound) {
-				broker.mu.Unlock()
+				broker.Unlock()
 				return protocol.TurnTrace{}, 500, err
 			}
 			prev = requestKey{turn, hash}
 		}
 		if prev.turn != "" {
-			broker.mu.Unlock()
+			broker.Unlock()
 			if prev.digest != job.Digest {
 				return protocol.TurnTrace{}, 409, fmt.Errorf("key reused with different request")
 			}
@@ -64,14 +64,14 @@ func (s *Server) startTurn(ctx context.Context, job store.Job, wait bool) (proto
 			return protocol.TurnTrace{SessionID: sid, TurnID: prev.turn}, 202, nil
 		}
 	}
-	if broker.activeTurn != "" {
-		broker.mu.Unlock()
+	if broker.ActiveTurnLocked() != "" {
+		broker.Unlock()
 		return protocol.TurnTrace{}, http.StatusConflict, fmt.Errorf("session %s is currently running a turn", sid)
 	}
 	s.turnsMu.Lock()
 	if s.lifetime.Err() != nil {
 		s.turnsMu.Unlock()
-		broker.mu.Unlock()
+		broker.Unlock()
 		return protocol.TurnTrace{}, http.StatusServiceUnavailable, fmt.Errorf("server is shutting down")
 	}
 	s.turns.Add(1)
@@ -88,8 +88,7 @@ func (s *Server) startTurn(ctx context.Context, job store.Job, wait bool) (proto
 		cancel()
 		s.turns.Done()
 	}
-	broker.activeTurn = turnID
-	broker.cancel = cancel
+	broker.SetTurnLocked(turnID, cancel)
 	runRecord := protocol.TurnRun{TurnID: turnID, SessionID: sid, Status: protocol.TurnRunRunning, CreatedAt: time.Now().UTC()}
 	title := []rune(prompt)
 	_, persistErr := s.rt.Engine.EnsureSession(ctx, sid, string(title[:min(len(title), 60)]), "", "")
@@ -115,9 +114,8 @@ func (s *Server) startTurn(ctx context.Context, job store.Job, wait bool) (proto
 	}
 	if err := persistErr; err != nil {
 		defer release()
-		broker.activeTurn = ""
-		broker.cancel = nil
-		broker.mu.Unlock()
+		broker.ClearTurnLocked()
+		broker.Unlock()
 		if errors.Is(err, store.ErrJobBusy) {
 			return protocol.TurnTrace{}, 409, err
 		}
@@ -126,7 +124,7 @@ func (s *Server) startTurn(ctx context.Context, job store.Job, wait bool) (proto
 		return protocol.TurnTrace{}, http.StatusInternalServerError, fmt.Errorf("could not persist the run")
 	}
 
-	broker.mu.Unlock()
+	broker.Unlock()
 	approvalHook := protocol.ApprovalHookFunc(func(aCtx context.Context, req protocol.ApprovalRequest) (decision protocol.ApprovalDecision, err error) {
 		ch := make(chan protocol.ApprovalDecision)
 		s.approvalsMu.Lock()
@@ -174,11 +172,18 @@ func (s *Server) startTurn(ctx context.Context, job store.Job, wait bool) (proto
 		broker.publishPending(req.ID, protocol.Event{
 			SessionID: sid,
 			TurnID:    turnID, Type: protocol.EventAskRequired,
-			Payload: s.rt.Redactor.RedactMap(map[string]any{"ask_id": req.ID, "question": req.Question, "options": req.Options}),
+			Payload: s.rt.Redactor.RedactMap(map[string]any{
+				"ask_id":      req.ID,
+				"question":    req.Question,
+				"options":     req.Options,
+				"multiple":    req.Multiple,
+				"allow_other": req.AllowOther,
+				"questions":   req.Questions,
+			}),
 		})
 		select {
 		case <-aCtx.Done():
-			return protocol.AskResponse{}, aCtx.Err()
+			return protocol.AskResponse{Cancelled: true}, aCtx.Err()
 		case ans := <-ch:
 			return ans, nil
 		}
@@ -235,11 +240,26 @@ func (s *Server) startTurn(ctx context.Context, job store.Job, wait bool) (proto
 				err = fmt.Errorf("could not persist the terminal run")
 			}
 		}
-		broker.mu.Lock()
-		broker.activeTurn = ""
-		broker.cancel = nil
-		broker.publishLocked(done)
-		broker.mu.Unlock()
+		broker.Lock()
+		broker.ClearTurnLocked()
+		broker.PublishLocked(done)
+		broker.Unlock()
+		if err == nil && runCtx.Err() == nil && s.lifetime.Err() == nil {
+			if next, ok, popErr := s.rt.PopFollowUp(s.lifetime, sid); popErr == nil && ok {
+				broker.publish(protocol.Event{
+					SessionID: sid,
+					Type:      protocol.EventQueueUpdate,
+					Payload:   s.rt.QueueUpdatePayload(s.lifetime, sid),
+				})
+				go func() {
+					_, _, _ = s.startTurn(s.lifetime, store.Job{
+						Run:    protocol.TurnRun{SessionID: sid},
+						Prompt: next.Text,
+						Images: next.Images,
+					}, false)
+				}()
+			}
+		}
 		return trace, err
 	}
 
@@ -252,12 +272,11 @@ func (s *Server) startTurn(ctx context.Context, job store.Job, wait bool) (proto
 		}
 		trace, err := s.worker(runCtx, job, cancel, execute)
 		if err != nil {
-			broker.mu.Lock()
-			if broker.activeTurn == turnID {
-				broker.cancel = nil
-				broker.activeTurn = ""
+			broker.Lock()
+			if broker.ActiveTurnLocked() == turnID {
+				broker.ClearTurnLocked()
 			}
-			broker.mu.Unlock()
+			broker.Unlock()
 		}
 		return trace, err
 	}

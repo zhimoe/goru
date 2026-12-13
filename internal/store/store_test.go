@@ -226,3 +226,90 @@ func TestConcurrentEventPersistence(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestSearchMessagesAndOrphanBlobCleanup(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "search.db")
+	stA, err := NewWorkspaceSQLite(dbPath, "ws-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stA.Close()
+	stB, err := NewWorkspaceSQLite(dbPath, "ws-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stB.Close()
+
+	ctx := t.Context()
+	now := time.Now().UTC()
+	if err := stA.CreateSession(ctx, protocol.Session{ID: "sa1", Workspace: "ws-a", CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := stA.CreateSession(ctx, protocol.Session{ID: "sa2", Workspace: "ws-a", CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := stB.CreateSession(ctx, protocol.Session{ID: "sb1", Workspace: "ws-b", CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range []protocol.Message{
+		{ID: "m1", SessionID: "sa1", Role: protocol.RoleUser, Content: "Refactor authentication middleware", Thinking: "检查缓存策略", CreatedAt: now},
+		{ID: "m2", SessionID: "sa2", Role: protocol.RoleAssistant, Content: "部署成功", CreatedAt: now.Add(time.Second)},
+	} {
+		if err := stA.AppendMessage(ctx, msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := stB.AppendMessage(ctx, protocol.Message{ID: "mb1", SessionID: "sb1", Role: protocol.RoleUser, Content: "authentication secret in ws-b", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+
+	// FTS5 trigram query (>= 3 runes) isolated to ws-a.
+	hits, err := stA.SearchMessages(ctx, "authentication", 10)
+	if err != nil || len(hits) != 1 || hits[0].SessionID != "sa1" {
+		t.Fatalf("expected sa1 hit for authentication, got %+v err=%v", hits, err)
+	}
+	// Thinking field match via FTS5.
+	hits, err = stA.SearchMessages(ctx, "缓存策略", 10)
+	if err != nil || len(hits) != 1 || hits[0].SessionID != "sa1" {
+		t.Fatalf("expected thinking hit for 缓存策略, got %+v err=%v", hits, err)
+	}
+	// Short (<3 runes) fallback query.
+	hits, err = stA.SearchMessages(ctx, "部署", 10)
+	if err != nil || len(hits) != 1 || hits[0].SessionID != "sa2" {
+		t.Fatalf("expected short-query hit for 部署, got %+v err=%v", hits, err)
+	}
+
+	// Blob cleanup on session delete: shared blob stays, exclusive blob removed.
+	sharedHash, err := stA.PutBlob(ctx, []byte("shared-content"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exclusiveHash, err := stA.PutBlob(ctx, []byte("exclusive-content"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stA.SaveFileSnapshot(ctx,
+		protocol.FileSnapshot{ID: "sn1", SessionID: "sa1", MessageID: "m1", Path: "a.go", BeforeExist: true, BeforeHash: sharedHash, AfterExist: true, AfterHash: exclusiveHash, CreatedAt: now},
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := stA.SaveFileSnapshot(ctx,
+		protocol.FileSnapshot{ID: "sn2", SessionID: "sa2", MessageID: "m2", Path: "b.go", BeforeExist: true, BeforeHash: sharedHash, AfterExist: true, AfterHash: sharedHash, CreatedAt: now},
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := stA.DeleteSession(ctx, "sa1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stA.GetBlob(ctx, exclusiveHash); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected exclusive blob cleaned up, got err=%v", err)
+	}
+	if _, err := stA.GetBlob(ctx, sharedHash); err != nil {
+		t.Fatalf("expected shared blob retained, got err=%v", err)
+	}
+	// FTS trigger should have removed sa1's messages.
+	hits, err = stA.SearchMessages(ctx, "authentication", 10)
+	if err != nil || len(hits) != 0 {
+		t.Fatalf("expected deleted session removed from FTS, got %+v err=%v", hits, err)
+	}
+}

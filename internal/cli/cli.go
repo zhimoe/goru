@@ -66,7 +66,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "-p", "--print", "-print":
 		return runHeadless(ctx, args, stdin, stdout, stderr)
 	case "serve":
-		return runServe(ctx, args[1:], stdout, stderr)
+		return runServe(ctx, args[1:], stdin, stdout, stderr)
 	case "rpc":
 		return runRPC(ctx, args[1:], stdin, stdout, stderr)
 	case "acp":
@@ -318,22 +318,39 @@ Flags:
 `)
 }
 
-func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+func runServe(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cf := bindCommonFlags(fs)
 	host := fs.String("host", "", "Bind host (default 127.0.0.1)")
-	port := fs.Int("port", 0, "Bind port (default 4096)")
+	port := fs.Int("port", 0, "Bind port (default 4096; pass --port 0 for an ephemeral port)")
 	token := fs.String("token", "", "Bearer auth token (auto-generated if binding non-loopback)")
 	enableFiles := fs.Bool("files", false, "Enable authenticated session uploads and artifact publishing")
 	noWeb := fs.Bool("no-web", false, "Disable embedded Web Terminal UI")
+	printReady := fs.Bool("print-ready", false, "Write one JSON ready line to stdout after listening")
+	exitOnStdinClose := fs.Bool("exit-on-stdin-close", false, "Shut down gracefully when stdin reaches EOF")
 	if err := fs.Parse(args); err != nil {
 		return 2
+	}
+	portSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "port" {
+			portSet = true
+		}
+	})
+
+	serveCtx, serveCancel := context.WithCancel(ctx)
+	defer serveCancel()
+	if *exitOnStdinClose && stdin != nil {
+		go func() {
+			_, _ = io.Copy(io.Discard, stdin)
+			serveCancel()
+		}()
 	}
 
 	opts := cf.toRuntimeOptions()
 	opts.EnableFiles = *enableFiles
-	rt, err := runtime.New(ctx, opts)
+	rt, err := runtime.New(serveCtx, opts)
 	if err != nil {
 		fmt.Fprintf(stderr, "init error: %v\n", err)
 		return 1
@@ -341,7 +358,10 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	defer rt.Close()
 
 	bindHost := cmp.Or(strings.TrimSpace(*host), strings.TrimSpace(rt.Config.Server.Host), "127.0.0.1")
-	bindPort := cmp.Or(*port, rt.Config.Server.Port, 4096)
+	bindPort := *port
+	if !portSet {
+		bindPort = cmp.Or(rt.Config.Server.Port, 4096)
+	}
 	authToken, generated, err := resolveServeAuthToken(bindHost, *token, os.Getenv("GORU_SERVE_TOKEN"), rt.Config.Server.BearerToken)
 	if err != nil {
 		fmt.Fprintf(stderr, "serve auth error: %v\n", err)
@@ -379,14 +399,20 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	}
 	apiSrv := httpapi.NewServer(rt, authToken, !*noWeb && rt.Config.Server.EnableWebUI)
 	addr := net.JoinHostPort(bindHost, fmt.Sprintf("%d", bindPort))
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		fmt.Fprintf(stderr, "serve error: %v\n", err)
+		return 1
+	}
+	actualURL := fmt.Sprintf("http://%s", ln.Addr().String())
 	httpSrv := &http.Server{
-		Addr:              addr,
+		Addr:              ln.Addr().String(),
 		Handler:           apiSrv.Handler(),
 		ReadHeaderTimeout: 15 * time.Second,
 	}
 
 	shutdownDone := make(chan struct{})
-	stopShutdown := context.AfterFunc(ctx, func() {
+	stopShutdown := context.AfterFunc(serveCtx, func() {
 		defer close(shutdownDone)
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -396,9 +422,25 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		_ = httpSrv.Shutdown(shutCtx)
 	})
 
-	logServeStartup(stdout, fmt.Sprintf("http://%s", addr), authToken != "", generated)
+	if *printReady {
+		ready := map[string]any{
+			"type":             "ready",
+			"protocol_version": runtime.ProtocolVersion,
+			"version":          Version,
+			"url":              actualURL,
+			"workspace":        rt.Config.Workspace,
+			"pid":              os.Getpid(),
+		}
+		if generated {
+			ready["token"] = authToken
+		}
+		b, _ := json.Marshal(ready)
+		fmt.Fprintln(stdout, string(b))
+	} else {
+		logServeStartup(stdout, actualURL, authToken != "", generated)
+	}
 
-	err = httpSrv.ListenAndServe()
+	err = httpSrv.Serve(ln)
 	if !stopShutdown() {
 		<-shutdownDone
 	}
