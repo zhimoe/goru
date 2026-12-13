@@ -41,6 +41,39 @@ func TestSessionHelpers(t *testing.T) {
 	}
 }
 
+func TestSessionModePersistence(t *testing.T) {
+	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
+	rt, err := New(t.Context(), Options{
+		Workspace: t.TempDir(), InMemoryStore: true, DisableMCP: true,
+		ApprovalMode: "ask", CustomProvider: &capturingProvider{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	sess, err := rt.NewSession(t.Context(), "mode")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode, err := rt.SetSessionMode(t.Context(), sess.ID, "plan")
+	if err != nil || mode != "plan" {
+		t.Fatalf("set mode = %q, %v", mode, err)
+	}
+	stored, err := rt.Store.GetSession(t.Context(), sess.ID)
+	if err != nil || stored.PermissionMode != "plan" {
+		t.Fatalf("stored mode = %q, %v", stored.PermissionMode, err)
+	}
+	if err := rt.Policy.SetSessionMode(sess.ID, "ask"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := rt.LoadSession(t.Context(), sess.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := rt.Policy.SessionMode(sess.ID); got != "plan" {
+		t.Fatalf("restored mode = %q", got)
+	}
+}
+
 func TestAgentListingAndAuthorization(t *testing.T) {
 	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
 	rt, err := New(t.Context(), Options{

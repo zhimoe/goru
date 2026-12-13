@@ -21,14 +21,15 @@ func (e *Engine) Fork(ctx context.Context, sessionID, atMsgID, title string) (pr
 	}
 	now := time.Now().UTC()
 	forked := protocol.Session{
-		ID:            uuid.New().String(),
-		Title:         cmp.Or(title, src.Title+" (fork)"),
-		Workspace:     src.Workspace,
-		Provider:      src.Provider,
-		Model:         src.Model,
-		ParentSession: src.ID,
-		CreatedAt:     now,
-		UpdatedAt:     now,
+		ID:             uuid.New().String(),
+		Title:          cmp.Or(title, src.Title+" (fork)"),
+		Workspace:      src.Workspace,
+		Provider:       src.Provider,
+		Model:          src.Model,
+		ParentSession:  src.ID,
+		PermissionMode: src.PermissionMode,
+		CreatedAt:      now,
+		UpdatedAt:      now,
 	}
 	if err := e.store.CreateSession(ctx, forked); err != nil {
 		return protocol.Session{}, err

@@ -13,8 +13,10 @@ type headlessArgs struct {
 	commonFlags
 
 	Print        bool
+	JSON         bool
 	Help         bool
 	Positional   []string
+	Images       []string
 	SessionID    string
 	OutputFormat string
 	OutputFile   string
@@ -47,6 +49,12 @@ func parseHeadlessArgs(args []string) (headlessArgs, error) {
 			out.Help = false
 		case "-h", "--help":
 			out.Help = true
+		case "--json", "-json":
+			v, err := headlessBool(key, value, hasValue)
+			if err != nil {
+				return out, err
+			}
+			out.JSON = v
 		case "--prompt", "-prompt":
 			return out, fmt.Errorf("%s is not supported; pass the prompt positionally or via stdin", key)
 
@@ -113,6 +121,12 @@ func parseHeadlessArgs(args []string) (headlessArgs, error) {
 			out.trustProject = v
 
 		// Headless-only flags.
+		case "--image", "-image":
+			v, err := takeHeadlessValue(args, &i, key, value, hasValue)
+			if err != nil {
+				return out, err
+			}
+			out.Images = append(out.Images, v)
 		case "--session", "-session":
 			v, err := takeHeadlessValue(args, &i, key, value, hasValue)
 			if err != nil {

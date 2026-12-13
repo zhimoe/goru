@@ -190,6 +190,12 @@ func (e *Engine) EnsureSession(ctx context.Context, sessionID, title, parentSess
 			if s.Workspace != e.cfg.Workspace {
 				return protocol.Session{}, store.ErrNotFound
 			}
+			if s.PermissionMode != "" {
+				if err := e.policy.SetSessionMode(s.ID, s.PermissionMode); err != nil {
+					// Legacy or invalid stored modes fall back to the current policy.
+					s.PermissionMode = e.policy.SessionMode(s.ID)
+				}
+			}
 			return s, nil
 		} else if !errors.Is(err, store.ErrNotFound) {
 			return protocol.Session{}, err
@@ -201,15 +207,16 @@ func (e *Engine) EnsureSession(ctx context.Context, sessionID, title, parentSess
 	provName, model := e.SessionModel(sessionID)
 	now := time.Now().UTC()
 	s := protocol.Session{
-		ID:            sessionID,
-		Title:         cmp.Or(title, "New Session"),
-		Workspace:     e.cfg.Workspace,
-		Provider:      provName,
-		Model:         model,
-		ParentSession: parentSession,
-		AgentProfile:  agentProfile,
-		CreatedAt:     now,
-		UpdatedAt:     now,
+		ID:             sessionID,
+		Title:          cmp.Or(title, "New Session"),
+		Workspace:      e.cfg.Workspace,
+		Provider:       provName,
+		Model:          model,
+		ParentSession:  parentSession,
+		AgentProfile:   agentProfile,
+		PermissionMode: e.policy.SessionMode(sessionID),
+		CreatedAt:      now,
+		UpdatedAt:      now,
 	}
 	if err := e.store.CreateSession(ctx, s); err != nil {
 		return protocol.Session{}, err

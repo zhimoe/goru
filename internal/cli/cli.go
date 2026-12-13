@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"path/filepath"
 
 	"encoding/hex"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/zhimoe/goru/internal/config"
 	"github.com/zhimoe/goru/internal/core/runtime"
+	"github.com/zhimoe/goru/internal/protocol"
 	"github.com/zhimoe/goru/internal/security"
 	"github.com/zhimoe/goru/internal/transport/acp"
 	"github.com/zhimoe/goru/internal/transport/headless"
@@ -30,6 +32,7 @@ import (
 	"github.com/zhimoe/goru/internal/transport/rpc"
 	"github.com/zhimoe/goru/internal/transport/tui"
 	"github.com/zhimoe/goru/internal/version"
+	"github.com/zhimoe/goru/internal/workspace"
 )
 
 const Version = version.Version
@@ -97,6 +100,8 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 				switch key {
 				case "-p", "--print", "-print",
 					"--prompt", "-prompt",
+					"--json", "-json",
+					"--image", "-image",
 					"--output-format", "-output-format",
 					"--output-file", "-output-file",
 					"--output-schema", "-output-schema":
@@ -205,10 +210,20 @@ func runHeadless(ctx context.Context, args []string, stdin io.Reader, stdout, st
 		return 1
 	}
 	defer rt.Close()
+	images, err := loadHeadlessImages(rt.Config.Workspace, parsed.Images)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 2
+	}
+	outputFormat := parsed.OutputFormat
+	if parsed.JSON {
+		outputFormat = "json"
+	}
 	_, err = headless.Run(ctx, rt, headless.Options{
 		SessionID:    parsed.SessionID,
 		Prompt:       prompt,
-		OutputFormat: parsed.OutputFormat,
+		Images:       images,
+		OutputFormat: outputFormat,
 		OutputFile:   parsed.OutputFile,
 		OutputSchema: parsed.OutputSchema,
 		ShowThoughts: rt.Config.ShowThoughts,
@@ -221,6 +236,47 @@ func runHeadless(ctx context.Context, args []string, stdin io.Reader, stdout, st
 		return 1
 	}
 	return 0
+}
+
+func loadHeadlessImages(workspaceDir string, paths []string) ([]protocol.ImageAttachment, error) {
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	if len(paths) > 4 {
+		return nil, fmt.Errorf("at most 4 --image attachments are supported")
+	}
+	root, err := os.OpenRoot(workspaceDir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	out := make([]protocol.ImageAttachment, 0, len(paths))
+	var total int
+	for _, path := range paths {
+		rel, err := workspace.Relative(workspaceDir, path)
+		if err != nil {
+			return nil, fmt.Errorf("image %q: %w", path, err)
+		}
+		img, err := workspace.Read(root, rel)
+		if err != nil {
+			return nil, fmt.Errorf("image %q: %w", path, err)
+		}
+		if !img.Exists {
+			return nil, fmt.Errorf("image %q: not found in workspace", path)
+		}
+		mime := http.DetectContentType(img.Data)
+		switch mime {
+		case "image/png", "image/jpeg", "image/gif", "image/webp":
+		default:
+			return nil, fmt.Errorf("image %q: unsupported type %s", path, mime)
+		}
+		total += len(img.Data)
+		if total > 20<<20 {
+			return nil, fmt.Errorf("image attachments exceed 20 MiB")
+		}
+		out = append(out, protocol.ImageAttachment{MIMEType: mime, Data: base64.StdEncoding.EncodeToString(img.Data), Path: filepath.ToSlash(rel)})
+	}
+	return out, nil
 }
 
 func printHeadlessHelp(w io.Writer) {
@@ -244,6 +300,8 @@ Flags:
   --no-mcp                 Disable MCP servers
   --trust                  Trust project-local .goru config/plugins
   --session ID             Session ID
+  --image FILE             Attach a workspace PNG/JPEG/GIF/WebP (repeatable, max 4)
+  --json                   Alias for --output-format json
   --output-format FORMAT   text | json | stream-json
   --output-file FILE       Write final output atomically
   --output-schema SCHEMA   JSON Schema path or inline JSON
@@ -606,6 +664,7 @@ Usage:
   goru mcp | skills | plugins   Inspect configured MCP servers, Agent Skills, MoeJS plugins
 
 Approval modes: ask | auto | plan | yolo  (override with --approval)
+Headless flags: -p/--print, --image FILE, --json, --output-format, --output-schema
 
 Providers (configure with `+"`goru login`"+`, the TUI /login wizard, or env vars):
   deepseek (%s), openai (%s), anthropic (%s); any OpenAI-compatible base URL

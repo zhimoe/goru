@@ -16,16 +16,21 @@ func runStoreSuite(t *testing.T, st Store) {
 	now := time.Now().UTC()
 
 	sess := protocol.Session{
-		ID:        "sess-1",
-		Title:     "Test Session",
-		Workspace: "/tmp/ws",
-		Provider:  "deepseek",
-		Model:     "deepseek-chat",
-		CreatedAt: now,
-		UpdatedAt: now,
+		ID:             "sess-1",
+		Title:          "Test Session",
+		Workspace:      "/tmp/ws",
+		Provider:       "deepseek",
+		Model:          "deepseek-chat",
+		PermissionMode: "plan",
+		CreatedAt:      now,
+		UpdatedAt:      now,
 	}
 	if err := st.CreateSession(ctx, sess); err != nil {
 		t.Fatalf("CreateSession: %v", err)
+	}
+	storedSess, err := st.GetSession(ctx, sess.ID)
+	if err != nil || storedSess.PermissionMode != "plan" {
+		t.Fatalf("permission mode round-trip = %q, %v", storedSess.PermissionMode, err)
 	}
 
 	m1 := protocol.Message{

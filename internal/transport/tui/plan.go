@@ -28,7 +28,7 @@ func (m *model) enterPlanMode() {
 	if prev == "plan" {
 		prev = "ask"
 	}
-	if err := m.rt.Policy.SetSessionMode(m.sessionID, "plan"); err != nil {
+	if _, err := m.rt.SetSessionMode(m.ctx, m.sessionID, "plan"); err != nil {
 		m.appendError(err.Error())
 		return
 	}
@@ -44,7 +44,7 @@ func (m *model) exitPlanMode() {
 	if prev == "" {
 		prev = "ask"
 	}
-	if err := m.rt.Policy.SetSessionMode(m.sessionID, prev); err != nil {
+	if _, err := m.rt.SetSessionMode(m.ctx, m.sessionID, prev); err != nil {
 		m.appendError(err.Error())
 		return
 	}
@@ -112,7 +112,7 @@ func (m *model) approvePlan() {
 	if prev == "" {
 		prev = "ask"
 	}
-	if err := m.rt.Policy.SetSessionMode(m.sessionID, prev); err != nil {
+	if _, err := m.rt.SetSessionMode(m.ctx, m.sessionID, prev); err != nil {
 		m.appendError(err.Error())
 		return
 	}

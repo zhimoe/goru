@@ -29,7 +29,7 @@ try {
     $version = Run-Goru -Arguments @("--version")
     if ($version -notmatch "goru") { throw "version output missing: $version" }
     $help = Run-Goru -Arguments @("--help")
-    foreach ($needle in @("-p", "--print", "ask | auto | plan | yolo")) {
+    foreach ($needle in @("-p", "--print", "--json", "--image", "ask | auto | plan | yolo")) {
         if ($help -notmatch [regex]::Escape($needle)) { throw "help missing $needle" }
     }
     $runHelp = Run-Goru -Arguments @("run", "--help")

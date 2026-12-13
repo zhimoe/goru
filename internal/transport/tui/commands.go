@@ -313,36 +313,105 @@ func lastCodeBlock(text string) string {
 	return strings.TrimRight(blocks[len(blocks)-1], "\n")
 }
 
+func (m *model) allowedTools() []string {
+	if len(m.disabledTools) == 0 {
+		return nil
+	}
+	active, deferred := m.rt.Registry.ListNames()
+	names := append(append([]string{}, active...), deferred...)
+	out := make([]string, 0, len(names))
+	for _, name := range names {
+		if !m.disabledTools[name] {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
 func (m *model) cmdTools(arg string) {
 	arg = strings.TrimSpace(arg)
-	if arg != "" {
+	switch {
+	case arg == "" || strings.EqualFold(arg, "list"):
+		m.showTools()
+	case strings.EqualFold(arg, "reset"):
+		m.disabledTools = map[string]bool{}
+		m.showTools()
+		m.appendNotice("Enabled all tools for this session")
+	case strings.HasPrefix(arg, "+") || strings.HasPrefix(arg, "-"):
+		if err := m.toggleTools(arg); err != nil {
+			m.appendError(err.Error())
+			return
+		}
+	default:
 		tool, ok := m.rt.Registry.Get(arg)
 		if !ok {
 			m.appendError("Unknown tool: " + arg)
 			return
 		}
+		state := "enabled"
+		if m.disabledTools[tool.Name()] {
+			state = "disabled"
+		}
 		lines := []string{
 			brandStyle.Render("Tool " + tool.Name()),
+			"state       " + state,
 			"risk        " + tool.RiskLevel(),
 			"parallel    " + fmt.Sprint(tool.ParallelSafe()),
 			"tainted     " + fmt.Sprint(tool.Tainted()),
 			"description " + tool.Description(),
 		}
 		m.appendEntry(entry{kind: entryRaw, lines: lines})
-		return
+	}
+}
+
+func (m *model) toggleTools(arg string) error {
+	if m.disabledTools == nil {
+		m.disabledTools = map[string]bool{}
 	}
 	active, deferred := m.rt.Registry.ListNames()
-	lines := []string{brandStyle.Render(fmt.Sprintf("Tools · %d active · %d deferred", len(active), len(deferred)))}
+	known := make(map[string]bool, len(active)+len(deferred))
+	for _, name := range append(append([]string{}, active...), deferred...) {
+		known[name] = true
+	}
+	for _, part := range strings.Split(arg, ",") {
+		part = strings.TrimSpace(part)
+		if len(part) < 2 || (part[0] != '+' && part[0] != '-') {
+			return fmt.Errorf("usage: /tools +name,-name | reset")
+		}
+		name := strings.TrimSpace(part[1:])
+		if !known[name] {
+			return fmt.Errorf("unknown tool: %s", name)
+		}
+		if part[0] == '-' {
+			m.disabledTools[name] = true
+		} else {
+			delete(m.disabledTools, name)
+		}
+	}
+	m.showTools()
+	return nil
+}
+
+func (m *model) showTools() {
+	active, deferred := m.rt.Registry.ListNames()
+	marker := func(name string) string {
+		if m.disabledTools[name] {
+			return "[off] "
+		}
+		return "      "
+	}
+	lines := []string{brandStyle.Render(fmt.Sprintf("Tools · %d active · %d deferred · %d disabled", len(active), len(deferred), len(m.disabledTools)))}
 	lines = append(lines, "", dimStyle.Render("Active"))
 	for _, name := range active {
-		lines = append(lines, "  "+name)
+		lines = append(lines, "  "+marker(name)+name)
 	}
 	if len(deferred) > 0 {
 		lines = append(lines, "", dimStyle.Render("Deferred (use tool_search to activate)"))
 		for _, name := range deferred {
-			lines = append(lines, "  "+name)
+			lines = append(lines, "  "+marker(name)+name)
 		}
 	}
+	lines = append(lines, "", dimStyle.Render("Use /tools +name or /tools -name to toggle; /tools reset to enable all."))
 	m.appendEntry(entry{kind: entryRaw, lines: lines})
 }
 

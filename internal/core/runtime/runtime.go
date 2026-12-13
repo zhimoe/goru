@@ -97,6 +97,8 @@ type Runtime struct {
 	disableMCP   bool
 	disableTools bool
 	reloadMu     sync.Mutex
+	baseCtx      context.Context
+	baseCancel   context.CancelFunc
 }
 
 type turnCtxKey struct{}
@@ -135,6 +137,7 @@ func (r *Runtime) DeleteSession(ctx context.Context, id string) error {
 	if sessions, err := r.Store.ListSessions(ctx, 0); err == nil {
 		for _, sess := range sessions {
 			if sess.ParentSession == id && strings.TrimSpace(sess.AgentProfile) != "" {
+				r.Engine.Cancel(sess.ID)
 				_ = r.Browsers.CloseSession(sess.ID)
 				r.Engine.ForgetSession(sess.ID)
 				if r.Shells != nil {
@@ -227,6 +230,7 @@ func New(ctx context.Context, opts Options) (*Runtime, error) {
 	skillsMgr := skills.Discover(absWS, cfg.SkillsDirs, trusted)
 	cmds := instructions.LoadCustomCommands(absWS, trusted)
 	subagents := instructions.LoadSubagentProfiles(absWS, trusted)
+	baseCtx, baseCancel := context.WithCancel(context.WithoutCancel(ctx))
 
 	rt := &Runtime{
 		Config:       cfg,
@@ -246,6 +250,7 @@ func New(ctx context.Context, opts Options) (*Runtime, error) {
 		Trusted:      trusted,
 		httpClient:   opts.HTTPClient,
 		filesEnabled: opts.EnableFiles && !opts.DisableTools, disableMCP: opts.DisableMCP, disableTools: opts.DisableTools,
+		baseCtx: baseCtx, baseCancel: baseCancel,
 	}
 
 	rt.Engine = engine.New(engine.Dependencies{
@@ -369,12 +374,13 @@ func (r *Runtime) registerBuiltinTools() {
 
 	r.Registry.MustRegister(&tools.FuncTool{
 		ToolName: "spawn_agent",
-		ToolDesc: "Delegate a focused, independent subtask to a subagent profile (e.g., general, explore, reviewer) and return its final report. This call is synchronous; use it sparingly for well-scoped work.",
+		ToolDesc: "Delegate a focused, independent subtask to a subagent profile (e.g., general, explore, reviewer). Synchronous by default; set background=true to return an agent ID immediately and manage it with /agents (list/report/steer/stop).",
 		ToolParams: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"profile": map[string]any{"type": "string", "description": "Subagent profile name (default: general)"},
-				"task":    map[string]any{"type": "string", "description": "Clear task prompt for the subagent"},
+				"profile":    map[string]any{"type": "string", "description": "Subagent profile name (default: general)"},
+				"task":       map[string]any{"type": "string", "description": "Clear task prompt for the subagent"},
+				"background": map[string]any{"type": "boolean", "description": "Run without blocking the parent turn"},
 			},
 			"required": []string{"task"},
 		},
@@ -383,6 +389,7 @@ func (r *Runtime) registerBuiltinTools() {
 		ExecuteFn: func(ctx context.Context, args map[string]any) (string, error) {
 			profName, _ := args["profile"].(string)
 			taskPrompt, _ := args["task"].(string)
+			background, _ := args["background"].(bool)
 			if strings.TrimSpace(taskPrompt) == "" {
 				return "", fmt.Errorf("task is required")
 			}
@@ -417,17 +424,13 @@ func (r *Runtime) registerBuiltinTools() {
 			if _, err := r.Engine.EnsureSession(ctx, childID, "Subagent: "+prof.Name, parentTC.sessionID, prof.Name); err != nil {
 				return "", err
 			}
-
-			var finalBuf strings.Builder
-			childCtx := withTurnContext(ctx, turnContext{
-				sessionID: childID, allowed: allowed,
-				approvalHook: parentTC.approvalHook,
-				askHook:      parentTC.askHook,
-
-				readOnly: childReadOnly,
-				depth:    nextDepth,
-			})
-			child, err := r.Engine.RunTurn(childCtx, engine.TurnInput{
+			r.Engine.SetSessionModel(childID, parent.ModelChoice)
+			if parent.Mode != "" {
+				if err := r.Policy.SetSessionMode(childID, parent.Mode); err != nil {
+					return "", err
+				}
+			}
+			input := engine.TurnInput{
 				SessionID:    childID,
 				Prompt:       taskPrompt,
 				SystemExtra:  prof.SystemPrompt,
@@ -436,7 +439,25 @@ func (r *Runtime) registerBuiltinTools() {
 				ReadOnly:     childReadOnly,
 				MaxTurns:     cmp.Or(prof.MaxTurns, 15), Model: prof.Model, AllowedTools: allowed,
 				Depth: nextDepth,
-			}, func(ev protocol.Event) {
+			}
+			childTurn := turnContext{
+				sessionID: childID, allowed: allowed,
+				approvalHook: parentTC.approvalHook,
+				askHook:      parentTC.askHook,
+				readOnly:     childReadOnly,
+				depth:        nextDepth,
+			}
+
+			if background {
+				go func() {
+					_, _ = r.Engine.RunTurn(withTurnContext(r.baseCtx, childTurn), input, func(protocol.Event) {})
+				}()
+				return fmt.Sprintf("Started background subagent %s (%s)", childID, prof.Name), nil
+			}
+
+			var finalBuf strings.Builder
+			childCtx := withTurnContext(ctx, childTurn)
+			child, err := r.Engine.RunTurn(childCtx, input, func(ev protocol.Event) {
 				switch ev.Type {
 				case protocol.EventToolCallStart, protocol.EventToolCallResult, protocol.EventError, protocol.EventUsage, protocol.EventPlanUpdated, protocol.EventNotice:
 					ev.Payload["subagent_id"] = childID
@@ -776,6 +797,9 @@ func (r *Runtime) Doctor() DoctorReport {
 
 // Close cleanly shuts down MCP connections, background shells, plugins, and SQLite store.
 func (r *Runtime) Close() error {
+	if r.baseCancel != nil {
+		r.baseCancel()
+	}
 	if r.MCP != nil {
 		r.MCP.Close()
 	}

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zhimoe/goru/internal/config"
 	"github.com/zhimoe/goru/internal/protocol"
 	"github.com/zhimoe/goru/internal/store"
 )
@@ -46,12 +47,46 @@ func (r *Runtime) LoadSession(ctx context.Context, id string) (protocol.Session,
 	if err != nil {
 		return protocol.Session{}, nil, err
 	}
+	if sess.PermissionMode != "" {
+		_ = r.Policy.SetSessionMode(sess.ID, sess.PermissionMode)
+	}
 	if strings.TrimSpace(sess.Provider) != "" {
 		// A missing key should not make an otherwise readable transcript
 		// impossible to open. The next turn will surface the credential error.
 		_ = r.SwitchSessionModel(sess.ID, sess.Provider, sess.Model)
 	}
 	return sess, msgs, nil
+}
+
+// SetSessionMode updates the policy and persists the canonical mode on the session.
+func (r *Runtime) SetSessionMode(ctx context.Context, id, mode string) (string, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return "", errors.New("session id required")
+	}
+	normalized, err := config.ParsePermissionMode(mode)
+	if err != nil {
+		return "", err
+	}
+	if err := r.Policy.SetSessionMode(id, normalized); err != nil {
+		return "", err
+	}
+	sess, err := r.Store.GetSession(ctx, id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return normalized, nil
+		}
+		return "", err
+	}
+	if sess.Workspace != r.Config.Workspace {
+		return "", store.ErrNotFound
+	}
+	sess.PermissionMode = normalized
+	sess.UpdatedAt = time.Now().UTC()
+	if err := r.Store.UpdateSession(ctx, sess); err != nil {
+		return "", err
+	}
+	return normalized, nil
 }
 
 // SessionUsage sums persisted turn traces for a session.

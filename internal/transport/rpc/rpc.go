@@ -3,9 +3,11 @@ package rpc
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json/v2"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"uuid"
@@ -182,6 +184,11 @@ func (s *Server) handleRequest(ctx context.Context, req jsonRPCMessage) {
 		if sid == "" {
 			sid = uuid.New().String()
 		}
+		images, err := rpcImages(p["images"])
+		if err != nil {
+			reply(nil, err)
+			return
+		}
 		approvalHook := protocol.ApprovalHookFunc(func(aCtx context.Context, aReq protocol.ApprovalRequest) (protocol.ApprovalDecision, error) {
 			resp, err := s.callClient(aCtx, "approval.request", map[string]any{
 				"approval_id": aReq.ID,
@@ -218,7 +225,7 @@ func (s *Server) handleRequest(ctx context.Context, req jsonRPCMessage) {
 
 		trace, err := s.rt.RunTurn(ctx, engine.TurnInput{
 			SessionID:    sid,
-			OutputSchema: engine.SchemaText(req.Params["output_schema"]), Prompt: str("prompt"),
+			OutputSchema: engine.SchemaText(req.Params["output_schema"]), Prompt: str("prompt"), Images: images,
 			ApprovalHook: approvalHook,
 			AskHook:      askHook,
 		}, func(ev protocol.Event) {
@@ -266,4 +273,27 @@ func (s *Server) handleRequest(ctx context.Context, req jsonRPCMessage) {
 	default:
 		reply(nil, fmt.Errorf("unknown method %q", req.Method))
 	}
+}
+
+func rpcImages(v any) ([]protocol.ImageAttachment, error) {
+	raw, _ := v.([]any)
+	if len(raw) > 4 {
+		return nil, fmt.Errorf("at most 4 images are supported")
+	}
+	out := make([]protocol.ImageAttachment, 0, len(raw))
+	for _, item := range raw {
+		m, _ := item.(map[string]any)
+		img := protocol.ImageAttachment{}
+		img.MIMEType, _ = m["mime_type"].(string)
+		img.Data, _ = m["data"].(string)
+		img.Path, _ = m["path"].(string)
+		if !strings.HasPrefix(img.MIMEType, "image/") || strings.TrimSpace(img.Data) == "" {
+			return nil, fmt.Errorf("each image needs image/* mime_type and base64 data")
+		}
+		if _, err := base64.StdEncoding.DecodeString(img.Data); err != nil {
+			return nil, fmt.Errorf("invalid base64 image data: %w", err)
+		}
+		out = append(out, img)
+	}
+	return out, nil
 }

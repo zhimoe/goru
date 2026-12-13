@@ -56,6 +56,21 @@ func (r *Runtime) StopAgent(ctx context.Context, parentID, childID string) (bool
 	return r.Engine.Cancel(childID), nil
 }
 
+// SteerAgent injects a steering instruction into a running child agent.
+func (r *Runtime) SteerAgent(ctx context.Context, parentID, childID, instruction string) error {
+	if err := r.validateAgent(ctx, parentID, childID); err != nil {
+		return err
+	}
+	if strings.TrimSpace(instruction) == "" {
+		return errors.New("instruction is required")
+	}
+	if !r.Engine.Running(childID) {
+		return errors.New("agent is not running")
+	}
+	r.Engine.Steer(childID, instruction)
+	return nil
+}
+
 // AgentRunning reports whether a child session currently has a running turn.
 func (r *Runtime) AgentRunning(childID string) bool {
 	return r.Engine.Running(childID)

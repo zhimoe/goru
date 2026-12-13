@@ -32,7 +32,7 @@ func (s *Server) startTurn(ctx context.Context, job store.Job, wait bool) (proto
 		return protocol.TurnTrace{}, 409, fmt.Errorf("session closed")
 	}
 	if job.Key != "" && !recovering {
-		job.Digest = digest(protocol.MarshalJSONString([]string{prompt, job.Schema}))
+		job.Digest = jobRequestDigest(prompt, job.Schema, job.Images)
 		job.Key = digest(job.Key)
 		s.keyMu.Lock()
 		prev := s.keys[sid][job.Key]
@@ -189,7 +189,7 @@ func (s *Server) startTurn(ctx context.Context, job store.Job, wait bool) (proto
 		trace, err := s.rt.RunTurn(runCtx, engine.TurnInput{
 			SessionID:    sid,
 			TurnID:       turnID,
-			OutputSchema: job.Schema, Prompt: prompt, Model: job.Model, ExpectedProvider: job.Provider, ApprovalMode: job.Mode,
+			OutputSchema: job.Schema, Prompt: prompt, Images: job.Images, Model: job.Model, ExpectedProvider: job.Provider, ApprovalMode: job.Mode,
 			ApprovalHook: approvalHook,
 			AskHook:      askHook,
 		}, func(ev protocol.Event) {
@@ -273,4 +273,12 @@ func (s *Server) startTurn(ctx context.Context, job store.Job, wait bool) (proto
 		_, _ = run()
 	}()
 	return protocol.TurnTrace{SessionID: sid, TurnID: turnID}, http.StatusAccepted, nil
+}
+
+func jobRequestDigest(prompt, schema string, images []protocol.ImageAttachment) string {
+	return digest(protocol.MarshalJSONString(struct {
+		Prompt string                     `json:"prompt"`
+		Schema string                     `json:"schema"`
+		Images []protocol.ImageAttachment `json:"images"`
+	}{Prompt: prompt, Schema: schema, Images: images}))
 }

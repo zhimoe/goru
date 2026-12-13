@@ -665,7 +665,7 @@ func TestWorkerResumesOnlyUnclaimedJob(t *testing.T) {
 	if _, err := first.Engine.EnsureSession(ctx, "s", "test", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	job := store.Job{Run: protocol.TurnRun{SessionID: "s", TurnID: "queued", Status: protocol.TurnRunRunning, CreatedAt: time.Now().UTC()}, Prompt: "test", Key: digest("retry"), Digest: digest(protocol.MarshalJSONString([]string{"test", ""}))}
+	job := store.Job{Run: protocol.TurnRun{SessionID: "s", TurnID: "queued", Status: protocol.TurnRunRunning, CreatedAt: time.Now().UTC()}, Prompt: "test", Key: digest("retry"), Digest: jobRequestDigest("test", "", nil)}
 	if err := first.Store.(store.JobStore).Enqueue(ctx, job); err != nil {
 		t.Fatal(err)
 	}

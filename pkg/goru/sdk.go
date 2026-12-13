@@ -282,9 +282,24 @@ func (a *Agent) RunTurn(ctx context.Context, sessionID, prompt string, approval 
 	}, emit)
 }
 
+// RunTurnWithImages is RunTurn with image attachments for vision-capable models.
+func (a *Agent) RunTurnWithImages(ctx context.Context, sessionID, prompt string, images []ImageAttachment, approval ApprovalHook, emit func(Event)) (TurnTrace, error) {
+	return a.rt.RunTurn(ctx, engine.TurnInput{
+		SessionID:    sessionID,
+		Prompt:       prompt,
+		Images:       images,
+		ApprovalHook: approval,
+	}, emit)
+}
+
 // RunStructured validates the final response against a JSON Schema and retries one invalid answer.
 func (a *Agent) RunStructured(ctx context.Context, sessionID, prompt, schema string, approval ApprovalHook, emit func(Event)) (TurnTrace, error) {
 	return a.rt.RunTurn(ctx, engine.TurnInput{SessionID: sessionID, Prompt: prompt, OutputSchema: schema, ApprovalHook: approval}, emit)
+}
+
+// RunStructuredWithImages is RunStructured with image attachments.
+func (a *Agent) RunStructuredWithImages(ctx context.Context, sessionID, prompt, schema string, images []ImageAttachment, approval ApprovalHook, emit func(Event)) (TurnTrace, error) {
+	return a.rt.RunTurn(ctx, engine.TurnInput{SessionID: sessionID, Prompt: prompt, Images: images, OutputSchema: schema, ApprovalHook: approval}, emit)
 }
 
 // Steer injects a mid-turn instruction into an active session.

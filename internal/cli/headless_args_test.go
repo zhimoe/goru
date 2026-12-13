@@ -25,6 +25,8 @@ func TestParseHeadlessArgs(t *testing.T) {
 		{name: "no prompt", args: []string{"-p"}, wantPrint: true, wantFormat: "text"},
 		{name: "prompt after double dash", args: []string{"--", "-p", "hello"}, wantPrompt: "-p hello", wantFormat: "text"},
 		{name: "common flags", args: []string{"-p", "hello", "--workspace", "/tmp", "--no-mcp", "--approval", "plan"}, wantPrint: true, wantPrompt: "hello", wantFormat: "text"},
+		{name: "json alias", args: []string{"--json", "-p", "hello"}, wantPrint: true, wantPrompt: "hello", wantFormat: "text"},
+		{name: "images", args: []string{"-p", "hello", "--image", "a.png", "--image", "b.jpg"}, wantPrint: true, wantPrompt: "hello", wantFormat: "text"},
 		{name: "old prompt flag", args: []string{"--prompt", "hello"}, wantErr: "not supported"},
 		{name: "old single dash prompt flag", args: []string{"-prompt", "hello"}, wantErr: "not supported"},
 		{name: "print with value", args: []string{"-p=hello"}, wantErr: "does not take a value"},
@@ -53,6 +55,12 @@ func TestParseHeadlessArgs(t *testing.T) {
 			}
 			if got.OutputFormat != tt.wantFormat {
 				t.Fatalf("OutputFormat = %q, want %q", got.OutputFormat, tt.wantFormat)
+			}
+			if tt.name == "json alias" && !got.JSON {
+				t.Fatal("JSON alias not parsed")
+			}
+			if tt.name == "images" && len(got.Images) != 2 {
+				t.Fatalf("Images = %v", got.Images)
 			}
 		})
 	}

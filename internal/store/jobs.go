@@ -15,6 +15,7 @@ type Job struct {
 	Run                         protocol.TurnRun
 	Prompt, Schema, Key, Digest string
 	Mode, Provider, Model       string
+	Images                      []protocol.ImageAttachment
 }
 type JobStore interface {
 	Enqueue(context.Context, Job) error

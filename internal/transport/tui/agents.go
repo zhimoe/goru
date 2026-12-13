@@ -17,11 +17,15 @@ func (m *model) cmdAgents(arg string) {
 	fields := strings.Fields(arg)
 	action := ""
 	id := ""
+	instruction := ""
 	if len(fields) > 0 {
 		action = strings.ToLower(fields[0])
 	}
 	if len(fields) > 1 {
 		id = fields[1]
+	}
+	if len(fields) > 2 {
+		instruction = strings.Join(fields[2:], " ")
 	}
 	switch action {
 	case "", "list":
@@ -42,8 +46,18 @@ func (m *model) cmdAgents(arg string) {
 			return
 		}
 		m.stopAgent(id)
+	case "steer":
+		if id == "" || instruction == "" {
+			m.appendError("Usage: /agents steer <id> <instruction>")
+			return
+		}
+		if err := m.rt.SteerAgent(m.ctx, m.sessionID, id, instruction); err != nil {
+			m.appendError(err.Error())
+			return
+		}
+		m.appendNotice("Steered agent " + shortID(id))
 	default:
-		m.appendError("Usage: /agents [list|report <id>|stop <id>]")
+		m.appendError("Usage: /agents [list|report <id>|stop <id>|steer <id> <text>]")
 	}
 }
 

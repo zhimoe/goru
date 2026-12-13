@@ -22,6 +22,7 @@ func (m *model) applySession(sess protocol.Session, msgs []protocol.Message) {
 	m.plan = nil
 	m.draftImages = nil
 	m.clipboardReading = false
+	m.disabledTools = map[string]bool{}
 	m.autoClosed = false
 	m.menuCacheKey = ""
 	m.input.SetValue("")

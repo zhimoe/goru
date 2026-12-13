@@ -9,7 +9,7 @@ Goru is a single-repo, pure-Go (`CGO_ENABLED=0`) Agent platform that powers two 
 
 - **Providers & Easy Login**: First-class native streaming SSE adapters for **DeepSeek**, **OpenAI**, and **Anthropic** (plus any OpenAI-compatible endpoint) with classified exponential-backoff retry & `Retry-After` support. Run `goru login` or type `/login` in the TUI to pick DeepSeek, OpenAI, or a custom OpenAI-compatible endpoint; the wizard chooses a model and, for reasoning models, a thinking level. Credentials are saved atomically with `0600` permissions.
 - **Amber TUI**: The terminal UI uses niya's Amber palette (Go-cyan brand accent) with a docked input bar, slash-command and `@file` completion, streaming Markdown, structured history, collapsible thinking/tool output (`Ctrl+O` or `/expand`), multiline input (`Ctrl+J` / `Alt+Enter`), mouse-drag selection with OSC52 + native clipboard copy, and clipboard image attachments (`Ctrl+V`/`Alt+V`/`/paste`). `@path` attaches workspace files to the turn. Session/workflow commands include `/status`, `/session`, `/name`, `/new`, `/resume`, `/rewind`, `/diff`, `/copy`, `/tools`, `/trust`, `/logout`, `/plan`, `/review`, `/tasks`, `/agents`, `/search`, `/export`, and `/paste`. Set `GORU_THEME=light` for light terminals.
-- **Unified Agent Engine**: Streaming text & thinking, parallel read-only / sequential write tool scheduling, mid-turn steering (`Steer`), cancellation (`Cancel`), auto/manual context compaction, loop guard, cost/turn budgets, file snapshots and `Rewind`, session `Fork`, `ask_question`, and `spawn_agent` subagents.
+- **Unified Agent Engine**: Streaming text & thinking, parallel read-only / sequential write tool scheduling, mid-turn steering (`Steer`), cancellation (`Cancel`), auto/manual context compaction, loop guard, cost/turn budgets, file snapshots and `Rewind`, session `Fork`, `ask_question`, and synchronous or background `spawn_agent` subagents managed with `/agents`.
 - **Built-in Tools & Agent-Browser**: Filesystem (`read_file`, `write_file`, `edit_file`, `delete_file`, `move_file`, `list_dir`), `glob`, `grep`, `run_command` with optional OS sandbox (+ `bash_output`, `kill_shell`), `git_*`, `update_plan`, `web_fetch` & `web_search`, Vercel `agent-browser` (`browser` tool with snapshot + `@e1` refs), `tool_search`, and `codemode`.
 - **MCP**: Stdio (optional OS sandbox + process-group management) and Streamable HTTP MCP client manager with deferred `tool_search` indexing, per-tool disable, confirmation gating, and hot reload.
 - **Sandboxed JS/TS Plugins (MoeJS)**: Pure-Go `moejs` runtime supporting `.js` and `.ts` plugins (`goru.registerTool`, `goru.on`, `goru.registerCommand`, `goru.log`) with memory limits, context timeouts, and deterministic hot reload — plus the `codemode` tool.
@@ -49,6 +49,7 @@ go build -o bin/goru-server ./cmd/goru-server
 # 5. Headless / CI scripting (the prompt is positional)
 ./bin/goru -p "Summarize this repository" --output-format json
 ./bin/goru --print "Summarize @README.md" --output-format text
+./bin/goru -p "Describe this diagram" --image docs/diagram.png --json
 
 # Validate output against inline JSON Schema or a schema file
 ./bin/goru --output-schema '{"type":"object","required":["summary"]}' -p 'Reply as JSON with a summary field'

@@ -320,11 +320,12 @@ func (s *Server) handleSetMode(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": "valid session_id required"})
 		return
 	}
-	if err := s.rt.Policy.SetSessionMode(body.Session, body.Mode); err != nil {
+	mode, err := s.rt.SetSessionMode(r.Context(), body.Session, body.Mode)
+	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "mode": s.rt.Policy.SessionMode(body.Session)})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"mode": s.rt.Policy.SessionMode(body.Session)})
+	writeJSON(w, http.StatusOK, map[string]any{"mode": mode})
 }
 
 func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {

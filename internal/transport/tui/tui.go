@@ -63,13 +63,13 @@ var slashCommands = []slashCommand{
 	{"rewind", "[message-id]", "Restore files and transcript to an earlier message"},
 	{"diff", "[staged|path]", "Show the workspace git diff"},
 	{"copy", "[last|user|tool|selection|code]", "Copy transcript text to the clipboard"},
-	{"tools", "[name]", "List active and deferred tools"},
+	{"tools", "[+name|-name|reset]", "List or toggle tools for this session"},
 	{"trust", "[status|allow|deny]", "Show or update workspace trust"},
 	{"logout", "[provider]", "Remove a provider credential"},
 	{"plan", "[task|approve|off]", "Enter read-only plan mode or approve a plan"},
 	{"review", "[staged|path]", "Review the current diff in a read-only turn"},
-	{"tasks", "[list|log <id>|stop <id>]", "Manage background shell jobs"},
-	{"agents", "[list|report <id>|stop <id>]", "Manage child subagent sessions"},
+	{"tasks", "[list|log <id>|stop <id>|run <cmd>]", "Manage background shell jobs"},
+	{"agents", "[list|report <id>|stop <id>|steer <id> <text>]", "Manage child subagent sessions"},
 	{"search", "<query>", "Search the current session transcript"},
 	{"export", "[path.md|.jsonl|.html]", "Export the transcript into the workspace"},
 	{"paste", "[clear]", "Attach a PNG image from the clipboard"},
@@ -138,6 +138,7 @@ type model struct {
 	selection        *selectionState
 	draftImages      []protocol.ImageAttachment
 	clipboardReading bool
+	disabledTools    map[string]bool
 
 	queue           []tea.Msg
 	shellCancel     context.CancelFunc
@@ -206,17 +207,18 @@ func newModel(ctx context.Context, rt *runtime.Runtime, sessionID string) *model
 	vp.SoftWrap = false
 
 	m := &model{
-		ctx:         ctx,
-		rt:          rt,
-		sessionID:   sessionID,
-		width:       80,
-		height:      24,
-		vp:          vp,
-		input:       ta,
-		evCh:        make(chan tea.Msg, 256),
-		toolEntries: map[string]int{},
-		historyIdx:  0,
-		bannerDirty: true,
+		ctx:           ctx,
+		rt:            rt,
+		sessionID:     sessionID,
+		width:         80,
+		height:        24,
+		vp:            vp,
+		input:         ta,
+		evCh:          make(chan tea.Msg, 256),
+		toolEntries:   map[string]int{},
+		disabledTools: map[string]bool{},
+		historyIdx:    0,
+		bannerDirty:   true,
 	}
 	m.layout()
 	m.refreshViewport(true)
@@ -1057,6 +1059,7 @@ func (m *model) startTurnWithOptions(prompt string, opts turnOptions) tea.Cmd {
 			Images:         opts.Images,
 			ReadOnly:       opts.ReadOnly,
 			ExpandMentions: opts.ExpandMentions,
+			AllowedTools:   m.allowedTools(),
 			ApprovalMode:   opts.ApprovalMode,
 			SystemExtra:    opts.SystemExtra,
 			ApprovalHook:   approvalHook,
@@ -1251,10 +1254,10 @@ func (m *model) handleSlash(line string) (quit bool) {
 			m.appendNotice("Current mode: " + m.rt.Policy.SessionMode(m.sessionID))
 		} else if m.inPlanMode() {
 			m.appendError("Plan mode is read-only; run /plan off before changing modes")
-		} else if err := m.rt.Policy.SetSessionMode(m.sessionID, arg); err != nil {
+		} else if mode, err := m.rt.SetSessionMode(m.ctx, m.sessionID, arg); err != nil {
 			m.appendError("Invalid mode: " + err.Error())
 		} else {
-			m.appendNotice("Mode set to " + m.rt.Policy.SessionMode(m.sessionID))
+			m.appendNotice("Mode set to " + mode)
 		}
 	case "/expand":
 		switch strings.ToLower(arg) {
@@ -1361,12 +1364,12 @@ func helpLines(width int) []string {
 			{"/mode <ask|auto|plan|yolo>", "Switch approval mode"},
 			{"/diff [staged|path]", "Show the workspace git diff"},
 			{"/copy [last|user|tool|selection|code]", "Copy transcript text"},
-			{"/tools [name]", "List active and deferred tools"},
+			{"/tools [+name|-name|reset]", "List or toggle tools for this session"},
 			{"/trust [status|allow|deny]", "Show or update workspace trust"},
 			{"/plan [task|approve|off]", "Read-only planning and approval"},
 			{"/review [staged|path]", "Read-only diff review"},
-			{"/tasks [list|log|stop]", "Manage background shell jobs"},
-			{"/agents [list|report|stop]", "Manage child subagent sessions"},
+			{"/tasks [list|log|stop|run]", "Manage background shell jobs"},
+			{"/agents [list|report|stop|steer]", "Manage child subagent sessions"},
 			{"/search <query>", "Search the current transcript"},
 			{"/export [path]", "Export Markdown, JSONL, or HTML"},
 			{"/paste [clear]", "Attach or clear clipboard images"},

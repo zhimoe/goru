@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -105,6 +106,30 @@ func TestCmdCopyCodeAndTools(t *testing.T) {
 	m.cmdTools("")
 	if len(m.entries) == 0 || m.entries[len(m.entries)-1].kind != entryRaw {
 		t.Fatal("tools output missing")
+	}
+}
+
+func TestToolsToggleSessionScope(t *testing.T) {
+	m, _ := newTestModel(t, "fixture-key")
+	m.cmdTools("-grep")
+	if !m.disabledTools["grep"] {
+		t.Fatal("grep not disabled")
+	}
+	allowed := m.allowedTools()
+	if slices.Contains(allowed, "grep") || !slices.Contains(allowed, "read_file") {
+		t.Fatalf("allowed tools = %v", allowed)
+	}
+	m.cmdTools("+grep")
+	if m.disabledTools["grep"] {
+		t.Fatal("grep not re-enabled")
+	}
+	m.cmdTools("-grep,-glob")
+	if !m.disabledTools["grep"] || !m.disabledTools["glob"] {
+		t.Fatal("multi-toggle failed")
+	}
+	m.cmdTools("reset")
+	if len(m.disabledTools) != 0 {
+		t.Fatalf("reset left %v", m.disabledTools)
 	}
 }
 

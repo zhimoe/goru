@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/goru/internal/security"
 	"github.com/zhimoe/goru/internal/tools/coding"
 )
 
@@ -16,11 +18,13 @@ func (m *model) cmdTasks(arg string) {
 	fields := strings.Fields(arg)
 	action := ""
 	id := ""
+	command := ""
 	if len(fields) > 0 {
 		action = strings.ToLower(fields[0])
 	}
 	if len(fields) > 1 {
 		id = fields[1]
+		command = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(arg), fields[0]))
 	}
 	switch action {
 	case "", "list":
@@ -41,9 +45,46 @@ func (m *model) cmdTasks(arg string) {
 			return
 		}
 		m.stopTask(id)
+	case "run":
+		if command == "" {
+			m.appendError("Usage: /tasks run <command>")
+			return
+		}
+		m.runTaskCommand(command)
 	default:
-		m.appendError("Usage: /tasks [list|log <id>|stop <id>]")
+		m.appendError("Usage: /tasks [list|log <id>|stop <id>|run <command>]")
 	}
+}
+
+func (m *model) runTaskCommand(command string) {
+	decision, reason := m.rt.Policy.Evaluate(m.sessionID, "run_command", protocol.RiskExec, map[string]any{"command": command})
+	switch decision {
+	case security.DecisionDeny:
+		m.appendError("Blocked: " + reason)
+		return
+	case security.DecisionAsk:
+		m.openPicker("Run background command?", []pickerItem{
+			{label: "Run", desc: reason + " · " + truncateCells(command, 60), value: true},
+			{label: "Cancel", desc: "Do not start this job", value: false},
+		}, func(item pickerItem) tea.Cmd {
+			ok, _ := item.value.(bool)
+			if ok {
+				m.executeTaskCommand(command)
+			}
+			return nil
+		})
+		return
+	}
+	m.executeTaskCommand(command)
+}
+
+func (m *model) executeTaskCommand(command string) {
+	out, err := m.rt.RunBackgroundCommand(m.ctx, m.sessionID, command, true)
+	if err != nil {
+		m.appendError(err.Error())
+		return
+	}
+	m.appendNotice(strings.TrimSpace(out))
 }
 
 func (m *model) taskJobs() []coding.JobInfo {

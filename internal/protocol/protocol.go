@@ -120,16 +120,17 @@ func (u *Usage) Add(other Usage) {
 
 // Session represents a persistent conversation tree.
 type Session struct {
-	ID            string    `json:"id"`
-	Title         string    `json:"title"`
-	Workspace     string    `json:"workspace"`
-	Provider      string    `json:"provider"`
-	Model         string    `json:"model"`
-	HeadEventID   string    `json:"head_event_id,omitempty"`
-	ParentSession string    `json:"parent_session,omitempty"`
-	AgentProfile  string    `json:"agent_profile,omitempty"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ID             string    `json:"id"`
+	Title          string    `json:"title"`
+	Workspace      string    `json:"workspace"`
+	Provider       string    `json:"provider"`
+	Model          string    `json:"model"`
+	HeadEventID    string    `json:"head_event_id,omitempty"`
+	ParentSession  string    `json:"parent_session,omitempty"`
+	AgentProfile   string    `json:"agent_profile,omitempty"`
+	PermissionMode string    `json:"permission_mode,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 // FileSnapshot records content-addressed before/after state for crash-safe rewind.

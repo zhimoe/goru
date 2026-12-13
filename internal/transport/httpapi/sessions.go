@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"net/http"
+	"strings"
 	"uuid"
 
 	"github.com/zhimoe/goru/internal/core/engine"
@@ -122,20 +123,31 @@ func (s *Server) getTurnRun(ctx context.Context, sid, turnID string) (protocol.T
 func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 	sid := r.PathValue("id")
 	var body struct {
-		Prompt string `json:"prompt"`
-		Wait   bool   `json:"wait"`
-		Schema any    `json:"output_schema"`
+		Prompt string                     `json:"prompt"`
+		Wait   bool                       `json:"wait"`
+		Schema any                        `json:"output_schema"`
+		Images []protocol.ImageAttachment `json:"images"`
 	}
 	if err := json.UnmarshalRead(r.Body, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
+	}
+	if len(body.Images) > 4 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "at most 4 images are supported"})
+		return
+	}
+	for _, img := range body.Images {
+		if !strings.HasPrefix(img.MIMEType, "image/") || strings.TrimSpace(img.Data) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "each image needs image/* mime_type and base64 data"})
+			return
+		}
 	}
 	schema := engine.SchemaText(body.Schema)
 	if _, err := engine.ResolveSchema(schema); err != nil {
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
-	trace, status, err := s.startTurn(r.Context(), store.Job{Schema: schema, Run: protocol.TurnRun{SessionID: sid}, Prompt: body.Prompt, Key: r.Header.Get("Idempotency-Key")}, body.Wait)
+	trace, status, err := s.startTurn(r.Context(), store.Job{Schema: schema, Run: protocol.TurnRun{SessionID: sid}, Prompt: body.Prompt, Images: body.Images, Key: r.Header.Get("Idempotency-Key")}, body.Wait)
 	if err != nil {
 		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return

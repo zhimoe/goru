@@ -4,7 +4,7 @@
 - 仓库：`/Users/zhimoe/code/goru`
 - 分支：`feat/cli-niya-parity`
 - 基线：`87412a9`
-- 状态：Phase 0-8 已实现；Phase 9 为延后项。各 Phase 的 commit 在工作树历史中可查。
+- 状态：Phase 0-9 已实现（Phase 9 的剩余限制见该节）。各 Phase 的 commit 在工作树历史中可查。
 - 用法：保留为实施基线；后续变更先更新“风险与未决”，不要回退安全边界。
 
 ---
@@ -982,15 +982,25 @@ func ReadImage(ctx context.Context) (Image, error)
 
 **Commit**：`test(windows): add CMD and console smoke coverage`
 
-### Phase 9 — Deferred（不在首版阻塞）
+### Phase 9 — 已实现项与剩余限制
 
-- 后台常驻 subagent manager（background spawn、send/steer/answer、事件路由、usage 归属）。
-- `/tools` enable/disable（必须是 gate 级、Plan Mode 硬 allowlist）。
-- HTTP/RPC/ACP/SDK 图片输入；ACP image block 解析。
-- `--json` alias（Codex 风格）。
-- session mode 持久化（重启后恢复 plan/auto）。
-- Windows TUI conhost 全自动化（SendKeys/PTY）。
-- `/search` 全文索引/跨 session 搜索。
+已实现：
+
+- background `spawn_agent`（`background=true` 立即返回 agent ID），子 turn 在 runtime 生命周期内运行；`/agents` 支持 list/report/steer/stop；父删除会 cancel 子 agent。usage 记录在子 session trace，不并入父 turn。
+- `/tools +name|-name|reset`：session 级 allowed-tools 过滤，模型 schema 与 gate 同时生效；plan mode 仍由 policy 硬拒绝写/执行。
+- `/tasks run <cmd>`：先走 `PolicyEngine`，ask 由 TUI confirm 批准，写 user audit；plan/deny 仍拦截。
+- headless `--image FILE`（重复、最多 4 个、workspace-only）与 `--json` alias。
+- HTTP prompt `images`、RPC `turn.run` images、Go SDK `RunTurnWithImages`/`RunStructuredWithImages`、Python SDK `images=`。
+- session mode 持久化（SQLite schema/migration + `Runtime.SetSessionMode` + TUI/HTTP/ACP 使用）。
+- `/agents steer <id> <text>`。
+
+剩余限制（不阻塞当前里程碑）：
+
+- `/agents send/answer`（`ask_parent` 的双向问答）尚未实现。
+- ACP 仍声明 `image: false`，未解析 image content block。
+- Windows TUI conhost 全自动化（SendKeys/PTY）未做；保留 Windows-only 单测 + CLI/CMD smoke + 手动清单。
+- `/search` 仍是 active branch 扫描，没有 SQLite FTS/跨 session 搜索。
+- background subagent 的 live event 不会在父 turn 结束后回放到父 transcript；用 `/agents report` 查看。
 
 ---
 

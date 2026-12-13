@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 	head_event_id TEXT NOT NULL DEFAULT '',
 	parent_session TEXT NOT NULL DEFAULT '',
 	agent_profile TEXT NOT NULL DEFAULT '',
+	permission_mode TEXT NOT NULL DEFAULT '',
 	created_at TEXT NOT NULL,
 	updated_at TEXT NOT NULL
 );
@@ -201,6 +202,14 @@ func migrateWorkspace(db *sql.DB) (err error) {
 			return err
 		}
 	}
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('sessions') WHERE name='permission_mode')").Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		if _, err := tx.Exec("ALTER TABLE sessions ADD COLUMN permission_mode TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 
@@ -216,10 +225,10 @@ func (s *SQLiteStore) CreateSession(ctx context.Context, sess protocol.Session) 
 		return ErrNotFound
 	}
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO sessions (id, title, workspace, provider, model, head_event_id, parent_session, agent_profile, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO sessions (id, title, workspace, provider, model, head_event_id, parent_session, agent_profile, permission_mode, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		sess.ID, sess.Title, sess.Workspace, sess.Provider, sess.Model,
-		sess.HeadEventID, sess.ParentSession, sess.AgentProfile,
+		sess.HeadEventID, sess.ParentSession, sess.AgentProfile, sess.PermissionMode,
 		sess.CreatedAt.UTC().Format(time.RFC3339Nano),
 		sess.UpdatedAt.UTC().Format(time.RFC3339Nano),
 	)
@@ -236,13 +245,13 @@ func (s *SQLiteStore) checkOwner(ctx context.Context, id string) error {
 
 func (s *SQLiteStore) GetSession(ctx context.Context, id string) (protocol.Session, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, title, workspace, provider, model, head_event_id, parent_session, agent_profile, created_at, updated_at
+		`SELECT id, title, workspace, provider, model, head_event_id, parent_session, agent_profile, permission_mode, created_at, updated_at
 		 FROM sessions WHERE id = ? AND (?='' OR workspace=?)`, id, s.workspace, s.workspace)
 	return scanSession(row)
 }
 
 func (s *SQLiteStore) ListSessions(ctx context.Context, limit int) (out []protocol.Session, err error) {
-	query := `SELECT id, title, workspace, provider, model, head_event_id, parent_session, agent_profile, created_at, updated_at
+	query := `SELECT id, title, workspace, provider, model, head_event_id, parent_session, agent_profile, permission_mode, created_at, updated_at
 	          FROM sessions WHERE (?='' OR workspace=?) ORDER BY updated_at DESC`
 	args := []any{s.workspace, s.workspace}
 	if limit > 0 {
@@ -273,10 +282,10 @@ func (s *SQLiteStore) UpdateSession(ctx context.Context, sess protocol.Session) 
 		return ErrNotFound
 	}
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE sessions SET title=?, workspace=?, provider=?, model=?, head_event_id=?, parent_session=?, agent_profile=?, updated_at=?
+		`UPDATE sessions SET title=?, workspace=?, provider=?, model=?, head_event_id=?, parent_session=?, agent_profile=?, permission_mode=?, updated_at=?
 		 WHERE id=? AND workspace=?`,
 		sess.Title, sess.Workspace, sess.Provider, sess.Model,
-		sess.HeadEventID, sess.ParentSession, sess.AgentProfile,
+		sess.HeadEventID, sess.ParentSession, sess.AgentProfile, sess.PermissionMode,
 		sess.UpdatedAt.UTC().Format(time.RFC3339Nano), sess.ID, sess.Workspace,
 	)
 	if err != nil {
@@ -719,7 +728,7 @@ func scanSession(row scanner) (protocol.Session, error) {
 	var created, updated string
 	err := row.Scan(
 		&sess.ID, &sess.Title, &sess.Workspace, &sess.Provider, &sess.Model,
-		&sess.HeadEventID, &sess.ParentSession, &sess.AgentProfile, &created, &updated,
+		&sess.HeadEventID, &sess.ParentSession, &sess.AgentProfile, &sess.PermissionMode, &created, &updated,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return protocol.Session{}, ErrNotFound
