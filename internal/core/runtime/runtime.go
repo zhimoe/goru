@@ -103,6 +103,7 @@ type Runtime struct {
 	agentMu      sync.Mutex
 	agentWG      sync.WaitGroup
 	background   map[string]*backgroundRun
+	agentScopes  map[string]agentScope
 }
 
 type turnCtxKey struct{}
@@ -113,8 +114,10 @@ type turnContext struct {
 	approvalHook protocol.ApprovalHook
 	askHook      protocol.AskHook
 
-	readOnly bool
-	depth    int
+	background   *backgroundRun
+	noBackground bool
+	readOnly     bool
+	depth        int
 }
 
 func withTurnContext(ctx context.Context, tc turnContext) context.Context {
@@ -393,15 +396,16 @@ func (r *Runtime) registerBuiltinTools() {
 		},
 	})
 
+	r.registerAgentTools()
 	r.Registry.MustRegister(&tools.FuncTool{
 		ToolName: "spawn_agent",
-		ToolDesc: "Delegate a focused, independent subtask to a subagent profile (e.g., general, explore, reviewer). Synchronous by default; set background=true to return an agent ID immediately and manage it with /agents (list/report/steer/stop).",
+		ToolDesc: "Delegate a focused, independent subtask to a subagent profile (e.g., general, explore, reviewer). Synchronous by default; set background=true to return an agent ID immediately and use wait_agent for results or questions. In one-shot mode use synchronous delegation.",
 		ToolParams: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"profile":    map[string]any{"type": "string", "description": "Subagent profile name (default: general)"},
 				"task":       map[string]any{"type": "string", "description": "Clear task prompt for the subagent"},
-				"background": map[string]any{"type": "boolean", "description": "Run without blocking the parent turn. Cannot request interactive approval or answers."},
+				"background": map[string]any{"type": "boolean", "description": "Run without blocking the parent turn. Use ask_parent for clarification. No interactive approvals."},
 			},
 			"required": []string{"task"},
 		},
@@ -415,6 +419,9 @@ func (r *Runtime) registerBuiltinTools() {
 				return "", fmt.Errorf("task is required")
 			}
 			parentTC := turnContextFrom(ctx)
+			if background && parentTC.noBackground {
+				return "", errors.New("background agents are unavailable in one-shot mode; retry with background=false")
+			}
 			nextDepth := parentTC.depth + 1
 			maxDepth := r.Config.Agent.MaxSubagentDepth
 			if nextDepth > maxDepth {
@@ -431,7 +438,7 @@ func (r *Runtime) registerBuiltinTools() {
 			if parent == nil || parent.Exhausted() {
 				return "", fmt.Errorf("no active turn with available budget")
 			}
-			release, ok := parent.TrySubagent()
+			release, ok := parent.Budget().TrySubagent()
 			if !ok {
 				return "", fmt.Errorf("parallel subagent limit reached")
 			}
@@ -441,15 +448,7 @@ func (r *Runtime) registerBuiltinTools() {
 					release()
 				}
 			}()
-			allowed := prof.AllowedTools
-			if parentTC.allowed != nil {
-				allowed = []string{}
-				for _, name := range parentTC.allowed {
-					if prof.AllowedTools == nil || slices.Contains(prof.AllowedTools, name) {
-						allowed = append(allowed, name)
-					}
-				}
-			}
+			allowed := intersectTools(parentTC.allowed, prof.AllowedTools)
 			childReadOnly := parentTC.readOnly || prof.ReadOnly
 			childID := "sub-" + uuid.New().String()
 			input := engine.TurnInput{
@@ -466,11 +465,12 @@ func (r *Runtime) registerBuiltinTools() {
 				sessionID: childID, allowed: allowed,
 				approvalHook: parentTC.approvalHook,
 				askHook:      parentTC.askHook,
+				noBackground: parentTC.noBackground,
 				readOnly:     childReadOnly,
 				depth:        nextDepth,
 			}
 
-			if err := r.prepareAgent(ctx, parent, parentTC.sessionID, prof.Name, childTurn, input, background, release); err != nil {
+			if err := r.prepareAgent(ctx, parent, parentTC.sessionID, prof.Name, input, background, release); err != nil {
 				return "", err
 			}
 			if background {
@@ -584,8 +584,9 @@ func (r *Runtime) RunTurn(ctx context.Context, in engine.TurnInput, emit func(pr
 		approvalHook: in.ApprovalHook,
 		askHook:      in.AskHook,
 
-		readOnly: in.ReadOnly,
-		depth:    in.Depth,
+		noBackground: in.NoBackground,
+		readOnly:     in.ReadOnly,
+		depth:        in.Depth,
 	})
 	return r.Engine.RunTurn(turnCtx, in, emit)
 }

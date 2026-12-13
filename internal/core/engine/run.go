@@ -130,7 +130,7 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 	if parent := CurrentTurn(ctx); parent != nil {
 		state.Mode = parent.Mode
 		state.budget = parent.budget
-	} else if shared, ok := ctx.Value(budgetKey{}).(*turnBudget); ok {
+	} else if shared, ok := ctx.Value(budgetKey{}).(*TurnBudget); ok {
 		state.budget = shared
 	} else {
 		state.budget = newTurnBudget(e.cfg.Agent.MaxCostUSD, cmp.Or(e.cfg.Agent.MaxParallelAgents, 4))

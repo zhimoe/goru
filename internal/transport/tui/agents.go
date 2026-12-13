@@ -2,9 +2,12 @@ package tui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/zhimoe/goru/internal/core/runtime"
 	"github.com/zhimoe/goru/internal/protocol"
 )
 
@@ -34,6 +37,45 @@ func (m *model) cmdAgents(arg string) {
 			return
 		}
 		m.pickAgents()
+	case "send":
+		if id == "" || instruction == "" {
+			m.appendError("Usage: /agents send <id> <message>")
+			return
+		}
+		if err := m.rt.SendAgent(m.ctx, m.sessionID, id, instruction, m.allowedTools()); err != nil {
+			m.appendError(err.Error())
+			return
+		}
+		m.appendNotice("Started follow-up for " + id)
+	case "answer":
+		if len(fields) < 4 {
+			m.appendError("Usage: /agents answer <id> <question-id> <answer>")
+			return
+		}
+		if err := m.rt.AnswerAgent(m.ctx, m.sessionID, id, fields[2], strings.Join(fields[3:], " ")); err != nil {
+			m.appendError(err.Error())
+			return
+		}
+		m.appendNotice("Answered " + id)
+	case "wait":
+		seconds := 30
+		if len(fields) == 3 {
+			n, err := strconv.Atoi(fields[2])
+			if err != nil || n < 0 || n > 120 {
+				m.appendError("Wait must be 0 to 120 seconds")
+				return
+			}
+			seconds = n
+		}
+		if id == "" || len(fields) > 3 {
+			m.appendError("Usage: /agents wait <id> [seconds]")
+			return
+		}
+		ctx, rt, parent := m.ctx, m.rt, m.sessionID
+		m.nextCmd = func() tea.Msg {
+			result, err := rt.WaitAgent(ctx, parent, id, time.Duration(seconds)*time.Second)
+			return agentWaitMsg{parent, result, err}
+		}
 	case "report", "log":
 		if id == "" {
 			m.appendError("Usage: /agents report <id>")
@@ -57,7 +99,7 @@ func (m *model) cmdAgents(arg string) {
 		}
 		m.appendNotice("Steered agent " + shortID(id))
 	default:
-		m.appendError("Usage: /agents [list|report <id>|stop <id>|steer <id> <text>]")
+		m.appendError("Usage: /agents [list|report|wait|send|answer|stop|steer]")
 	}
 }
 
@@ -78,11 +120,12 @@ func (m *model) pickAgents() {
 	}
 	items := make([]pickerItem, 0, len(agents)*2)
 	for _, sess := range agents {
-		status := m.agentStatus(sess.ID)
+		info := m.agentInfo(sess)
+		status := info.Status
 		label := fmt.Sprintf("%s  %-8s  %-10s  %s", shortID(sess.ID), sess.AgentProfile, status, sessionTitle(sess.Title))
 		desc := sess.UpdatedAt.Local().Format("01-02 15:04")
 		items = append(items, pickerItem{label: "Report  " + label, desc: desc, value: agentAction{kind: "report", id: sess.ID}})
-		if status == "running" {
+		if status == "running" || status == "waiting" {
 			items = append(items, pickerItem{label: "Stop    " + label, desc: "cancel this child turn", value: agentAction{kind: "stop", id: sess.ID}})
 		}
 	}
@@ -106,36 +149,45 @@ func (m *model) showAgents() {
 	}
 	lines := []string{brandStyle.Render(fmt.Sprintf("Subagents · %d", len(agents)))}
 	for _, sess := range agents {
-		status := m.agentStatus(sess.ID)
+		info := m.agentInfo(sess)
+		status := info.Status
 		lines = append(lines, fmt.Sprintf("  %s  %-10s  %-8s  %s", sess.ID, sess.AgentProfile, status, sessionTitle(sess.Title)))
+		if info.QuestionID != "" {
+			lines = append(lines, questionLines(info)...)
+		}
 	}
 	m.appendEntry(entry{kind: entryRaw, lines: lines})
 }
 
+type agentWaitMsg struct {
+	parent string
+	result runtime.AgentSnapshot
+	err    error
+}
+
+func questionLines(info runtime.AgentSnapshot) []string {
+	return []string{boundOutput(sanitizeOutput(info.Question), 4096), fmt.Sprintf("/agents answer %s %s <answer>", info.ID, info.QuestionID)}
+}
+
 func (m *model) showAgentReport(id string) {
-	sess, msgs, err := m.rt.AgentReport(m.ctx, m.sessionID, id)
+	info, err := m.rt.WaitAgent(m.ctx, m.sessionID, id, 0)
+	m.showAgentResult(info, err)
+}
+
+func (m *model) showAgentResult(info runtime.AgentSnapshot, err error) {
 	if err != nil {
 		m.appendError(err.Error())
 		return
 	}
-	text := ""
-	for i := len(msgs) - 1; i >= 0; i-- {
-		if msgs[i].Role == protocol.RoleAssistant && strings.TrimSpace(msgs[i].Content) != "" {
-			text = msgs[i].Content
-			break
-		}
+	lines := []string{brandStyle.Render(fmt.Sprintf("Agent %s · %s", info.ID, info.Profile)), fmt.Sprintf("status  %s", info.Status)}
+	if info.TimedOut {
+		lines = append(lines, "Wait timed out. Agent still running.")
 	}
-	status := m.agentStatus(id)
-	lines := []string{
-		brandStyle.Render(fmt.Sprintf("Agent %s · %s", shortID(sess.ID), sess.AgentProfile)),
-		fmt.Sprintf("status  %s", status),
-		fmt.Sprintf("title   %s", sessionTitle(sess.Title)),
-		"",
+	if info.QuestionID != "" {
+		lines = append(lines, questionLines(info)...)
 	}
-	if strings.TrimSpace(text) == "" {
-		lines = append(lines, dimStyle.Render("(no assistant report yet)"))
-	} else {
-		lines = append(lines, strings.Split(boundOutput(sanitizeOutput(m.redact(text)), 16*1024), "\n")...)
+	if info.Report != "" {
+		lines = append(lines, strings.Split(boundOutput(sanitizeOutput(info.Report), 16*1024), "\n")...)
 	}
 	m.appendEntry(entry{kind: entryRaw, lines: lines})
 }
@@ -153,30 +205,10 @@ func (m *model) stopAgent(id string) {
 	m.appendNotice("Stopped agent " + shortID(id))
 }
 
-// A missing terminal trace can indicate a crash. Never infer success from
-// absence in the live agent registry.
-func (m *model) agentStatus(id string) string {
-	if m.rt.AgentRunning(id) {
-		return "running"
-	}
-	traces, err := m.rt.Store.ListTraces(m.ctx, id, 1)
+func (m *model) agentInfo(sess protocol.Session) runtime.AgentSnapshot {
+	info, err := m.rt.AgentSummary(m.ctx, m.sessionID, sess.ID)
 	if err != nil {
-		return "unknown"
+		return runtime.AgentSnapshot{ID: sess.ID, Status: "unknown"}
 	}
-	if len(traces) == 0 {
-		return "interrupted"
-	}
-	tr := traces[0]
-	switch {
-	case tr.StopReason == "cancelled":
-		return "cancelled"
-	case tr.Error != "" || tr.StopReason == "error":
-		return "failed"
-	case tr.StopReason == "end_turn" || tr.StopReason == "stop" || tr.StopReason == "stop_sequence":
-		return "completed"
-	case tr.StopReason == "" || tr.StopReason == "lease_expired":
-		return "interrupted"
-	default:
-		return string(tr.StopReason)
-	}
+	return info
 }

@@ -34,14 +34,14 @@ type TurnState struct {
 	ID, Mode string
 	Send     func(protocol.EventType, map[string]any)
 	usage    *protocol.Usage
-	budget   *turnBudget
+	budget   *TurnBudget
 }
 
 func CurrentTurn(ctx context.Context) *TurnState {
 	v, _ := ctx.Value(stateKey{}).(*TurnState)
 	return v
 }
-func (s *TurnState) Exhausted() bool { return s != nil && s.budget.exhausted.Load() }
+func (s *TurnState) Exhausted() bool { return s != nil && s.budget.Exhausted() }
 
 // Account rolls usage into a trace. Requests charge the shared budget separately.
 func (s *TurnState) Account(u protocol.Usage) { s.usage.Add(u) }

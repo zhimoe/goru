@@ -134,6 +134,7 @@ func Run(ctx context.Context, rt *runtime.Runtime, opts Options) (protocol.TurnT
 		Prompt:         opts.Prompt,
 		Images:         opts.Images,
 		ExpandMentions: true,
+		NoBackground:   true,
 		ApprovalHook:   approvalHook,
 	}, emit)
 

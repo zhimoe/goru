@@ -42,15 +42,15 @@ func TestBudgetReservation(t *testing.T) {
 func TestSubagentSlotsAreSharedAndReusable(t *testing.T) {
 	parent := &TurnState{budget: newTurnBudget(0, 1)}
 	child := &TurnState{budget: parent.budget}
-	release, ok := parent.TrySubagent()
+	release, ok := parent.Budget().TrySubagent()
 	if !ok {
 		t.Fatal("first admission denied")
 	}
-	if _, ok := child.TrySubagent(); ok {
+	if _, ok := child.Budget().TrySubagent(); ok {
 		t.Fatal("nested agent exceeded cap")
 	}
 	release()
-	release, ok = parent.TrySubagent()
+	release, ok = parent.Budget().TrySubagent()
 	if !ok {
 		t.Fatal("slot not returned")
 	}

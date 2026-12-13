@@ -69,7 +69,7 @@ var slashCommands = []slashCommand{
 	{"plan", "[task|approve|off]", "Enter read-only plan mode or approve a plan"},
 	{"review", "[staged|path]", "Review the current diff in a read-only turn"},
 	{"tasks", "[list|log <id>|stop <id>|run <cmd>]", "Manage background shell jobs"},
-	{"agents", "[list|report <id>|stop <id>|steer <id> <text>]", "Manage child subagent sessions"},
+	{"agents", "[list|report|wait|send|answer|stop|steer]", "Manage child subagent sessions"},
 	{"search", "<query>", "Search the current session transcript"},
 	{"export", "[path.md|.jsonl|.html]", "Export the transcript into the workspace"},
 	{"paste", "[clear]", "Attach a PNG image from the clipboard"},
@@ -507,6 +507,12 @@ func (m *model) addUserMessage(text string) {
 // Update
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if result, ok := msg.(agentWaitMsg); ok {
+		if result.parent == m.sessionID {
+			m.showAgentResult(result.result, result.err)
+		}
+		return m, nil
+	}
 	if m.login != nil {
 		return m.updateLogin(msg)
 	}
@@ -864,6 +870,12 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.busy {
+			if !strings.Contains(text, "\n") && (text == "/agents" || strings.HasPrefix(text, "/agents ")) {
+				m.cmdAgents(strings.TrimSpace(strings.TrimPrefix(text, "/agents")))
+				cmd := m.nextCmd
+				m.nextCmd = nil
+				return m, cmd
+			}
 			if text != "" {
 				m.rt.Engine.Steer(m.sessionID, text)
 				m.appendNotice("Queued steer: " + text)
@@ -1393,7 +1405,7 @@ func helpLines(width int) []string {
 			{"/plan [task|approve|off]", "Read-only planning and approval"},
 			{"/review [staged|path]", "Read-only diff review"},
 			{"/tasks [list|log|stop|run]", "Manage background shell jobs"},
-			{"/agents [list|report|stop|steer]", "Manage child subagent sessions"},
+			{"/agents [list|report|wait|send|answer|stop|steer]", "Manage child subagent sessions"},
 			{"/search <query>", "Search the current transcript"},
 			{"/export [path]", "Export Markdown, JSONL, or HTML"},
 			{"/paste [clear]", "Attach or clear clipboard images"},

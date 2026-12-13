@@ -996,7 +996,7 @@ func ReadImage(ctx context.Context) (Image, error)
 
 剩余限制（不阻塞当前里程碑）：
 
-- `/agents send/answer`（`ask_parent` 的双向问答）尚未实现。
+- `/agents send` 和 `/agents answer` 在后续 A03 中交付，见[使用说明](../tui-commands.md#后台代理协作)。
 - ACP 仍声明 `image: false`，未解析 image content block。
 - Windows TUI conhost 全自动化（SendKeys/PTY）未做；保留 Windows-only 单测 + CLI/CMD smoke + 手动清单。
 - `/search` 仍是 active branch 扫描，没有 SQLite FTS/跨 session 搜索。
@@ -1103,7 +1103,7 @@ powershell -NoProfile -File scripts/test-windows.ps1
 
 2026-12-13 复核。后台 spawn、steer、工具切换、权限持久化以及 HTTP/RPC/SDK 图片已交付。具体使用范围见 [TUI 命令](../tui-commands.md)。
 
-- 后台代理与父级分开记账，共用工作区。关闭 Runtime 会取消并等待后台任务。进程退出不会留下常驻 worker。A01 已实现共享预算与并发限制。A02 已实现删除父会话时的后代回收。结果路由与工作树隔离见 TODO A03–A04。
+- 后台代理与父级分开记账，共用工作区。关闭 Runtime 会取消并等待后台任务。进程退出不会留下常驻 worker。A01 已实现共享预算与并发限制。A02 已实现删除父会话时的后代回收。A03 已交付子代理等待、答复与后续指令。工作树隔离见 TODO A04。
 - 工具选择仅在当前 TUI 进程内按会话保存。计划草稿和进入前模式不持久化。恢复计划后退出回到 ask。跨进程一致性见 C06。
 - ACP 图片、Windows 控制台和搜索性能见 C07。当前搜索扫描活动分支，导出上限 8 MiB。
 - 保留现有选择：文件引用遇到 ask 或 deny 跳过并提示，auto 按工具风险分级。动态模式信息仍放在提示词尾部。

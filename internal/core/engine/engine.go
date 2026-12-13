@@ -38,6 +38,7 @@ type TurnInput struct {
 	AskHook          protocol.AskHook
 	ReadOnly         bool
 	ExpandMentions   bool
+	NoBackground     bool
 	Metadata         map[string]any
 	MaxTurns         int
 	Depth            int

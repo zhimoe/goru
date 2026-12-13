@@ -126,7 +126,7 @@ func (e *Engine) compact(ctx context.Context, sessionID string, send func(protoc
 
 	summary := "Compacted conversation summary:\n" + transcriptTail(transcript.String(), 4000)
 	if prov != nil {
-		var budget *turnBudget
+		var budget *TurnBudget
 		state := CurrentTurn(ctx)
 		if state != nil {
 			budget = state.budget

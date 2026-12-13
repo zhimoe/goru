@@ -36,10 +36,7 @@ func (r *Runtime) ListAgents(ctx context.Context, parentID string) ([]protocol.S
 
 // AgentReport loads a child agent's transcript after validating ownership.
 func (r *Runtime) AgentReport(ctx context.Context, parentID, childID string) (protocol.Session, []protocol.Message, error) {
-	if err := r.validateAgent(ctx, parentID, childID); err != nil {
-		return protocol.Session{}, nil, err
-	}
-	sess, err := r.Store.GetSession(ctx, childID)
+	sess, err := r.agentSession(ctx, parentID, childID)
 	if err != nil {
 		return protocol.Session{}, nil, err
 	}
@@ -52,7 +49,7 @@ func (r *Runtime) AgentReport(ctx context.Context, parentID, childID string) (pr
 
 // StopAgent cancels a running child agent after validating ownership.
 func (r *Runtime) StopAgent(ctx context.Context, parentID, childID string) (bool, error) {
-	if err := r.validateAgent(ctx, parentID, childID); err != nil {
+	if _, err := r.agentSession(ctx, parentID, childID); err != nil {
 		return false, err
 	}
 	return r.cancelAgent(childID), nil
@@ -60,7 +57,7 @@ func (r *Runtime) StopAgent(ctx context.Context, parentID, childID string) (bool
 
 // SteerAgent injects a steering instruction into a running child agent.
 func (r *Runtime) SteerAgent(ctx context.Context, parentID, childID, instruction string) error {
-	if err := r.validateAgent(ctx, parentID, childID); err != nil {
+	if _, err := r.agentSession(ctx, parentID, childID); err != nil {
 		return err
 	}
 	if strings.TrimSpace(instruction) == "" {
@@ -79,30 +76,30 @@ func (r *Runtime) AgentRunning(childID string) bool {
 	return r.background[childID] != nil || r.Engine.Running(childID)
 }
 
-func (r *Runtime) validateAgent(ctx context.Context, parentID, childID string) error {
-	parentID = strings.TrimSpace(parentID)
-	childID = strings.TrimSpace(childID)
-	if parentID == "" || childID == "" {
-		return errors.New("parent and child session ids are required")
+func (r *Runtime) agentSession(ctx context.Context, parentID, childID string) (protocol.Session, error) {
+	if strings.TrimSpace(parentID) == "" || strings.TrimSpace(childID) == "" {
+		return protocol.Session{}, errors.New("parent and child session ids are required")
 	}
 	sess, err := r.Store.GetSession(ctx, childID)
 	if err != nil {
-		return err
+		return protocol.Session{}, err
 	}
 	if sess.Workspace != r.Config.Workspace || sess.ParentSession != parentID || strings.TrimSpace(sess.AgentProfile) == "" {
-		return store.ErrNotFound
+		return protocol.Session{}, store.ErrNotFound
 	}
-	return nil
+	return sess, nil
 }
 
 type backgroundRun struct {
-	cancel context.CancelFunc
-	done   chan struct{}
+	pending *agentQuestion
+	changed chan struct{}
+	cancel  context.CancelFunc
+	done    chan struct{}
 }
 
 // Publishing the session and registering cancellation must be atomic with
 // respect to the deletion snapshot. No model or tool runs under this lock.
-func (r *Runtime) prepareAgent(ctx context.Context, parent *engine.TurnState, parentID, profile string, child turnContext, in engine.TurnInput, background bool, release func()) error {
+func (r *Runtime) prepareAgent(ctx context.Context, parent *engine.TurnState, parentID, profile string, in engine.TurnInput, background bool, release func()) error {
 	r.agentMu.Lock()
 	defer r.agentMu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -122,17 +119,27 @@ func (r *Runtime) prepareAgent(ctx context.Context, parent *engine.TurnState, pa
 		r.Engine.ForgetSession(id)
 		return err
 	}
-	if !background {
-		return nil
+	if r.agentScopes == nil {
+		r.agentScopes = make(map[string]agentScope)
 	}
+	r.agentScopes[id] = agentScope{budget: parent.Budget(), allowed: in.AllowedTools, mode: parent.Mode, readOnly: in.ReadOnly, depth: in.Depth}
+	if background {
+		r.startAgentLocked(parent.Budget(), in, release)
+	}
+	return nil
+}
+
+func (r *Runtime) startAgentLocked(budget *engine.TurnBudget, in engine.TurnInput, release func()) {
+	id := in.SessionID
+	child := turnContext{sessionID: id, allowed: in.AllowedTools, depth: in.Depth, readOnly: in.ReadOnly}
 	if r.background == nil {
 		r.background = make(map[string]*backgroundRun)
 	}
-	detached, cancel := context.WithCancel(parent.WithBudget(r.baseCtx))
-	run := &backgroundRun{cancel: cancel, done: make(chan struct{})}
+	detached, cancel := context.WithCancel(budget.WithBudget(r.baseCtx))
+	run := &backgroundRun{changed: make(chan struct{}), cancel: cancel, done: make(chan struct{})}
+	child.background = run
 	r.background[id] = run
 	// Parent transports can disappear as soon as the spawning turn returns.
-	child.approvalHook, child.askHook = nil, nil
 	in.ApprovalHook, in.AskHook = nil, nil
 	r.agentWG.Go(func() {
 		defer func() {
@@ -145,7 +152,6 @@ func (r *Runtime) prepareAgent(ctx context.Context, parent *engine.TurnState, pa
 		}()
 		_, _ = r.Engine.RunTurn(withTurnContext(detached, child), in, nil)
 	})
-	return nil
 }
 
 func (r *Runtime) cancelAgent(id string) bool {
@@ -206,6 +212,9 @@ func (r *Runtime) cancelDescendants(ctx context.Context, root string) ([]string,
 				wait = append(wait, run.done)
 			}
 		}
+	}
+	for _, id := range ids {
+		delete(r.agentScopes, id)
 	}
 	return ids[1:], wait, nil
 }

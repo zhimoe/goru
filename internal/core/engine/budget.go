@@ -8,9 +8,9 @@ import (
 	"github.com/zhimoe/goru/internal/llm"
 )
 
-// A root turn and all its descendants share admission, even when a child
+// TurnBudget controls a root turn and all its descendants, even when a child
 // outlives its parent. Each turn still owns its trace and event callbacks.
-type turnBudget struct {
+type TurnBudget struct {
 	slots     chan struct{}
 	request   chan struct{}
 	limit     float64
@@ -20,22 +20,24 @@ type turnBudget struct {
 
 type budgetKey struct{}
 
-func newTurnBudget(limit float64, agents int) *turnBudget {
-	b := &turnBudget{limit: limit, slots: make(chan struct{}, agents)}
+func newTurnBudget(limit float64, agents int) *TurnBudget {
+	b := &TurnBudget{limit: limit, slots: make(chan struct{}, agents)}
 	if limit > 0 {
 		b.request = make(chan struct{}, 1)
 	}
 	return b
 }
 
+func (s *TurnState) Budget() *TurnBudget { return s.budget }
+func (b *TurnBudget) Exhausted() bool    { return b.exhausted.Load() }
+
 // WithBudget propagates only the shared limits into a detached context.
-func (s *TurnState) WithBudget(ctx context.Context) context.Context {
-	return context.WithValue(ctx, budgetKey{}, s.budget)
+func (b *TurnBudget) WithBudget(ctx context.Context) context.Context {
+	return context.WithValue(ctx, budgetKey{}, b)
 }
 
 // TrySubagent must not block: a synchronous parent could hold the last slot.
-func (s *TurnState) TrySubagent() (release func(), ok bool) {
-	b := s.budget
+func (b *TurnBudget) TrySubagent() (release func(), ok bool) {
 	select {
 	case b.slots <- struct{}{}:
 		return func() { <-b.slots }, true
@@ -48,7 +50,7 @@ var errCostLimit = errors.New("turn cost limit reached")
 
 // Until the provider returns its actual cost, reserve all remaining credit.
 // Do not hold the reservation during tool execution or delegation.
-func (b *turnBudget) stream(ctx context.Context, p llm.Provider, req llm.Request, emit func(llm.Delta)) (llm.Response, error) {
+func (b *TurnBudget) stream(ctx context.Context, p llm.Provider, req llm.Request, emit func(llm.Delta)) (llm.Response, error) {
 	if b == nil || b.request == nil {
 		return p.Stream(ctx, req, emit)
 	}

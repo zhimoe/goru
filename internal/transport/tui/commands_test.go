@@ -169,7 +169,7 @@ func TestAgentStatusRequiresTerminalTrace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status := m.agentStatus(child.ID); status != "interrupted" {
+	if status := m.agentInfo(child).Status; status != "interrupted" {
 		t.Fatal(status)
 	}
 	for _, tc := range []struct {
@@ -179,7 +179,7 @@ func TestAgentStatusRequiresTerminalTrace(t *testing.T) {
 		if err := rt.Store.SaveTrace(t.Context(), protocol.TurnTrace{TurnID: tc.want, SessionID: child.ID, StopReason: tc.reason}); err != nil {
 			t.Fatal(err)
 		}
-		if got := m.agentStatus(child.ID); got != tc.want {
+		if got := m.agentInfo(child).Status; got != tc.want {
 			t.Fatalf("status %q want %q", got, tc.want)
 		}
 	}

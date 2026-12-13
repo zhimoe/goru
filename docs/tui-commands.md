@@ -44,15 +44,25 @@
 | `/plan off` | 退出 plan mode，恢复原权限模式。 |
 | `/review [staged\|path]` | 生成 diff 并启动只读 review turn；不修改文件。 |
 | `/tasks [list\|log <id>\|stop <id>\|run <cmd>]` | 管理当前 session 的 background shell jobs；`run` 先走 policy（deny/ask/allow），ask 会弹确认。 |
-| `/agents [list\|report <id>\|stop <id>\|steer <id> <text>]` | 管理当前 session 的 child subagent sessions；fork 不会出现在列表中。`spawn_agent` 可传 `background=true`。 |
+| `/agents` 或 `/agents list` | 打开子代理选择器或列出完整 ID 与待答问题。只显示当前会话直接委派的代理，排除 fork。 |
+| `/agents report <id>` | 立即查看状态、待答问题或最新完成的报告。 |
+| `/agents wait <id> [秒]` | 异步等待报告或问题，默认 30 秒，范围 0–120 秒。超时不会停止代理。 |
+| `/agents answer <id> <问题ID> <回答>` | 回答指定问题。过期或已回答的 ID 不能再次使用。 |
+| `/agents send <id> <任务>` | 在空闲子会话中开始新的后台轮次。 |
+| `/agents steer <id> <指令>` | 纠正运行中的代理，在下一步边界注入指令。 |
+| `/agents stop <id>` | 请求停止正在运行或等待回答的代理。 |
 | `/search <query>` | 搜索当前 active branch；结果用 picker 展示。 |
 | `/export [path]` | 导出当前 branch 为 `.md`、`.jsonl` 或 `.html`；默认 `goru-session-<id8>.md`。 |
 
-`/agents list` 和 `/tasks list` 显示可直接传给管理命令的完整 ID。模型调用 `spawn_agent` 时默认同步执行。设为 `background=true` 会立即返回子会话 ID。后台任务继承父轮次的权限和工具限制，不使用父轮次的交互回调。需要审批的操作会被拒绝，无法向用户提问。
+## 后台代理协作
 
-后台费用记录在子会话，同一根轮次内共享费用上限和并发名额。删除空闲父会话会取消并等待整棵代理树的后台任务，关闭关联浏览器和 shell，保留子会话历史和独立 fork。退出 Goru 时会取消并等待后台代理，因此单次脚本需要结果时应使用同步委派。
+例如，父代理委派了一次目录审查。输入 `/agents list` 找到子代理 ID，再用 `/agents wait <id>`。当子代理调用 `ask_parent` 时，状态变为 `waiting`，界面显示问题和带有两个 ID 的答复命令。将末尾的 `<answer>` 换为实际答案，提交后再次等待。报告完成后，可用 `/agents send <id> 追加检查测试覆盖率` 延续原会话。父轮次忙时也能查看和回答问题，发送新任务需等父轮次结束。
 
-`/agents` 使用最近一次轮次记录显示状态。正常完成显示 `completed`，失败显示 `failed`，取消显示 `cancelled`，没有终态记录时显示 `interrupted`。费用或步数耗尽时显示 `cost_limit` 或 `max_turns`。
+模型通过 `spawn_agent` 默认同步委派。指定 `background=true` 会返回子会话 ID。模型可以调用 `list_agents`、`wait_agent`、`answer_agent`、`send_agent` 和 `cancel_agent`。模型的等待参数 `timeout_ms` 使用毫秒，默认 30000，范围 0–120000。0 表示立即查询。模型答复和取消按写操作审批。后台代理不能使用父轮次的用户交互回调，需要用户审批的操作会被拒绝。
+
+后台费用记录在子会话，同一根轮次共享费用上限和并发名额。删除空闲父会话会取消并等待后台后代，关闭关联浏览器和 shell，保留子会话历史和独立 fork。退出 Goru 会取消并等待后台代理。`-p`、`run` 和 `exec` 单次调用只支持同步委派。
+
+正常完成显示 `completed`，失败显示 `failed`，取消显示 `cancelled`，没有终态记录时显示 `interrupted`。费用或步数耗尽时显示 `cost_limit` 或 `max_turns`。重启后可读取 SQLite 已保存的最终报告。待答问题和原始授权范围只在进程内有效，重启后请重新委派。
 
 ## 附件
 
