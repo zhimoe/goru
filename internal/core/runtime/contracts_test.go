@@ -98,7 +98,7 @@ func TestNestedEventsAndProfile(t *testing.T) {
 			}
 			defer rt.Close()
 			seen := map[protocol.EventType]bool{}
-			_, err = rt.RunTurn(t.Context(), engine.TurnInput{SessionID: "s", TurnID: "t", Prompt: "test"}, func(ev protocol.Event) {
+			trace, err := rt.RunTurn(t.Context(), engine.TurnInput{SessionID: "s", TurnID: "t", Prompt: "test"}, func(ev protocol.Event) {
 				if ev.Type == protocol.EventPlanUpdated || ev.Payload["tool_name"] == "update_plan" || ev.Payload["tool_name"] == "write_file" {
 					if ev.TurnID != "t" || ev.SessionID != "s" || ev.Timestamp.IsZero() {
 						t.Error("invalid event identity", ev)
@@ -114,6 +114,9 @@ func TestNestedEventsAndProfile(t *testing.T) {
 					t.Error("missing inner events", seen)
 				}
 			} else {
+				if len(trace.Tools) != 1 || !strings.Contains(trace.Tools[0].Error, "max_turns") {
+					t.Fatalf("incomplete child reported success: %+v", trace.Tools)
+				}
 				if len(provider.calls) != 3 || provider.calls[1].Model != "cheap" || len(provider.calls[1].Tools) != 1 || provider.calls[1].Tools[0].Name != "read_file" {
 					t.Errorf("wrong child model, tools or max_turns (calls %d)", len(provider.calls))
 				}

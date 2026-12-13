@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"github.com/zhimoe/goru/internal/core/engine"
 	"github.com/zhimoe/goru/internal/protocol"
 	"github.com/zhimoe/goru/internal/store"
 	"io"
@@ -102,7 +103,10 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]string{"error": "session not found"})
 		return
 	}
-	if err := s.rt.DeleteSession(r.Context(), id); err != nil {
+	if err := s.rt.DeleteSession(r.Context(), id); errors.Is(err, engine.ErrSessionBusy) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "session busy"})
+		return
+	} else if err != nil {
 		writeJSON(w, 500, map[string]string{"error": "delete failed"})
 		return
 	}

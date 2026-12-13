@@ -78,10 +78,7 @@ func (m *model) pickAgents() {
 	}
 	items := make([]pickerItem, 0, len(agents)*2)
 	for _, sess := range agents {
-		status := "finished"
-		if m.rt.AgentRunning(sess.ID) {
-			status = "running"
-		}
+		status := m.agentStatus(sess.ID)
 		label := fmt.Sprintf("%s  %-8s  %-10s  %s", shortID(sess.ID), sess.AgentProfile, status, sessionTitle(sess.Title))
 		desc := sess.UpdatedAt.Local().Format("01-02 15:04")
 		items = append(items, pickerItem{label: "Report  " + label, desc: desc, value: agentAction{kind: "report", id: sess.ID}})
@@ -109,10 +106,7 @@ func (m *model) showAgents() {
 	}
 	lines := []string{brandStyle.Render(fmt.Sprintf("Subagents · %d", len(agents)))}
 	for _, sess := range agents {
-		status := "finished"
-		if m.rt.AgentRunning(sess.ID) {
-			status = "running"
-		}
+		status := m.agentStatus(sess.ID)
 		lines = append(lines, fmt.Sprintf("  %s  %-10s  %-8s  %s", sess.ID, sess.AgentProfile, status, sessionTitle(sess.Title)))
 	}
 	m.appendEntry(entry{kind: entryRaw, lines: lines})
@@ -131,10 +125,7 @@ func (m *model) showAgentReport(id string) {
 			break
 		}
 	}
-	status := "finished"
-	if m.rt.AgentRunning(id) {
-		status = "running"
-	}
+	status := m.agentStatus(id)
 	lines := []string{
 		brandStyle.Render(fmt.Sprintf("Agent %s · %s", shortID(sess.ID), sess.AgentProfile)),
 		fmt.Sprintf("status  %s", status),
@@ -160,4 +151,32 @@ func (m *model) stopAgent(id string) {
 		return
 	}
 	m.appendNotice("Stopped agent " + shortID(id))
+}
+
+// A missing terminal trace can indicate a crash. Never infer success from
+// absence in the live agent registry.
+func (m *model) agentStatus(id string) string {
+	if m.rt.AgentRunning(id) {
+		return "running"
+	}
+	traces, err := m.rt.Store.ListTraces(m.ctx, id, 1)
+	if err != nil {
+		return "unknown"
+	}
+	if len(traces) == 0 {
+		return "interrupted"
+	}
+	tr := traces[0]
+	switch {
+	case tr.StopReason == "cancelled":
+		return "cancelled"
+	case tr.Error != "" || tr.StopReason == "error":
+		return "failed"
+	case tr.StopReason == "end_turn" || tr.StopReason == "stop" || tr.StopReason == "stop_sequence":
+		return "completed"
+	case tr.StopReason == "" || tr.StopReason == "lease_expired":
+		return "interrupted"
+	default:
+		return string(tr.StopReason)
+	}
 }

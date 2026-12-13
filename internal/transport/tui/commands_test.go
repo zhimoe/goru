@@ -162,3 +162,25 @@ func TestPickerFilterAndTrustStatus(t *testing.T) {
 		t.Fatalf("trust status missing: %+v", m.entries)
 	}
 }
+
+func TestAgentStatusRequiresTerminalTrace(t *testing.T) {
+	m, rt := newTestModel(t, "fixture-key")
+	child, err := rt.Engine.EnsureSession(t.Context(), "child", "child", m.sessionID, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status := m.agentStatus(child.ID); status != "interrupted" {
+		t.Fatal(status)
+	}
+	for _, tc := range []struct {
+		reason protocol.StopReason
+		want   string
+	}{{"end_turn", "completed"}, {"error", "failed"}, {"cancelled", "cancelled"}, {"cost_limit", "cost_limit"}} {
+		if err := rt.Store.SaveTrace(t.Context(), protocol.TurnTrace{TurnID: tc.want, SessionID: child.ID, StopReason: tc.reason}); err != nil {
+			t.Fatal(err)
+		}
+		if got := m.agentStatus(child.ID); got != tc.want {
+			t.Fatalf("status %q want %q", got, tc.want)
+		}
+	}
+}

@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strings"
@@ -94,19 +95,42 @@ func (r *Runtime) validateAgent(ctx context.Context, parentID, childID string) e
 	return nil
 }
 
-// Register cancellation before handing the ID to the caller. Close fences
-// registration with the same lock and waits for traces before closing stores.
-func (r *Runtime) startBackgroundAgent(base context.Context, child turnContext, in engine.TurnInput, release func()) error {
+type backgroundRun struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+// Publishing the session and registering cancellation must be atomic with
+// respect to the deletion snapshot. No model or tool runs under this lock.
+func (r *Runtime) prepareAgent(ctx context.Context, parent *engine.TurnState, parentID, profile string, child turnContext, in engine.TurnInput, background bool, release func()) error {
 	r.agentMu.Lock()
 	defer r.agentMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := r.baseCtx.Err(); err != nil {
 		return err
 	}
-	if r.background == nil {
-		r.background = make(map[string]context.CancelFunc)
+	id := in.SessionID
+	if err := r.Policy.SetSessionMode(id, parent.Mode); err != nil {
+		return err
 	}
-	ctx, cancel := context.WithCancel(base)
-	r.background[in.SessionID] = cancel
+	choice := parent.ModelChoice
+	choice.Model = cmp.Or(in.Model, choice.Model)
+	r.Engine.SetSessionModel(id, choice)
+	if _, err := r.Engine.EnsureSession(ctx, id, "Subagent: "+profile, parentID, profile); err != nil {
+		r.Engine.ForgetSession(id)
+		return err
+	}
+	if !background {
+		return nil
+	}
+	if r.background == nil {
+		r.background = make(map[string]*backgroundRun)
+	}
+	detached, cancel := context.WithCancel(parent.WithBudget(r.baseCtx))
+	run := &backgroundRun{cancel: cancel, done: make(chan struct{})}
+	r.background[id] = run
 	// Parent transports can disappear as soon as the spawning turn returns.
 	child.approvalHook, child.askHook = nil, nil
 	in.ApprovalHook, in.AskHook = nil, nil
@@ -115,21 +139,73 @@ func (r *Runtime) startBackgroundAgent(base context.Context, child turnContext, 
 			cancel()
 			release()
 			r.agentMu.Lock()
-			delete(r.background, in.SessionID)
+			delete(r.background, id)
+			close(run.done)
 			r.agentMu.Unlock()
 		}()
-		_, _ = r.Engine.RunTurn(withTurnContext(ctx, child), in, nil)
+		_, _ = r.Engine.RunTurn(withTurnContext(detached, child), in, nil)
 	})
 	return nil
 }
 
 func (r *Runtime) cancelAgent(id string) bool {
 	r.agentMu.Lock()
-	cancel := r.background[id]
-	r.agentMu.Unlock()
-	if cancel != nil {
-		cancel()
+	defer r.agentMu.Unlock()
+	if run := r.background[id]; run != nil {
+		run.cancel()
 		return true
 	}
 	return r.Engine.Cancel(id)
+}
+
+// An admitted background agent may still be waiting to enter Engine.RunTurn.
+func (r *Runtime) reserveIdle(id string) (func(), error) {
+	r.agentMu.Lock()
+	defer r.agentMu.Unlock()
+	if r.background[id] != nil {
+		return nil, engine.ErrSessionBusy
+	}
+	return r.Engine.ReserveSession(id)
+}
+
+// The root is reserved by DeleteSession. Cancel all detached descendants
+// before releasing agentMu so no cancelled parent can publish a new child.
+// Synchronous children inherit cancellation and finish before their caller.
+func (r *Runtime) cancelDescendants(ctx context.Context, root string) ([]string, []chan struct{}, error) {
+	r.agentMu.Lock()
+	defer r.agentMu.Unlock()
+	sess, err := r.Store.GetSession(ctx, root)
+	if err != nil {
+		return nil, nil, err
+	}
+	if sess.Workspace != r.Config.Workspace {
+		return nil, nil, store.ErrNotFound
+	}
+	sessions, err := r.Store.ListSessions(ctx, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	children := make(map[string][]string)
+	for _, s := range sessions {
+		if s.Workspace == sess.Workspace && strings.TrimSpace(s.AgentProfile) != "" {
+			children[s.ParentSession] = append(children[s.ParentSession], s.ID)
+		}
+	}
+	ids := []string{root}
+	seen := map[string]bool{root: true}
+	var wait []chan struct{}
+	for i := 0; i < len(ids); i++ {
+		for _, id := range children[ids[i]] {
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			ids = append(ids, id)
+			if run := r.background[id]; run != nil {
+				run.cancel()
+				wait = append(wait, run.done)
+			}
+		}
+	}
+	return ids[1:], wait, nil
 }

@@ -75,11 +75,6 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 	if len(title) > 60 {
 		title = strings.ToValidUTF8(title[:60], "") + "..."
 	}
-	sess, err := e.EnsureSession(turnCtx, sessID, title, "", "")
-	if err != nil {
-		return protocol.TurnTrace{SessionID: sessID}, err
-	}
-
 	turnID := in.TurnID
 	if turnID == "" {
 		turnID = uuid.New().String()
@@ -87,13 +82,22 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 	started := time.Now().UTC()
 	trace := protocol.TurnTrace{
 		TurnID:    turnID,
-		SessionID: sess.ID,
+		SessionID: sessID,
 		Provider:  provName,
 		Model:     model,
 		UserInput: in.Prompt,
 		StartedAt: started,
 	}
 
+	sess, err := e.EnsureSession(turnCtx, sessID, title, "", "")
+	if err != nil {
+		// Delegation publishes a child session before starting the turn. A stop
+		// can race the initial SQLite read, before event handlers are attached.
+		if in.Depth > 0 && turnCtx.Err() != nil {
+			return e.finishTurn(turnCtx, trace, nil, err)
+		}
+		return protocol.TurnTrace{SessionID: sessID}, err
+	}
 	send := func(evType protocol.EventType, payload map[string]any) {
 		if emit == nil {
 			return
@@ -326,6 +330,9 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 		headID = asstMsg.ID
 
 		if len(resp.ToolCalls) == 0 {
+			if sess.AgentProfile != "" && strings.TrimSpace(resp.Text) == "" {
+				return e.finishTurn(turnCtx, trace, send, errors.New("subagent returned an empty report"))
+			}
 			trace.StopReason, err = protocol.ParseStopReason(cmp.Or(resp.StopReason, "end_turn"))
 			if err != nil {
 				trace.StopReason = "other"

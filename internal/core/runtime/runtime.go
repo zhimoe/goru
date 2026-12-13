@@ -102,7 +102,7 @@ type Runtime struct {
 	baseCancel   context.CancelFunc
 	agentMu      sync.Mutex
 	agentWG      sync.WaitGroup
-	background   map[string]context.CancelFunc
+	background   map[string]*backgroundRun
 }
 
 type turnCtxKey struct{}
@@ -134,29 +134,46 @@ func (r *Runtime) DeleteSession(ctx context.Context, id string) error {
 	if id == "" {
 		return errors.New("session id required")
 	}
-	if err := r.Browsers.CloseSession(id); err != nil {
+	release, err := r.reserveIdle(id)
+	if err != nil {
 		return err
 	}
-	// Close child-agent resources but keep their session records as history.
-	if sessions, err := r.Store.ListSessions(ctx, 0); err == nil {
-		for _, sess := range sessions {
-			if sess.ParentSession == id && strings.TrimSpace(sess.AgentProfile) != "" {
-				r.cancelAgent(sess.ID)
-				_ = r.Browsers.CloseSession(sess.ID)
-				r.Engine.ForgetSession(sess.ID)
-				if r.Shells != nil {
-					r.Shells.CloseSession(sess.ID)
-				}
-			}
+	defer release()
+	children, wait, err := r.cancelDescendants(ctx, id)
+	if err != nil {
+		return err
+	}
+	for _, done := range wait {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
 		}
+	}
+	// Keep the children's session records as history. Do not close resources
+	// while another client is independently using a descendant.
+	for _, child := range children {
+		unlock, err := r.reserveIdle(child)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
+	var cleanup error
+	for _, sid := range append(children, id) {
+		cleanup = errors.Join(cleanup, r.Browsers.CloseSession(sid))
+		r.Shells.CloseSession(sid)
+	}
+	if cleanup != nil {
+		return cleanup
 	}
 	if err := r.Store.DeleteSession(ctx, id); err != nil {
 		return err
 	}
-	r.Engine.ForgetSession(id)
-	if r.Shells != nil {
-		r.Shells.CloseSession(id)
+	for _, child := range children {
+		r.Engine.ForgetSession(child)
 	}
+	r.Engine.ForgetSession(id)
 	return nil
 }
 
@@ -435,18 +452,6 @@ func (r *Runtime) registerBuiltinTools() {
 			}
 			childReadOnly := parentTC.readOnly || prof.ReadOnly
 			childID := "sub-" + uuid.New().String()
-			// EnsureSession snapshots policy and model into the new session. A detached
-			// turn reloads that snapshot without access to the parent's turn state.
-			if err := r.Policy.SetSessionMode(childID, parent.Mode); err != nil {
-				return "", err
-			}
-			choice := parent.ModelChoice
-			choice.Model = cmp.Or(prof.Model, choice.Model)
-			r.Engine.SetSessionModel(childID, choice)
-			if _, err := r.Engine.EnsureSession(ctx, childID, "Subagent: "+prof.Name, parentTC.sessionID, prof.Name); err != nil {
-				r.Engine.ForgetSession(childID)
-				return "", err
-			}
 			input := engine.TurnInput{
 				SessionID:    childID,
 				Prompt:       taskPrompt,
@@ -465,10 +470,10 @@ func (r *Runtime) registerBuiltinTools() {
 				depth:        nextDepth,
 			}
 
+			if err := r.prepareAgent(ctx, parent, parentTC.sessionID, prof.Name, childTurn, input, background, release); err != nil {
+				return "", err
+			}
 			if background {
-				if err := r.startBackgroundAgent(parent.WithBudget(r.baseCtx), childTurn, input, release); err != nil {
-					return "", err
-				}
 				detached = true
 				return fmt.Sprintf("Started background subagent %s (%s)", childID, prof.Name), nil
 			}
@@ -492,6 +497,11 @@ func (r *Runtime) registerBuiltinTools() {
 			parent.Account(child.Usage)
 			if err != nil {
 				return "", err
+			}
+			switch child.StopReason {
+			case "end_turn", "stop", "stop_sequence":
+			default:
+				return "", fmt.Errorf("subagent %s stopped: %s", childID, child.StopReason)
 			}
 			return fmt.Sprintf("[Subagent %s (%s)]\n%s", prof.Name, childID, strings.TrimSpace(finalBuf.String())), nil
 		},

@@ -36,7 +36,7 @@ Cloud Web 面向远程工作区，Terminal TUI 面向开发者的本地仓库。
 - profiles 中可用 `requires_api_key: false` 和显式 base_url 配置免密 OpenAI 兼容端点。Anthropic 的 `thinking_budget` 为零时不开启手动思考，启用时最少 1024 且小于 max_tokens。o 系列可设置 `reasoning_effort`。
 - `prices_per_million` 可覆盖 input、output、cache_read、cache_write 四项美元单价，配置时请完整填写。未配置的未知模型按 15、75、15、18.75 估算。内置估算沿用 c075e8b 价格表，不代表最新报价。
 - 子任务 front matter 可指定同一提供方的 `model`、`allowed_tools` 和 `max_turns`。省略白名单时继承父级，空数组禁用全部工具。默认 15 步，max_subagent_depth=0 禁用委派。
-- 后台委派继承有效模式、只读限制、工具交集和模型选择。后台任务与父会话共享工作区和根轮次预算，分开记录用量，不能使用父轮次的审批或问答回调。Runtime 关闭时取消并等待后台代理退出。多层取消见 [工程 TODO](../TODO.md) A02。
+- 后台委派继承有效模式、只读限制、工具交集和模型选择。后台任务与父会话共享工作区和根轮次预算，分开记录用量，不能使用父轮次的审批或问答回调。Runtime 关闭时取消并等待后台代理退出。删除空闲父会话会递归取消并等待后台后代，关闭对应的浏览器与 shell。子会话历史和独立 fork 保留。若有单独恢复且正在使用的子会话，删除可能返回 busy。
 - `agent.max_parallel_agents` 为每个根轮次的活跃子代理上限，默认和零值均为 4。同步、后台和嵌套代理都占用名额，达到上限时立即返回工具错误。独立根轮次互不占用。
 - `agent.max_cost_usd` 为零时不限制费用。正值时，同一任务树一次只允许一个模型请求（含自动压缩），按返回的用量估算扣费后放行下一次。单次请求可能超额。同步用量已计入父 trace，后台用量查各自的 trace。汇总时不要重复累加同步子任务。
 

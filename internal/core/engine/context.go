@@ -80,7 +80,7 @@ func transcriptTail(text string, limit int) string {
 
 // Compact summarizes older conversation turns into a non-destructive compaction node.
 func (e *Engine) Compact(ctx context.Context, sessionID string, send func(protocol.EventType, map[string]any)) (string, error) {
-	release, err := e.reserveSession(sessionID)
+	release, err := e.ReserveSession(sessionID)
 	if err != nil {
 		return "", err
 	}

@@ -17,7 +17,8 @@ import (
 
 type messageKey struct{}
 
-func (e *Engine) reserveSession(sid string) (func(), error) {
+// ReserveSession excludes turns and other maintenance until release is called.
+func (e *Engine) ReserveSession(sid string) (func(), error) {
 	e.activeMu.Lock()
 	defer e.activeMu.Unlock()
 	if _, busy := e.cancels[sid]; busy {
@@ -75,7 +76,7 @@ func (e *Engine) Journal(ctx context.Context, sid string, changes []workspace.Ch
 // On partial failure, it returns the number of files restored so far along with the error,
 // leaving the session head unchanged so the caller can diagnose and retry.
 func (e *Engine) Rewind(ctx context.Context, sessionID, targetMsgID string) (int, error) {
-	release, err := e.reserveSession(sessionID)
+	release, err := e.ReserveSession(sessionID)
 	if err != nil {
 		return 0, err
 	}

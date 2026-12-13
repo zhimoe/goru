@@ -21,12 +21,11 @@
 - [x] C02 [会话切换](internal/transport/tui/plan_test.go)恢复计划保护与进程内工具选择，fork 复制并隔离工具选择。[ACP](internal/transport/acp/session_test.go)恢复实际模式。[引擎](internal/core/engine/engine_test.go)统一拒绝 plan 回退。
 - [x] C03 [权限写入](internal/core/runtime/sessions_test.go)只更新模式与时间，写入失败不改变内存策略。不存在的会话不能预设权限。
 - [x] C04 [后台代理](internal/core/runtime/background_agent_test.go)创建前继承有效模式和模型，先登记取消再返回 ID，关闭时等待退出。后台不复用父轮次审批和问答回调。任务和代理的 list 输出完整 ID。
-
 - [x] **P0 A01 共享预算与并发**。同步和后台后代共享费用上限和名额，默认最多 4 个活跃子代理。启用费用上限时串行发起模型请求，单次可能超额。[额度竞争、取消与失败](internal/core/engine/budget_test.go)和 [SQLite 重启、并发上限](internal/core/runtime/agent_budget_test.go)有回归。
+- [x] **P0 A02 子任务生命周期**。删除空闲父会话时取消并等待后台后代，回收 shell 和浏览器，保留子会话历史。独立 fork 不受影响。[三层回收](internal/core/runtime/agent_tree_test.go)使用本地浏览器替身。[引擎](internal/core/engine/engine_test.go)覆盖启动时取消及空报告。[TUI 状态](internal/transport/tui/commands_test.go)从持久化 trace 读取，缺失终态时显示 interrupted。
 
 ### 下一轮待办与验收
 
-- [ ] **P0 A02 子任务生命周期**。删除父会话时取消并等待全部后代，拒绝取消期间的新委派。覆盖三层嵌套、停止与启动竞争、浏览器与 shell 回收。持久化区分成功、失败、取消和中断，报告不得将无响应误报为成功。
 - [ ] **P1 A03 后台结果与问答**。提供模型可用的 list/wait、follow-up、ask_parent/answer 和 TUI 对应命令。校验父子归属，等待可超时，问题只答一次。父轮次结束后可取回结果。单次 CLI 退出前明确等待或拒绝脱离进程的请求。
 - [ ] **P1 A04 隔离写入**。先支持可选 worktree 和独立变更预览，再开放批量写任务。覆盖脏工作区、冲突、拒绝合并和清理失败。默认不得覆盖用户未提交文件。
 - [ ] **P1 C05 脚本与会话**。增加工作区内继续最近主会话、无交互只读 review、单次预算和主代理选择。验证空工作区、排除子代理、参数冲突、退出码及 stdout 只含约定格式。保留现有 JSON 与 JSONL 区分。

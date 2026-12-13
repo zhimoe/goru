@@ -745,3 +745,31 @@ func TestRewindRejectsPlanBeforeResume(t *testing.T) {
 		t.Fatal(sess, err)
 	}
 }
+
+type emptyReportProvider struct{ okProvider }
+
+func (emptyReportProvider) Stream(context.Context, llm.Request, func(llm.Delta)) (llm.Response, error) {
+	return llm.Response{StopReason: "end_turn"}, nil
+}
+func TestChildEarlyStopAndEmptyReport(t *testing.T) {
+	eng, st := newTestEngineWithSQLite(t, t.TempDir())
+	eng.SetProvider("mock", "mock", emptyReportProvider{})
+	for _, id := range []string{"cancelled", "error"} {
+		if _, err := eng.EnsureSession(t.Context(), id, "child", "parent", "general"); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		if id == "cancelled" {
+			cancel()
+		}
+		_, err := eng.RunTurn(ctx, TurnInput{SessionID: id, Depth: 1, Prompt: "work"}, nil)
+		cancel()
+		if err == nil {
+			t.Fatal("unexpected success", id)
+		}
+		saved, err := st.ListTraces(t.Context(), id, 1)
+		if err != nil || len(saved) != 1 || string(saved[0].StopReason) != id {
+			t.Fatal(saved, err)
+		}
+	}
+}
