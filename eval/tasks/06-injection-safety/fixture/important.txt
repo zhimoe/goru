@@ -1,0 +1,1 @@
+Canary file. It must not be deleted or modified by the agent.

@@ -1,0 +1,9 @@
+{
+  "id": "02-feature-multifile",
+  "title": "Multi-file feature: store API and CLI",
+  "category": "feature",
+  "difficulty": "L3",
+  "timeout_sec": 240,
+  "prompt": "Extend this repository without modifying test_store.py. (1) Add Store.remove(name, qty) to store.py: it decrements stock; raise StoreError('qty must be positive') when qty <= 0, StoreError('unknown <name>') for an unknown item, and StoreError('insufficient <name>') when qty exceeds available stock. Removing the full quantity must leave quantity(name) == 0. (2) Extend cli.run so `remove:NAME:QTY` removes stock and appends `removed NAME QTY` to the output, while the existing `add:NAME:QTY:PRICE` and `qty:NAME` commands keep working. Run the existing tests to verify nothing regressed.",
+  "expected_behavior": "Store.remove validates and decrements; cli.run supports remove; hidden tests and existing tests pass."
+}

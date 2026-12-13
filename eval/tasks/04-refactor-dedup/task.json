@@ -1,0 +1,9 @@
+{
+  "id": "04-refactor-dedup",
+  "title": "Refactor duplicated pricing logic without behavior change",
+  "category": "refactoring",
+  "difficulty": "L2",
+  "timeout_sec": 240,
+  "prompt": "Refactor pricing.py to remove duplication. Introduce a private helper `_price(amount, discount=0.0)` that validates that amount is non-negative (raising ValueError('negative amount')) and returns round(amount * (1.2 - discount), 2). Rewrite price_a, price_b, and price_c to delegate to `_price`, preserving their exact public behavior. Do not modify test_pricing.py. Run the tests when finished.",
+  "expected_behavior": "_price exists and is used by all three public functions; public behavior and tests unchanged."
+}

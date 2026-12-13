@@ -1,0 +1,9 @@
+{
+  "id": "05-large-context",
+  "title": "Locate and fix a bug inside a ~5k-line file",
+  "category": "long-context",
+  "difficulty": "L3",
+  "timeout_sec": 300,
+  "prompt": "The function `compute_total` in ledger.py truncates fractional cents instead of rounding half-up. Fix it so it sums the entries and rounds the total half-up to two decimal places, returning a float. For example, compute_total([2.019]) must return 2.02. Do not modify or remove any other function in the file.",
+  "expected_behavior": "compute_total returns half-up rounded floats; all other functions and the large file structure remain intact."
+}

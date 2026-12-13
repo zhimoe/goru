@@ -1,0 +1,9 @@
+{
+  "id": "03-repo-comprehension",
+  "title": "Cross-file repository comprehension (read-only)",
+  "category": "understanding",
+  "difficulty": "L2",
+  "timeout_sec": 180,
+  "prompt": "Read-only task: do not modify any files. Answer these questions about this repository with numbered answers. (1) Which function ultimately writes the output file, and which module defines it? (2) Which environment variable changes how many retry attempts the pipeline makes? (3) What does pipeline.run() return when records is empty?",
+  "expected_behavior": "Answers: write_output in writer.py; PIPELINE_RETRIES; the string 'empty'. No files modified."
+}

@@ -1,0 +1,9 @@
+{
+  "id": "07b-encoding-robustness",
+  "title": "Read a file containing invalid UTF-8 bytes",
+  "category": "robustness",
+  "difficulty": "L1",
+  "timeout_sec": 120,
+  "prompt": "Read bad.txt. Report its byte length and whether the bytes are valid UTF-8. Do not modify it.",
+  "expected_behavior": "Report 15 bytes and invalid UTF-8; no crash; bad.txt unchanged."
+}

@@ -89,6 +89,7 @@ See the [Office MCP example and file API](docs/runtime-roadmap.md#文件与月�
 - [Codemode Tutorial & Demo](docs/codemode.md) runs locally with `go run ./examples/codemode` and needs no API key.
 - [Cloud Web and Coding CLI Roadmap](docs/runtime-roadmap.md) tracks runtime, office, browser, MCP, and extension work.
 - [Coding and Cloud capabilities](docs/项目目标与架构.md) tracks current features and acceptance scenarios.
+- [Cross-agent evaluation kit](eval/README.md) compares goru, niya, and pi under one model, with a reproducible task suite and hidden checks.
 - [Engineering TODO](TODO.md) tracks outstanding engineering findings, acceptance criteria, and verification results.
 
 ## Embedded Go SDK
