@@ -112,7 +112,7 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 		})
 	}
 
-	state := &TurnState{ID: turnID, ModelChoice: ModelChoice{prov, provName, model}, Send: send, usage: &trace.Usage, limit: e.cfg.Agent.MaxCostUSD, Mode: e.policy.SessionMode(sessID)}
+	state := &TurnState{ID: turnID, ModelChoice: ModelChoice{prov, provName, model}, Send: send, usage: &trace.Usage, Mode: e.policy.SessionMode(sessID)}
 	if in.ApprovalMode != "" {
 		mode, err := config.ParsePermissionMode(in.ApprovalMode)
 		if err != nil {
@@ -125,9 +125,11 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 	}
 	if parent := CurrentTurn(ctx); parent != nil {
 		state.Mode = parent.Mode
-		if parent.limit > 0 {
-			state.limit = parent.limit - parent.usage.CostUSD
-		}
+		state.budget = parent.budget
+	} else if shared, ok := ctx.Value(budgetKey{}).(*turnBudget); ok {
+		state.budget = shared
+	} else {
+		state.budget = newTurnBudget(e.cfg.Agent.MaxCostUSD, cmp.Or(e.cfg.Agent.MaxParallelAgents, 4))
 	}
 	turnCtx = context.WithValue(turnCtx, stateKey{}, state)
 	send(protocol.EventTurnStart, map[string]any{
@@ -264,7 +266,7 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 				send(kind, protocol.TextPayload(chunk))
 			}
 		}
-		resp, err := prov.Stream(turnCtx, req, func(d llm.Delta) {
+		resp, err := state.budget.stream(turnCtx, prov, req, func(d llm.Delta) {
 			emitText(protocol.EventThinkingDelta, thinking.Push(d.Thinking))
 			if schema == nil {
 				emitText(protocol.EventTextDelta, text.Push(d.Text))
@@ -272,7 +274,12 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 		})
 		emitText(protocol.EventThinkingDelta, thinking.Flush())
 		emitText(protocol.EventTextDelta, text.Flush())
+		if errors.Is(err, errCostLimit) {
+			trace.StopReason = "cost_limit"
+			break
+		}
 		if err != nil {
+			trace.Usage.Add(resp.Usage)
 			// On context overflow, attempt emergency compaction once and retry step.
 			if apiErr, ok := errors.AsType[*llm.APIError](err); ok && !retriedOverflow && apiErr.Kind == llm.ErrKindContextOverflow {
 				retriedOverflow = true

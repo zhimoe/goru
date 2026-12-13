@@ -96,7 +96,7 @@ func (r *Runtime) validateAgent(ctx context.Context, parentID, childID string) e
 
 // Register cancellation before handing the ID to the caller. Close fences
 // registration with the same lock and waits for traces before closing stores.
-func (r *Runtime) startBackgroundAgent(child turnContext, in engine.TurnInput) error {
+func (r *Runtime) startBackgroundAgent(base context.Context, child turnContext, in engine.TurnInput, release func()) error {
 	r.agentMu.Lock()
 	defer r.agentMu.Unlock()
 	if err := r.baseCtx.Err(); err != nil {
@@ -105,7 +105,7 @@ func (r *Runtime) startBackgroundAgent(child turnContext, in engine.TurnInput) e
 	if r.background == nil {
 		r.background = make(map[string]context.CancelFunc)
 	}
-	ctx, cancel := context.WithCancel(r.baseCtx)
+	ctx, cancel := context.WithCancel(base)
 	r.background[in.SessionID] = cancel
 	// Parent transports can disappear as soon as the spawning turn returns.
 	child.approvalHook, child.askHook = nil, nil
@@ -113,6 +113,7 @@ func (r *Runtime) startBackgroundAgent(child turnContext, in engine.TurnInput) e
 	r.agentWG.Go(func() {
 		defer func() {
 			cancel()
+			release()
 			r.agentMu.Lock()
 			delete(r.background, in.SessionID)
 			r.agentMu.Unlock()

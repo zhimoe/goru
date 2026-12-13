@@ -34,16 +34,16 @@ type TurnState struct {
 	ID, Mode string
 	Send     func(protocol.EventType, map[string]any)
 	usage    *protocol.Usage
-	limit    float64
+	budget   *turnBudget
 }
 
 func CurrentTurn(ctx context.Context) *TurnState {
 	v, _ := ctx.Value(stateKey{}).(*TurnState)
 	return v
 }
-func (s *TurnState) Exhausted() bool { return s != nil && s.limit > 0 && s.usage.CostUSD >= s.limit }
+func (s *TurnState) Exhausted() bool { return s != nil && s.budget.exhausted.Load() }
 
-// Delegation is sequential within a turn.
+// Account rolls usage into a trace. Requests charge the shared budget separately.
 func (s *TurnState) Account(u protocol.Usage) { s.usage.Add(u) }
 
 func missingResult(tc protocol.ToolCall, reason string) protocol.ToolResult {

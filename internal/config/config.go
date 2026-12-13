@@ -124,13 +124,14 @@ type SandboxConfig struct {
 
 // AgentConfig configures loop limits and compaction.
 type AgentConfig struct {
-	MaxTurns         int     `json:"max_turns,omitzero"`
-	TurnTimeoutSec   int     `json:"turn_timeout_sec,omitzero"`
-	MaxCostUSD       float64 `json:"max_cost_usd,omitzero"`
-	CompactThreshold int     `json:"compact_threshold,omitzero"`
-	SystemPromptFile string  `json:"system_prompt_file,omitempty"`
-	MaxSubagentDepth int     `json:"max_subagent_depth,omitzero"`
-	MaxParallelTools int     `json:"max_parallel_tools,omitzero"`
+	MaxTurns          int     `json:"max_turns,omitzero"`
+	TurnTimeoutSec    int     `json:"turn_timeout_sec,omitzero"`
+	MaxCostUSD        float64 `json:"max_cost_usd,omitzero"`
+	CompactThreshold  int     `json:"compact_threshold,omitzero"`
+	SystemPromptFile  string  `json:"system_prompt_file,omitempty"`
+	MaxParallelAgents int     `json:"max_parallel_agents,omitzero"`
+	MaxSubagentDepth  int     `json:"max_subagent_depth,omitzero"`
+	MaxParallelTools  int     `json:"max_parallel_tools,omitzero"`
 }
 
 // WebToolsConfig configures web_fetch, web_search, and agent-browser.
@@ -233,11 +234,12 @@ func Default() Config {
 		SessionDB:       filepath.Join(dataDir, "goru.db"),
 		Profiles:        profiles,
 		Agent: AgentConfig{
-			MaxTurns:         50,
-			TurnTimeoutSec:   600,
-			CompactThreshold: 100000,
-			MaxSubagentDepth: 2,
-			MaxParallelTools: 4,
+			MaxTurns:          50,
+			TurnTimeoutSec:    600,
+			CompactThreshold:  100000,
+			MaxSubagentDepth:  2,
+			MaxParallelAgents: 4,
+			MaxParallelTools:  4,
 		},
 		Permissions: PermissionsConfig{
 			Mode: "ask",
@@ -443,6 +445,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Agent.MaxCostUSD < 0 {
 		return fmt.Errorf("invalid agent.max_cost_usd %v", c.Agent.MaxCostUSD)
+	}
+	if c.Agent.MaxParallelAgents < 0 {
+		return fmt.Errorf("invalid agent.max_parallel_agents %d: must be >= 0", c.Agent.MaxParallelAgents)
 	}
 	if c.Agent.MaxParallelTools < 0 {
 		return fmt.Errorf("invalid agent.max_parallel_tools %d: must be >= 0", c.Agent.MaxParallelTools)

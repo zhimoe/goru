@@ -414,6 +414,16 @@ func (r *Runtime) registerBuiltinTools() {
 			if parent == nil || parent.Exhausted() {
 				return "", fmt.Errorf("no active turn with available budget")
 			}
+			release, ok := parent.TrySubagent()
+			if !ok {
+				return "", fmt.Errorf("parallel subagent limit reached")
+			}
+			detached := false
+			defer func() {
+				if !detached {
+					release()
+				}
+			}()
 			allowed := prof.AllowedTools
 			if parentTC.allowed != nil {
 				allowed = []string{}
@@ -456,9 +466,10 @@ func (r *Runtime) registerBuiltinTools() {
 			}
 
 			if background {
-				if err := r.startBackgroundAgent(childTurn, input); err != nil {
+				if err := r.startBackgroundAgent(parent.WithBudget(r.baseCtx), childTurn, input, release); err != nil {
 					return "", err
 				}
+				detached = true
 				return fmt.Sprintf("Started background subagent %s (%s)", childID, prof.Name), nil
 			}
 
