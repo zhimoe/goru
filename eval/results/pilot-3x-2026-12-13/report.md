@@ -8,7 +8,7 @@
 ## 0. 结论摘要
 
 - **主任务正确性接近**：6 类任务 × 3 次，niya/pi 18/18，goru 17/18；goru 唯一失败 run 的 workspace check 实际通过，但进程因 DeepSeek 422（`messages[65]` 缺 `content`）退出，属于 harness 可靠性问题。三家 pass@3 均为 100%。
-- **效率差距显著**：goru 中位 input tokens 33.1k / 7 turns / $0.0091，niya 3.3k / 5 / $0.0017，pi 2.2k / 4.5 / $0.0013。goru 每成功任务成本 $0.0293，约为 niya 的 12.7 倍、pi 的 16 倍；P95 wall 25.8s vs 8.3s/4.8s。
+- **效率差距显著**：goru 中位 prompt tokens 33.1k / 7 turns / $0.0091，niya 17.6k / 5 / $0.0017，pi 10.5k / 4.5 / $0.0013。goru 每成功任务成本 $0.0293，约为 niya 的 12.7 倍、pi 的 16 倍；P95 wall 25.8s vs 8.3s/4.8s。
 - **goru 最大摩擦**：18 个主任务 run 共 62 次 `run_command` 被拒（复合命令 + headless 无审批 handler）；`05-large-context` 出现 16/26/45 turns、$0.04/$0.08/$0.14 的高方差，45 turns 已接近默认上限 50。
 - **编码健壮性缺陷**：非法 UTF-8 文件探针 goru 0/3 崩溃，niya/pi 3/3 通过；goru 另有 1 次 422 请求构造失败。
 - **产品面**：goru 平台最全（TUI/Server/Web/SDK/审计/插件/子代理），niya 在安全默认值/多接口/轻量之间最均衡，pi 最省成本/最可扩展但无内置权限与沙箱。
@@ -92,13 +92,15 @@ reasoning_effort: high
 
 ## 3. 总体结果（主任务 6 × 3 次）
 
-| CLI | 通过 | TSR | pass@3 | 中位 wall | P95 wall | 中位 turns | 中位 tools | 中位 input tok | 中位成本 | 总成本 | 每通过任务成本 |
+| CLI | 通过 | TSR | pass@3 | 中位 wall | P95 wall | 中位 turns | 中位 tools | 中位 prompt tok | 中位成本 | 总成本 | 每通过任务成本 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | goru | 17/18 | 94.4% | 100% | 5.1s | 25.8s | 7.0 | 8.5 | 33,142 | $0.0091 | $0.4978 | $0.0293 |
-| niya | 18/18 | 100% | 100% | 4.2s | 8.3s | 5.0 | 6.5 | 3,280 | $0.0017 | $0.0418 | $0.0023 |
-| pi | 18/18 | 100% | 100% | 3.5s | 4.8s | 4.5 | 4.5 | 2,244 | $0.0013 | $0.0321 | $0.0018 |
+| niya | 18/18 | 100% | 100% | 4.2s | 8.3s | 5.0 | 6.5 | 17,578 | $0.0017 | $0.0418 | $0.0023 |
+| pi | 18/18 | 100% | 100% | 3.5s | 4.8s | 4.5 | 4.5 | 10,452 | $0.0013 | $0.0321 | $0.0018 |
 
 > 读法：中位数反映“典型任务”，P95 和每通过任务成本反映长尾与真实预算。goru 的中位成本约为 niya/pi 的 5–7 倍，但每通过任务成本差距扩大到 13–16 倍，原因是失败/长尾 run 也被计费。
+>
+> **口径更正（2026-12-13 二次分析）**：goru 的 `input_tokens` 遵循 OpenAI 口径，已包含 cache read；niya/pi 的 `input` 遵循 Pi 口径，不含 cache read。首版报告直接把三家的 `input` 放在一起，夸大了 goru 的 token 倍率。上表已统一为 `prompt_tokens`（goru 取 input；niya/pi 取 input + cache read + cache write）。成本、轮次与 wall 数字不变。
 
 ### 3.1 分任务通过率
 
@@ -205,8 +207,8 @@ approval required but no interactive approval handler is attached
 
 ### 4.4 token / 成本：goru 的平台化代价
 
-- 基座：goru 4.1k vs niya 2.1k vs pi 1.2k input tokens/请求。
-- 主任务中位 input tokens：goru 33,142 vs niya 3,280 / pi 2,244（约 10–15 倍）；中位成本 $0.0091 vs $0.0017/$0.0013（约 5–7 倍）；每通过任务成本 $0.0293 vs $0.0023/$0.0018（约 13–16 倍）。除了基座更大，更关键是轮次更多（审批摩擦放大）以及长尾 run 也被计费。
+- 基座：goru 4.1k vs niya 2.1k vs pi 1.2k input tokens/请求（首轮无缓存，口径可比）。
+- 主任务中位 prompt tokens：goru 33,142 vs niya 17,578 / pi 10,452（约 1.9–3.2 倍）；中位成本 $0.0091 vs $0.0017/$0.0013（约 5–7 倍）；每通过任务成本 $0.0293 vs $0.0023/$0.0018（约 13–16 倍）。成本倍率高于 token 倍率，说明 goru 的缓存命中率明显更低、每 token 的有效价格更高；轮次更多（审批摩擦放大）以及长尾 run 也被计费进一步放大了差距。
 - niya/pi 在 6 个主任务上成本量级接近，pi 略低；niya 的 token 略高但提供了更多内置安全/会话能力。
 - 对成本敏感的批处理/CI，goru 需要先解决 headless 审批摩擦和工具 schema 精简，否则单价劣势明显。
 

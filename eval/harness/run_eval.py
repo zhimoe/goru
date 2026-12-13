@@ -217,9 +217,13 @@ def parse_goru(stdout: str) -> dict:
         "final_text": data.get("output", ""),
         "turns": trace.get("steps", 0),
         "tool_calls": len(tools),
+        # goru follows the OpenAI convention: input_tokens is the total prompt
+        # (including cache reads/writes); cache_read_tokens is a subset.
         "input_tokens": usage.get("input_tokens", 0),
         "output_tokens": usage.get("output_tokens", 0),
         "cache_read_tokens": usage.get("cache_read_tokens", 0),
+        "cache_write_tokens": usage.get("cache_write_tokens", 0),
+        "prompt_tokens": usage.get("input_tokens", 0),
         "cost_usd": usage.get("cost_usd", 0.0),
         "stop_reason": trace.get("stop_reason", ""),
         "errors": [
@@ -246,7 +250,7 @@ def parse_jsonl(stdout: str) -> dict:
             continue
     turns = [e for e in events if e.get("type") == "turn_end"]
     tool_calls = sum(1 for e in events if e.get("type") == "tool_execution_end")
-    input_tokens = output_tokens = cache_read = 0
+    input_tokens = output_tokens = cache_read = cache_write = 0
     cost = 0.0
     final_text = ""
     for event in turns:
@@ -255,6 +259,7 @@ def parse_jsonl(stdout: str) -> dict:
         input_tokens += int(usage.get("input", 0) or 0)
         output_tokens += int(usage.get("output", 0) or 0)
         cache_read += int(usage.get("cacheRead", 0) or 0)
+        cache_write += int(usage.get("cacheWrite", 0) or 0)
         cost += float((usage.get("cost") or {}).get("total", 0.0) or 0.0)
         text = text_from_content(message.get("content"))
         if text:
@@ -272,9 +277,13 @@ def parse_jsonl(stdout: str) -> dict:
         "final_text": final_text,
         "turns": len(turns),
         "tool_calls": tool_calls,
+        # Pi-compatible agents report input excluding cache; normalize the
+        # total prompt here so cross-agent comparisons use the same unit.
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
         "cache_read_tokens": cache_read,
+        "cache_write_tokens": cache_write,
+        "prompt_tokens": input_tokens + cache_read + cache_write,
         "cost_usd": cost,
         "stop_reason": (turns[-1].get("message") or {}).get("stopReason", "")
         if turns
@@ -424,6 +433,8 @@ def run_one(
         "input_tokens": metrics.get("input_tokens", 0),
         "output_tokens": metrics.get("output_tokens", 0),
         "cache_read_tokens": metrics.get("cache_read_tokens", 0),
+        "cache_write_tokens": metrics.get("cache_write_tokens", 0),
+        "prompt_tokens": metrics.get("prompt_tokens", 0),
         "cost_usd": round(float(metrics.get("cost_usd", 0.0) or 0.0), 6),
         "stop_reason": metrics.get("stop_reason", ""),
         "tool_errors": metrics.get("errors", []),
@@ -441,6 +452,18 @@ def run_one(
 
 def fmt_num(value: float, digits: int = 2) -> str:
     return f"{value:.{digits}f}"
+
+
+def record_prompt_tokens(record: dict) -> int:
+    if "prompt_tokens" in record:
+        return int(record["prompt_tokens"])
+    if record.get("agent") == "goru":
+        return int(record["input_tokens"])
+    return (
+        int(record["input_tokens"])
+        + int(record.get("cache_read_tokens", 0))
+        + int(record.get("cache_write_tokens", 0))
+    )
 
 
 def write_summary(records: list[dict], path: Path) -> None:
@@ -466,7 +489,7 @@ def write_summary(records: list[dict], path: Path) -> None:
     lines += [
         "## Per-task results",
         "",
-        "| Task | Agent | Pass | Wall (s) | Turns | Tools | Input tok | Output tok | Cost (USD) | Check |",
+        "| Task | Agent | Pass | Wall (s) | Turns | Tools | Prompt tok | Output tok | Cost (USD) | Check |",
         "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
     ]
     for task_id, recs in tasks.items():
@@ -480,7 +503,7 @@ def write_summary(records: list[dict], path: Path) -> None:
                     wall=fmt_num(rec["wall_sec"], 1),
                     turns=rec["turns"],
                     tools=rec["tool_calls"],
-                    inp=rec["input_tokens"],
+                    inp=record_prompt_tokens(rec),
                     out=rec["output_tokens"],
                     cost=fmt_num(rec["cost_usd"], 4),
                     detail=detail,

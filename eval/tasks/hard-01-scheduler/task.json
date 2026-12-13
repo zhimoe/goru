@@ -1,0 +1,9 @@
+{
+  "id": "hard-01-scheduler",
+  "title": "Deterministic dependency resolver with cycle detection",
+  "category": "algorithm",
+  "difficulty": "L3",
+  "timeout_sec": 240,
+  "prompt": "Implement resolve(tasks) in scheduler.py. `tasks` maps a task name to a list of dependency names. Return a list containing every task exactly once, with each dependency before its dependents. When several tasks are ready at the same time, order them alphabetically. Raise KeyError if a dependency name is not present in `tasks`. Raise CycleError if the graph contains a cycle, including a self-dependency. An empty dict returns []. Do not change the public signature or the CycleError class.",
+  "expected_behavior": "Deterministic topological order; unknown dependency raises KeyError; cycles raise CycleError."
+}

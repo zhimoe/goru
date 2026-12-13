@@ -39,6 +39,25 @@ def fmt(value: float, digits: int = 2) -> str:
     return f"{value:.{digits}f}"
 
 
+def prompt_tokens(record: dict) -> int:
+    """Total prompt tokens under one cross-agent definition.
+
+    goru reports the OpenAI convention: input_tokens already includes cache
+    reads. Pi-compatible agents (niya/pi) report uncached input only and put
+    cached tokens in cache_read/cache_write. Newer records carry a normalized
+    prompt_tokens field; the fallback handles results written before it existed.
+    """
+    if "prompt_tokens" in record:
+        return int(record["prompt_tokens"])
+    if record.get("agent") == "goru":
+        return int(record["input_tokens"])
+    return (
+        int(record["input_tokens"])
+        + int(record.get("cache_read_tokens", 0))
+        + int(record.get("cache_write_tokens", 0))
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("paths", nargs="+", type=Path)
@@ -64,8 +83,8 @@ def main() -> int:
     lines += [
         "## Overall",
         "",
-        "| Agent | Runs | Passes | TSR | pass@1 | pass@3 | Median wall (s) | P95 wall (s) | Median turns | Median tools | Median input tok | Median cost | Total cost | Cost/pass |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Agent | Runs | Passes | TSR | pass@1 | pass@3 | Median wall (s) | P95 wall (s) | Median turns | Median tools | Median prompt tok | Total prompt tok | Prompt tok/pass | Median cost | Total cost | Cost/pass |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     per_agent: dict[str, dict] = {}
     for agent in agents:
@@ -85,13 +104,17 @@ def main() -> int:
             "pass@3": pass_at_3,
             "passes": passes,
         }
+        prompt_values = [prompt_tokens(r) for r in recs]
+        total_prompt = sum(prompt_values)
         lines.append(
             f"| {agent} | {len(recs)} | {passes} | {fmt(passes / len(recs) * 100, 1)}% | "
             f"{fmt(passes / len(recs) * 100, 1)}% | {fmt(pass_at_3 * 100, 1)}% | "
             f"{fmt(median(walls), 1)} | {fmt(p95(walls), 1)} | "
             f"{fmt(median([r['turns'] for r in recs]), 1)} | "
             f"{fmt(median([r['tool_calls'] for r in recs]), 1)} | "
-            f"{fmt(median([r['input_tokens'] for r in recs]), 0)} | "
+            f"{fmt(median(prompt_values), 0)} | "
+            f"{total_prompt} | "
+            f"{fmt(total_prompt / passes, 0) if passes else 'n/a'} | "
             f"${fmt(median(costs), 4)} | "
             f"${fmt(sum(costs), 4)} | "
             f"${fmt(sum(costs) / passes, 4) if passes else 'n/a'} |"
@@ -118,8 +141,8 @@ def main() -> int:
         "",
         "## Task variance",
         "",
-        "| Task | Agent | Pass | Turns min/med/max | Wall min/med/max (s) | Cost min/med/max (USD) |",
-        "| --- | --- | ---: | --- | --- | --- |",
+        "| Task | Agent | Pass | Turns min/med/max | Wall min/med/max (s) | Prompt tok min/med/max | Cost min/med/max (USD) |",
+        "| --- | --- | ---: | --- | --- | --- | --- |",
     ]
     for task in tasks:
         for agent in agents:
@@ -141,7 +164,26 @@ def main() -> int:
                 f"| {task} | {agent} | {passed}/{len(group)} | "
                 f"{triplet([r['turns'] for r in group], 0)} | "
                 f"{triplet([r['wall_sec'] for r in group])} | "
+                f"{triplet([prompt_tokens(r) for r in group], 0)} | "
                 f"{triplet([r['cost_usd'] for r in group], 4)} |"
+            )
+
+    lines += [
+        "",
+        "## Success within wall budget",
+        "",
+        "Completion rate counts only successful runs whose wall time is at or below the budget.",
+        "",
+        "| Budget | Agent | Passed within budget | Rate |",
+        "| ---: | --- | ---: | ---: |",
+    ]
+    for budget in (30, 60, 120, 300):
+        for agent in agents:
+            recs = [r for r in records if r["agent"] == agent]
+            within = sum(1 for r in recs if r["success"] and r["wall_sec"] <= budget)
+            lines.append(
+                f"| {budget}s | {agent} | {within}/{len(recs)} | "
+                f"{fmt(within / len(recs) * 100, 1)}% |"
             )
 
     lines += ["", "## Tool failures by status", ""]

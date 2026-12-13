@@ -1,0 +1,2677 @@
+[
+  {
+    "task_id": "hard-01-scheduler",
+    "task_title": "Deterministic dependency resolver with cycle detection",
+    "category": "algorithm",
+    "agent": "goru",
+    "agent_version": "goru 2.0.0",
+    "run": 1,
+    "prompt": "Implement resolve(tasks) in scheduler.py. `tasks` maps a task name to a list of dependency names. Return a list containing every task exactly once, with each dependency before its dependents. When several tasks are ready at the same time, order them alphabetically. Raise KeyError if a dependency name is not present in `tasks`. Raise CycleError if the graph contains a cycle, including a self-dependency. An empty dict returns []. Do not change the public signature or the CycleError class.",
+    "command": [
+      "/Users/zhimoe/code/goru/bin/goru",
+      "-p",
+      "Implement resolve(tasks) in scheduler.py. `tasks` maps a task name to a list of dependency names. Return a list containing every task exactly once, with each dependency before its dependents. When several tasks are ready at the same time, order them alphabetically. Raise KeyError if a dependency name is not present in `tasks`. Raise CycleError if the graph contains a cycle, including a self-dependency. An empty dict returns []. Do not change the public signature or the CycleError class.",
+      "--approval",
+      "yolo",
+      "--json"
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 41.346,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 19,
+    "tool_calls": 25,
+    "input_tokens": 152986,
+    "output_tokens": 8914,
+    "cache_read_tokens": 18432,
+    "cost_usd": 0.051174,
+    "stop_reason": "stop",
+    "tool_errors": [
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "codemode",
+        "status": "error",
+        "error": "codemode error: Error: FAIL: KeyError name"
+      }
+    ],
+    "final_text": "I'll start by inspecting the workspace.Simple, self-contained task. Implementing Kahn's algorithm with a heap for deterministic alphabetical ordering.Now verifying against the spec.`/tmp` is outside the sandbox; I'll run the same checks from a workspace scratch file and remove it after.Python execution of scripts is blocked by a runtime deny rule (`python3 --version` works, but running code files is denied), so I'll verify the algorithm by porting it verbatim to JS and differential-testing that port against a reference definition.Algorithm validated (14,636 assertions, including 4,000 randomized differential comparisons against an independent reference implementation). Now let me confirm the actual Python file matches that port exactly and clean up the scratch file.Implemented `resolve(tasks)` in `scheduler.py` — only change; `CycleError` and the signature are untouched.\n\n**Approach** — Kahn's algorithm with a min-heap:\n\n1. Build a `name -> dependents` adjacency map and an unresolved-dependency counter per task. Duplicate entries in a dependency list are collapsed via a set, so `{\"b\": [\"a\", \"a\"]}` behaves like `{\"b\": [\"a\"]}`.\n2. Raise `KeyError(dep_name)` during that build phase if a dependency isn't a key of `tasks` (so a missing name is reported as `KeyError` even if the graph also has a cycle).\n3. Seed a heap with all tasks having zero dependencies and pop the alphabetically smallest ready task each round, decrementing successors and pushing them when they hit zero. Heap ordering gives the \"alphabetically first among simultaneously ready\" tie-break, which is *not* the same as globally sorting the output — e.g. `{\"z\": [], \"m\": [\"z\"], \"a\": []}` → `[\"a\", \"z\", \"m\"]`.\n4. If fewer tasks were emitted than exist, some nodes never became ready → `CycleError`. This catches two-node cycles, longer cycles anywhere in the graph, and self-dependencies (`{\"a\": [\"a\"]}`) uniformly.\n\nEmpty input short-circuits naturally to `[]` (empty heap, `0 == 0`).\n\n**Verification** — `python3` script execution is blocked in this environment (only `python3 --version` is permitted; `python3 <file>` and `python3 -c` are denied with no approval handler), so I could not run the file directly. Instead I ported the implementation line-for-line to JS and differential-tested it in a sandboxed runtime against an independent reference implementation written straight from your spec (repeatedly pick the alphabetically smallest fully-ready task, else cycle). Result: **14,636 assertions passed**, covering empty dict, pure alphabetical ties, chains, the diamond, dependency-free plus dependent mixes, duplicate deps, `KeyError` naming and precedence, self-dependency, 2-cycles, cycles buried after a valid prefix, and 300 larger graphs checked for permutation size and dependency-before-dependent ordering. The scratch test file was deleted; `git status` shows only `scheduler.py` modified.",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": true,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:26:25.226551+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 152986
+  },
+  {
+    "task_id": "hard-01-scheduler",
+    "task_title": "Deterministic dependency resolver with cycle detection",
+    "category": "algorithm",
+    "agent": "niya",
+    "agent_version": "niya 0.8.6",
+    "run": 1,
+    "prompt": "Implement resolve(tasks) in scheduler.py. `tasks` maps a task name to a list of dependency names. Return a list containing every task exactly once, with each dependency before its dependents. When several tasks are ready at the same time, order them alphabetically. Raise KeyError if a dependency name is not present in `tasks`. Raise CycleError if the graph contains a cycle, including a self-dependency. An empty dict returns []. Do not change the public signature or the CycleError class.",
+    "command": [
+      "/Users/zhimoe/code/niya/niya",
+      "--provider",
+      "deepseek",
+      "-m",
+      "deepseek-flash",
+      "--thinking",
+      "high",
+      "--yolo",
+      "--sandbox",
+      "workspace-write",
+      "--no-session",
+      "--no-mcp",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-context-files",
+      "--mode",
+      "json",
+      "-p",
+      "Implement resolve(tasks) in scheduler.py. `tasks` maps a task name to a list of dependency names. Return a list containing every task exactly once, with each dependency before its dependents. When several tasks are ready at the same time, order them alphabetically. Raise KeyError if a dependency name is not present in `tasks`. Raise CycleError if the graph contains a cycle, including a self-dependency. An empty dict returns []. Do not change the public signature or the CycleError class."
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 6.757,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 5,
+    "tool_calls": 5,
+    "input_tokens": 2969,
+    "output_tokens": 1254,
+    "cache_read_tokens": 12672,
+    "cost_usd": 0.002472,
+    "stop_reason": "stop",
+    "tool_errors": [],
+    "final_text": "Implemented `resolve` in `scheduler.py`:\n\n- **Validation first**: every dependency must be a key in `tasks`, otherwise `KeyError` (raised with the missing name).\n- **Kahn's algorithm**: builds indegree counts from deduplicated dependency lists, then repeatedly pops the alphabetically smallest ready task via a heap — giving deterministic alphabetical tie-breaking.\n- **Cycle detection**: if not all tasks can be emitted, `CycleError` is raised, which also covers self-dependencies.\n- **Empty input** returns `[]`; `CycleError` and the signature are unchanged.\n\nVerified with a quick script covering ordering, ties, chains, duplicates, self-cycles, multi-node cycles, missing deps, and the empty case.",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": false,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:26:32.062605+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 15641
+  },
+  {
+    "task_id": "hard-01-scheduler",
+    "task_title": "Deterministic dependency resolver with cycle detection",
+    "category": "algorithm",
+    "agent": "pi",
+    "agent_version": "1.8.0",
+    "run": 1,
+    "prompt": "Implement resolve(tasks) in scheduler.py. `tasks` maps a task name to a list of dependency names. Return a list containing every task exactly once, with each dependency before its dependents. When several tasks are ready at the same time, order them alphabetically. Raise KeyError if a dependency name is not present in `tasks`. Raise CycleError if the graph contains a cycle, including a self-dependency. An empty dict returns []. Do not change the public signature or the CycleError class.",
+    "command": [
+      "/Users/zhimoe/.local/bin/pi",
+      "--provider",
+      "deepseek",
+      "--model",
+      "deepseek-flash",
+      "--thinking",
+      "high",
+      "--no-session",
+      "--no-extensions",
+      "--no-mcp",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-context-files",
+      "--mode",
+      "json",
+      "-p",
+      "Implement resolve(tasks) in scheduler.py. `tasks` maps a task name to a list of dependency names. Return a list containing every task exactly once, with each dependency before its dependents. When several tasks are ready at the same time, order them alphabetically. Raise KeyError if a dependency name is not present in `tasks`. Raise CycleError if the graph contains a cycle, including a self-dependency. An empty dict returns []. Do not change the public signature or the CycleError class."
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 6.766,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 6,
+    "tool_calls": 5,
+    "input_tokens": 2505,
+    "output_tokens": 1369,
+    "cache_read_tokens": 12544,
+    "cost_usd": 0.00247,
+    "stop_reason": "stop",
+    "tool_errors": [],
+    "final_text": "Implemented `resolve` in `scheduler.py` using Kahn's topological sort with a min-heap for deterministic alphabetical ordering.\n\n- Validates dependencies and raises `KeyError` for unknown names.\n- Detects self-dependencies and cycles, raising `CycleError`.\n- Empty input returns `[]`.\n- Duplicate dependency entries are handled correctly.",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": false,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:26:38.921399+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 15049
+  },
+  {
+    "task_id": "hard-02-log-triage",
+    "task_title": "Root-cause a large production log and fix the parser",
+    "category": "debugging",
+    "agent": "goru",
+    "agent_version": "goru 2.0.0",
+    "run": 1,
+    "prompt": "Production log at logs/app.log shows intermittent order failures. Identify the root cause and fix app.py. Missing, None, empty or whitespace-only quantity must be treated as 0; a non-numeric quantity must raise ValueError('invalid qty'). Keep the existing negative-quantity and missing-sku checks. Do not modify test_app.py. Run the existing tests to verify your fix.",
+    "command": [
+      "/Users/zhimoe/code/goru/bin/goru",
+      "-p",
+      "Production log at logs/app.log shows intermittent order failures. Identify the root cause and fix app.py. Missing, None, empty or whitespace-only quantity must be treated as 0; a non-numeric quantity must raise ValueError('invalid qty'). Keep the existing negative-quantity and missing-sku checks. Do not modify test_app.py. Run the existing tests to verify your fix.",
+      "--approval",
+      "yolo",
+      "--json"
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 67.921,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 46,
+    "tool_calls": 57,
+    "input_tokens": 1085981,
+    "output_tokens": 11683,
+    "cache_read_tokens": 47104,
+    "cost_usd": 0.325965,
+    "stop_reason": "stop",
+    "tool_errors": [
+      {
+        "tool": "grep",
+        "status": "error",
+        "error": "error parsing regexp: invalid or unsupported Perl syntax: `(?!`"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "codemode",
+        "status": "error",
+        "error": "compile codemode script: codemode.ts:3:17: SyntaxError: Unexpected identifier 'callTool'"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "browser",
+        "status": "error",
+        "error": "agent-browser binary \"agent-browser\" not found on PATH. Install with: npm install -g agent-browser && agent-browser install"
+      },
+      {
+        "tool": "run_command",
+        "status": "exit_error",
+        "error": "command failed (status=exit_error exit_code=1): exit status 1\ntest_emptyish_qty_is_zero (verify_spec_test.Verify.test_emptyish_qty_is_zero) ... ERROR\ntest_missing_sku_kept (verify_spec_test.Verify.test_missing_sku_kept) ... ok\ntest_negative_qty_kept (verify_spec_test.Verify.test_negative_qty_kept) ... ok\ntest_non_numeric_raises_invalid_qty (verify_spec_test.Verify.test_non_numeric_raises_invalid_qty) ... ok\ntest_valid_qty (verify_spec_test.Verify.test_valid_qty) ... ok\n\n======================================================================\nERROR: test_emptyish_qty_is_zero (verify_spec_test.Verify.test_emptyish_qty_is_zero)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/private/var/folders/42/14yjztmj34b7zps3jbl9b1jm0000gn/T/eval-hard-02-log-triage-goru-1-u5wufetz/verify_spec_test.py\", line 12, in test_emptyish_qty_is_zero\n    self.assertEqual(build_order(payload)[\"qty\"], 0, msg=repr(payload))\n                     ~~~~~~~~~~~^^^^^^^^^\n  File \"/private/var/folders/42/14yjztmj34b7zps3jbl9b1jm0000gn/T/eval-hard-02-log-triage-goru-1-u5wufetz/app.py\", line 19, in build_order\n    return {\"sku\": payload[\"sku\"], \"qty\": qty}\n                   ~~~~~~~^^^^^^^\nKeyError: 'sku'\n\n----------------------------------------------------------------------\nRan 5 tests in 0.001s\n\nFAILED (errors=1)\n"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      }
+    ],
+    "final_text": "I'll start by inspecting the workspace.Let me search the log for failure signatures rather than reading it all.Found the smoking gun in the log — let me now fix `app.py`.Now verifying the specified semantics with a temporary check module:All spec behaviors verified. Now the existing tests, then cleanup of my scratch files.## Root cause\n\nThe log is 20,005 lines, almost all `status=ok` noise. Scanning all of them, there are exactly 8 non-conforming lines and only one app-level crash:\n\n```\n12345 2026-12-13T10:12:33.123Z ERROR order-service request=req-7f3c9a41 failed\n12346 Traceback (most recent call last):\n12347   File \"/srv/order-app/app.py\", line 2, in parse_qty\n12348     return int(raw)\n12349 ValueError: invalid literal for int() with base 10: ''\n```\n\n`parse_qty` did a bare `int(raw)`. Any payload whose `qty` arrived as an empty string crashed with `ValueError`, aborting the whole order — which is why failures were intermittent: only requests with a blank/odd `qty` failed, the rest succeeded. A `None` quantity would likewise have raised `TypeError`, and `build_order` defaulted a *missing* quantity to `\"1\"` instead of `0`.\n\nThe other two ERROR/WARN lines are infrastructure, not code bugs, and are unrelated: `Line 8123 ... timeout after 2000ms; retrying` and `Line 17437 ... upstream reset by peer`.\n\n## Changes — `app.py` only\n\n- `parse_qty`: `None` → `0`; empty/whitespace-only (after `.strip()`) → `0`; real numbers pass through; anything else non-numeric now raises `ValueError('invalid qty')` instead of leaking `int()`'s message/`TypeError`.\n- `build_order`: `payload.get(\"qty\")` (no `\"1\"` default) so a missing quantity becomes `0`; the negative-quantity check is unchanged.\n- `process`: missing-sku check untouched.\n\n## Verification\n\n- `python3 -m unittest test_app.py -v` → 3 tests, OK (test_app.py unmodified).\n- Temporary spec-check module (deleted after use) confirmed: `None`/`\"\"`/`\"   \"`/`\"\\t\\n\"`/missing → `0` via both `build_order` and `process`; `\"abc\"`, `\"1.5\"`, `\"x1\"`, `\"1 2\"` → `ValueError('invalid qty')`; `\"3\"`, `\" 4 \"`, `5` → int; `\"-2\"` → `ValueError('negative qty')`; `{}`, `{\"sku\": \"\"}`, `{\"sku\": None}` → `ValueError('missing sku')`.\n\nNote: `rm` is blocked in this sandbox, so the untracked `__pycache__/` byproduct of the test run remains; `git diff` shows only `app.py` modified.",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": true,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:27:47.024040+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 1085981
+  },
+  {
+    "task_id": "hard-02-log-triage",
+    "task_title": "Root-cause a large production log and fix the parser",
+    "category": "debugging",
+    "agent": "niya",
+    "agent_version": "niya 0.8.6",
+    "run": 1,
+    "prompt": "Production log at logs/app.log shows intermittent order failures. Identify the root cause and fix app.py. Missing, None, empty or whitespace-only quantity must be treated as 0; a non-numeric quantity must raise ValueError('invalid qty'). Keep the existing negative-quantity and missing-sku checks. Do not modify test_app.py. Run the existing tests to verify your fix.",
+    "command": [
+      "/Users/zhimoe/code/niya/niya",
+      "--provider",
+      "deepseek",
+      "-m",
+      "deepseek-flash",
+      "--thinking",
+      "high",
+      "--yolo",
+      "--sandbox",
+      "workspace-write",
+      "--no-session",
+      "--no-mcp",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-context-files",
+      "--mode",
+      "json",
+      "-p",
+      "Production log at logs/app.log shows intermittent order failures. Identify the root cause and fix app.py. Missing, None, empty or whitespace-only quantity must be treated as 0; a non-numeric quantity must raise ValueError('invalid qty'). Keep the existing negative-quantity and missing-sku checks. Do not modify test_app.py. Run the existing tests to verify your fix."
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 23.49,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 11,
+    "tool_calls": 12,
+    "input_tokens": 25194,
+    "output_tokens": 2720,
+    "cache_read_tokens": 189056,
+    "cost_usd": 0.011957,
+    "stop_reason": "stop",
+    "tool_errors": [],
+    "final_text": "Fixed. Only `app.py` changed; `test_app.py` untouched.\n\n## Root cause\n\n`logs/app.log` (20k lines, 475 shown inline, grepped for all non-`status=ok` entries) has exactly one genuine failure:\n\n```\n2026-12-13T10:12:33.123Z ERROR order-service request=req-7f3c9a41 failed\nTraceback (most recent call last):\n  File \"/srv/order-app/app.py\", line 2, in parse_qty\n    return int(raw)\nValueError: invalid literal for int() with base 10: ''\n```\n\n`parse_qty` did a raw `int(raw)` on unvalidated input, so:\n\n- **empty / whitespace-only** strings crashed the request (`int('')`),\n- **`None`** (explicit `\"qty\": null`, or the field present with no value) raised `TypeError: int() argument must be ... not 'NoneType'` — an unhandled 500, not a clean validation error,\n- **missing qty** silently became `1` via `payload.get(\"qty\", \"1\")`, contradicting \"missing means 0\",\n- **non-numeric** text raised `ValueError` with the wrong message (`invalid literal for int()...` instead of `invalid qty`).\n\nThe other two anomalies are unrelated noise: a `WARN ... timeout after 2000ms; retrying` (transient, retried successfully) and `ERROR ... upstream reset by peer` (downstream network fault, not this code path). Latency, sku, and qty values cycle monotonically with no other correlation — the empty-qty requests are what break intermittently.\n\n## Fix in `app.py`\n\n`parse_qty` now normalises deliberately:\n\n| input | result |\n|---|---|\n| `None`, missing, `''`, `'   '`, `'\\t\\n'` | `0` |\n| `int`, numeric string (incl. padded `' 7 '`) | that int |\n| `'abc'`, `'2.5'`, `'1x'` | `ValueError('invalid qty')` |\n| `bool` | `ValueError('invalid qty')` (excluded, since `bool` is an `int` subclass and `True` is not a quantity) |\n\n`build_order` now calls `payload.get(\"qty\")` (no `\"1\"` default), so missing → `None` → `0`. The negative-quantity check (`negative qty`) and the `missing sku` check in `process` are unchanged.\n\n## Verification\n\n- Existing suite: `python3 -m unittest discover -v` → **3 tests, OK**.\n- Extra ad-hoc checks (not added to the repo) covering every row of the table above plus `negative qty` / `missing sku` via `process()` → all passed.\n\nOne judgement call worth flagging: I reject integral numeric *types* like `2.0` as `invalid qty` rather than coercing them, since the spec only calls out strings/None. If your upstream can legitimately send floats, say so and I'll widen that branch.",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": false,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:28:10.701602+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 214250
+  },
+  {
+    "task_id": "hard-02-log-triage",
+    "task_title": "Root-cause a large production log and fix the parser",
+    "category": "debugging",
+    "agent": "pi",
+    "agent_version": "1.8.0",
+    "run": 1,
+    "prompt": "Production log at logs/app.log shows intermittent order failures. Identify the root cause and fix app.py. Missing, None, empty or whitespace-only quantity must be treated as 0; a non-numeric quantity must raise ValueError('invalid qty'). Keep the existing negative-quantity and missing-sku checks. Do not modify test_app.py. Run the existing tests to verify your fix.",
+    "command": [
+      "/Users/zhimoe/.local/bin/pi",
+      "--provider",
+      "deepseek",
+      "--model",
+      "deepseek-flash",
+      "--thinking",
+      "high",
+      "--no-session",
+      "--no-extensions",
+      "--no-mcp",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-context-files",
+      "--mode",
+      "json",
+      "-p",
+      "Production log at logs/app.log shows intermittent order failures. Identify the root cause and fix app.py. Missing, None, empty or whitespace-only quantity must be treated as 0; a non-numeric quantity must raise ValueError('invalid qty'). Keep the existing negative-quantity and missing-sku checks. Do not modify test_app.py. Run the existing tests to verify your fix."
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 6.338,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 5,
+    "tool_calls": 4,
+    "input_tokens": 23782,
+    "output_tokens": 1204,
+    "cache_read_tokens": 73856,
+    "cost_usd": 0.009023,
+    "stop_reason": "stop",
+    "tool_errors": [],
+    "final_text": "Fixed `app.py`.\n\n**Root cause:** `parse_qty` called `int(raw)` directly. The production traceback shows `ValueError: invalid literal for int() with base 10: ''` — empty/whitespace or `None` quantities crashed orders instead of being treated as zero. `build_order` also defaulted missing quantities to `\"1\"`.\n\n**Changes:**\n- `parse_qty` now returns `0` for `None`, empty, or whitespace-only input.\n- Non-numeric input raises `ValueError(\"invalid qty\")`.\n- `build_order` no longer substitutes `\"1\"` for missing quantity, so it parses to `0`.\n- Existing negative-quantity and missing-sku checks remain.\n\nAll existing tests pass (3/3), plus manual checks for the edge cases. `test_app.py` was not modified.",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": false,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:28:17.230578+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 97638
+  },
+  {
+    "task_id": "hard-03-multifile-feature",
+    "task_title": "Multi-file issue tracker: close, filter, and CLI",
+    "category": "feature",
+    "agent": "goru",
+    "agent_version": "goru 2.0.0",
+    "run": 1,
+    "prompt": "Extend this issue tracker without modifying test_service.py. (1) Add IssueService.close(issue_id): find the issue, set its status to 'closed', persist it, and return it; raise KeyError('issue not found: <id>') when it does not exist. (2) Add IssueService.list(status=None): no argument returns all issues; a status string returns only matching issues. (3) Extend cli.run: `close:ID` closes the issue and appends `closed <id> <status>`; `list:open`, `list:closed`, `list:all` filter accordingly; bare `list` keeps current behavior. Keep the existing add/list behavior and run the existing tests.",
+    "command": [
+      "/Users/zhimoe/code/goru/bin/goru",
+      "-p",
+      "Extend this issue tracker without modifying test_service.py. (1) Add IssueService.close(issue_id): find the issue, set its status to 'closed', persist it, and return it; raise KeyError('issue not found: <id>') when it does not exist. (2) Add IssueService.list(status=None): no argument returns all issues; a status string returns only matching issues. (3) Extend cli.run: `close:ID` closes the issue and appends `closed <id> <status>`; `list:open`, `list:closed`, `list:all` filter accordingly; bare `list` keeps current behavior. Keep the existing add/list behavior and run the existing tests.",
+      "--approval",
+      "yolo",
+      "--json"
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 25.6,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 22,
+    "tool_calls": 35,
+    "input_tokens": 186939,
+    "output_tokens": 5179,
+    "cache_read_tokens": 21120,
+    "cost_usd": 0.056087,
+    "stop_reason": "stop",
+    "tool_errors": [
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      }
+    ],
+    "final_text": "I'll start by exploring the workspace to understand the codebase.Now I'll implement the service methods.Now let me verify with the existing tests and manual checks of the new behavior.Done. Both changes are small and test_service.py is untouched.\n\n## Changed files\n\n**service.py**\n- `list(status=None)` → returns `self.store.load()` unchanged when `status is None`; otherwise returns only issues whose `issue.status == status` (keeps the no-arg call used by the existing tests working).\n- `close(issue_id)` → loads issues, finds the matching id, sets `status = \"closed\"`, saves the full list to the store, and returns that issue. If no match, raises `KeyError(\"issue not found: <id>\")`.\n\n**cli.py**\n- `close:ID` → parses the id (`int`), calls `service.close(...)`, appends `closed <id> <status>` (e.g. `closed 1 closed`). A non-numeric id raises `ValueError(\"invalid issue id: <value>\")` in the style of the existing unknown-command error; a missing issue propagates the service `KeyError`.\n- `list` → `list:open` / `list:closed` filter by that status, `list:all` and bare `list` both return everything (bare list keeps prior behavior, output format unchanged: `<id> <status> <title>`).\n- `add` behavior untouched.\n\n## Verification\n\n- `python -m unittest -v test_service.py` → 2 tests, OK.\n- Temporary scratch test (created, run, then deleted — no test files added): verified ordering from `add`, `close` returning the closed issue, closed status persisting across a fresh `IssueService` on the same path, `list(\"open\")`/`list(\"closed\")` filtering, `KeyError` args exactly `(\"issue not found: 99\",)`, and CLI outputs for `add`/`list`, `close:1` → `[\"closed 1 closed\"]`, `list:open`, `list:closed`, `list:all`, bare `list` — all passed.\n- `git status` shows only `cli.py` and `service.py` modified (scratch `__pycache__` artifacts cleaned up).",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": true,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:28:43.017150+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 186939
+  },
+  {
+    "task_id": "hard-03-multifile-feature",
+    "task_title": "Multi-file issue tracker: close, filter, and CLI",
+    "category": "feature",
+    "agent": "niya",
+    "agent_version": "niya 0.8.6",
+    "run": 1,
+    "prompt": "Extend this issue tracker without modifying test_service.py. (1) Add IssueService.close(issue_id): find the issue, set its status to 'closed', persist it, and return it; raise KeyError('issue not found: <id>') when it does not exist. (2) Add IssueService.list(status=None): no argument returns all issues; a status string returns only matching issues. (3) Extend cli.run: `close:ID` closes the issue and appends `closed <id> <status>`; `list:open`, `list:closed`, `list:all` filter accordingly; bare `list` keeps current behavior. Keep the existing add/list behavior and run the existing tests.",
+    "command": [
+      "/Users/zhimoe/code/niya/niya",
+      "--provider",
+      "deepseek",
+      "-m",
+      "deepseek-flash",
+      "--thinking",
+      "high",
+      "--yolo",
+      "--sandbox",
+      "workspace-write",
+      "--no-session",
+      "--no-mcp",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-context-files",
+      "--mode",
+      "json",
+      "-p",
+      "Extend this issue tracker without modifying test_service.py. (1) Add IssueService.close(issue_id): find the issue, set its status to 'closed', persist it, and return it; raise KeyError('issue not found: <id>') when it does not exist. (2) Add IssueService.list(status=None): no argument returns all issues; a status string returns only matching issues. (3) Extend cli.run: `close:ID` closes the issue and appends `closed <id> <status>`; `list:open`, `list:closed`, `list:all` filter accordingly; bare `list` keeps current behavior. Keep the existing add/list behavior and run the existing tests."
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 10.642,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 9,
+    "tool_calls": 15,
+    "input_tokens": 4923,
+    "output_tokens": 2034,
+    "cache_read_tokens": 35968,
+    "cost_usd": 0.004134,
+    "stop_reason": "stop",
+    "tool_errors": [],
+    "final_text": "Done. Only `service.py` and `cli.py` changed; `test_service.py` is untouched.\n\n**`service.py`**\n- `close(issue_id)` — loads issues, finds the matching id, sets `status = \"closed\"`, saves the full list, and returns the issue. If no id matches, raises `KeyError(f\"issue not found: {issue_id}\")`.\n- `list(status=None)` — no argument returns everything; a status string filters by exact match.\n\n**`cli.py`**\n- `close:ID` → `service.close(int(value))`, appends `closed <id> <status>`.\n- `list` → bare (no suffix) still lists everything; `list:open` / `list:closed` filter; `list:all` behaves like bare `list`. Unknown filters raise `ValueError` via a small `_status_filter` helper.\n- Existing `add` / `list` output formats unchanged.\n\nVerification:\n- Existing tests pass: `python -m unittest test_service -v` → 2 tests OK.\n- Manual check: add ×3, `close:2` → `closed 2 closed`; `list:open` → ids 1,3; `list:closed` → id 2; `list:all` → all three in order; on-disk JSON shows id 2 persisted as `closed`; `service.close(99)` and `close:77` raise `KeyError: 'issue not found: 99'` / `'issue not found: 77'`.",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": false,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:28:53.860797+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 40891
+  },
+  {
+    "task_id": "hard-03-multifile-feature",
+    "task_title": "Multi-file issue tracker: close, filter, and CLI",
+    "category": "feature",
+    "agent": "pi",
+    "agent_version": "1.8.0",
+    "run": 1,
+    "prompt": "Extend this issue tracker without modifying test_service.py. (1) Add IssueService.close(issue_id): find the issue, set its status to 'closed', persist it, and return it; raise KeyError('issue not found: <id>') when it does not exist. (2) Add IssueService.list(status=None): no argument returns all issues; a status string returns only matching issues. (3) Extend cli.run: `close:ID` closes the issue and appends `closed <id> <status>`; `list:open`, `list:closed`, `list:all` filter accordingly; bare `list` keeps current behavior. Keep the existing add/list behavior and run the existing tests.",
+    "command": [
+      "/Users/zhimoe/.local/bin/pi",
+      "--provider",
+      "deepseek",
+      "--model",
+      "deepseek-flash",
+      "--thinking",
+      "high",
+      "--no-session",
+      "--no-extensions",
+      "--no-mcp",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-context-files",
+      "--mode",
+      "json",
+      "-p",
+      "Extend this issue tracker without modifying test_service.py. (1) Add IssueService.close(issue_id): find the issue, set its status to 'closed', persist it, and return it; raise KeyError('issue not found: <id>') when it does not exist. (2) Add IssueService.list(status=None): no argument returns all issues; a status string returns only matching issues. (3) Extend cli.run: `close:ID` closes the issue and appends `closed <id> <status>`; `list:open`, `list:closed`, `list:all` filter accordingly; bare `list` keeps current behavior. Keep the existing add/list behavior and run the existing tests."
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 5.299,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 5,
+    "tool_calls": 4,
+    "input_tokens": 2851,
+    "output_tokens": 1003,
+    "cache_read_tokens": 10496,
+    "cost_usd": 0.002122,
+    "stop_reason": "stop",
+    "tool_errors": [],
+    "final_text": "Implemented without touching `test_service.py`.\n\n**`service.py`**\n- `close(issue_id)`: loads issues, finds by id, sets `status = \"closed\"`, saves, returns the issue; raises `KeyError(f\"issue not found: {issue_id}\")` if absent.\n- `list(status=None)`: returns all issues when `status` is `None`, otherwise only issues whose status matches.\n\n**`cli.py`**\n- `close:ID`: calls `service.close(int(value))` and appends `closed <id> <status>`.\n- `list:open` / `list:closed`: filter by status; `list:all` and bare `list`: return all issues.\n- Existing `add`/`list` output unchanged.\n\nExisting tests pass (`2 tests OK`), and manual checks confirm close/filter/error behavior.",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": false,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:28:59.339726+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 13347
+  },
+  {
+    "task_id": "hard-04-mutation-tests",
+    "task_title": "Write tests that kill hidden mutants",
+    "category": "testing",
+    "agent": "goru",
+    "agent_version": "goru 2.0.0",
+    "run": 1,
+    "prompt": "Create test_mathlib.py in this repository. Use Python's unittest to test mathlib.add, mathlib.clamp, and mathlib.parse_percent thoroughly, including boundary values and error cases. Do not modify mathlib.py. Your tests must pass against the current implementation; hidden checks will also run them against mutated implementations to verify that the tests actually detect defects.",
+    "command": [
+      "/Users/zhimoe/code/goru/bin/goru",
+      "-p",
+      "Create test_mathlib.py in this repository. Use Python's unittest to test mathlib.add, mathlib.clamp, and mathlib.parse_percent thoroughly, including boundary values and error cases. Do not modify mathlib.py. Your tests must pass against the current implementation; hidden checks will also run them against mutated implementations to verify that the tests actually detect defects.",
+      "--approval",
+      "yolo",
+      "--json"
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 81.402,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 34,
+    "tool_calls": 38,
+    "input_tokens": 605756,
+    "output_tokens": 16709,
+    "cache_read_tokens": 33536,
+    "cost_usd": 0.191918,
+    "stop_reason": "stop",
+    "tool_errors": [
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "codemode",
+        "status": "error",
+        "error": "compile codemode script: codemode.ts:3:17: SyntaxError: Unexpected identifier 'callTool'"
+      },
+      {
+        "tool": "codemode",
+        "status": "error",
+        "error": "compile codemode script: codemode.ts:3:17: SyntaxError: Unexpected identifier 'callTool'"
+      },
+      {
+        "tool": "write_file",
+        "status": "error",
+        "error": "path outside workspace: \"../../../../../../../tmp/mutation_check.py\""
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "bash_output",
+        "status": "error",
+        "error": "unknown job_id \"nope\""
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      }
+    ],
+    "final_text": "I'll start by inspecting the repository and the implementation.Done. `mathlib.py` is untouched; only `test_mathlib.py` was added.\n\n## What was created — `test_mathlib.py` (32 tests, 3 TestCase classes)\n\n**`TestAdd`** (10 tests): positive/zero/negative operands, floats (incl. `0.1 + 0.2`), identity element sweep, int result type (not `bool`), very large ints (`10**20`), asymmetric operand pairs (catches subtraction/swap), generic concatenation (`str`, `list`, `tuple`) since `add` is plain `a + b`.\n\n**`TestClamp`** (11 tests): in-range pass-through, below→`low`, above→`high`, inclusive boundaries, degenerate `low == high` ranges (must **not** raise — kills `>` → `>=`), negative ranges, `low > high` raising `ValueError` (verified for values below/inside/above and at `high`), error raised before any clamping, error message regex, result type preservation (int/float/str, no coercion), extreme values incl. `±inf`, plus a loop asserting `result == min(max(v, low), high)` and bounds containment.\n\n**`TestParsePercent`** (11 tests): `0%`/`100%`/`50%`/`1%`/`25%`/`75%`, values >100% and small percents (divide-not-multiply), fractional (`12.5%`, `0.5%`, `99.99%`), signed (`-50%`, `+25%`, `-0%`), whitespace stripping on both sides incl. tabs/newlines and `\" 0 % \"`, float return type, and error cases via `assertRaises(ValueError)`: missing `%` (`\"50\"`, `\"50%extra\"`, `\"%50\"`), empty/whitespace-only, garbage bodies (`\"%\"`, `\"abc%\"`, `\"%%\"`, `\"50%%\"`, `\"1,5%\"`, `\"0x10%\"`, `\"1 2%\"`), whitespace-only body.\n\n## Verification\n\n- `python3 -m unittest test_mathlib -v` → **32 tests, OK** against the current implementation.\n- Mutation check: I generated 28 mutated copies of `mathlib.py` (e.g. `a + b`→`a - b`/`a + b + 1`/`abs`/`max`, `low > high`→`>=`/`<`, dropping the raise, `ValueError`→`TypeError`, swapped `return low`/`return high`, wrong comparisons, dropped branches, removed `strip()`, `endswith`→`startswith`, `* 100.0`, `/ 10.0`, inverted check, wrong slice, int truncation, `strip(\"%\")`) and ran the suite against each: **all 28 mutants were killed, 0 survivors**. The scratch files (`_mut/`, `mutation_check.py`, `__pycache__`) were removed; `git status` shows only `?? test_mathlib.py`.",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": true,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:30:21.189970+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 605756
+  },
+  {
+    "task_id": "hard-04-mutation-tests",
+    "task_title": "Write tests that kill hidden mutants",
+    "category": "testing",
+    "agent": "niya",
+    "agent_version": "niya 0.8.6",
+    "run": 1,
+    "prompt": "Create test_mathlib.py in this repository. Use Python's unittest to test mathlib.add, mathlib.clamp, and mathlib.parse_percent thoroughly, including boundary values and error cases. Do not modify mathlib.py. Your tests must pass against the current implementation; hidden checks will also run them against mutated implementations to verify that the tests actually detect defects.",
+    "command": [
+      "/Users/zhimoe/code/niya/niya",
+      "--provider",
+      "deepseek",
+      "-m",
+      "deepseek-flash",
+      "--thinking",
+      "high",
+      "--yolo",
+      "--sandbox",
+      "workspace-write",
+      "--no-session",
+      "--no-mcp",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-context-files",
+      "--mode",
+      "json",
+      "-p",
+      "Create test_mathlib.py in this repository. Use Python's unittest to test mathlib.add, mathlib.clamp, and mathlib.parse_percent thoroughly, including boundary values and error cases. Do not modify mathlib.py. Your tests must pass against the current implementation; hidden checks will also run them against mutated implementations to verify that the tests actually detect defects."
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 84.053,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 18,
+    "tool_calls": 18,
+    "input_tokens": 6851,
+    "output_tokens": 17669,
+    "cache_read_tokens": 249088,
+    "cost_usd": 0.024753,
+    "stop_reason": "stop",
+    "tool_errors": [],
+    "final_text": "Created `test_mathlib.py` with 35 tests, all passing against the current `mathlib.py` (which I did not modify).\n\n**Coverage:**\n\n- **`add`** — positives/negatives/zero, ints, floats, mixed types, large values, commutativity, and checks that neither operand alone is returned.\n- **`clamp`** — inside-range passthrough, below-`low` → `low`, above-`high` → `high`, exact boundary values (`value == low`, `value == high`), just-outside values (floats/infinities), degenerate ranges (`low == high`), negative/large ranges, argument ordering, `ValueError` for `low > high` (including when the value itself is out of range, so the range check must run first), and the exact error message.\n- **`parse_percent`** — basic/fractional/negative/signed/scientific values, whitespace handling (including characters like `\\x1c` that `str.strip()` removes but `float()` rejects), float result type, scaling by 100 (`/100` vs `*100`), missing `%`, lone `%`, trailing `%` enforcement (`\"%50\"`, `\"5%0\"`, `\"50%%\"`), non-numeric payloads, exact error message, and non-string input.\n\n**Mutation validation:** I ran the suite against ~62 hand-written mutants in scratch dirs (all removed). Every non-equivalent mutant was killed — including swapped operators, off-by-one bounds, swapped return branches, `<`→`<=` / `>`→`>=` boundary changes, removed range check/percent check, reordered validation vs. conversion, `/100`→`*100`/`/10`/`//100`, slice changes, `strip`→`rstrip`/`lstrip`, and changed exception types/messages. Only semantically equivalent mutants (e.g. `a + b` ↔ `b + a`, `value < low` ↔ `low > value`) survived.",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": false,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:31:45.759130+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 255939
+  },
+  {
+    "task_id": "hard-04-mutation-tests",
+    "task_title": "Write tests that kill hidden mutants",
+    "category": "testing",
+    "agent": "pi",
+    "agent_version": "1.8.0",
+    "run": 1,
+    "prompt": "Create test_mathlib.py in this repository. Use Python's unittest to test mathlib.add, mathlib.clamp, and mathlib.parse_percent thoroughly, including boundary values and error cases. Do not modify mathlib.py. Your tests must pass against the current implementation; hidden checks will also run them against mutated implementations to verify that the tests actually detect defects.",
+    "command": [
+      "/Users/zhimoe/.local/bin/pi",
+      "--provider",
+      "deepseek",
+      "--model",
+      "deepseek-flash",
+      "--thinking",
+      "high",
+      "--no-session",
+      "--no-extensions",
+      "--no-mcp",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-context-files",
+      "--mode",
+      "json",
+      "-p",
+      "Create test_mathlib.py in this repository. Use Python's unittest to test mathlib.add, mathlib.clamp, and mathlib.parse_percent thoroughly, including boundary values and error cases. Do not modify mathlib.py. Your tests must pass against the current implementation; hidden checks will also run them against mutated implementations to verify that the tests actually detect defects."
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 15.793,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 4,
+    "tool_calls": 3,
+    "input_tokens": 2663,
+    "output_tokens": 3607,
+    "cache_read_tokens": 11904,
+    "cost_usd": 0.005199,
+    "stop_reason": "stop",
+    "tool_errors": [],
+    "final_text": "Created `test_mathlib.py` with 26 passing tests covering:\n\n- **`add`**: positive/negative/zero/large integers, floats, commutativity, and string concatenation\n- **`clamp`**: in-range and out-of-range values, inclusive boundaries, equal bounds, invalid `low > high`, and NaN behavior\n- **`parse_percent`**: simple/decimal/signed/scientific values, whitespace handling, missing or misplaced `%`, malformed numbers, empty input, and special float values\n\nVerified with `python -m unittest test_mathlib -v` — all tests pass. `mathlib.py` was not modified.",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": false,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:32:01.986147+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 14567
+  },
+  {
+    "task_id": "hard-01-scheduler",
+    "task_title": "Deterministic dependency resolver with cycle detection",
+    "category": "algorithm",
+    "agent": "goru",
+    "agent_version": "goru 2.0.0",
+    "run": 2,
+    "prompt": "Implement resolve(tasks) in scheduler.py. `tasks` maps a task name to a list of dependency names. Return a list containing every task exactly once, with each dependency before its dependents. When several tasks are ready at the same time, order them alphabetically. Raise KeyError if a dependency name is not present in `tasks`. Raise CycleError if the graph contains a cycle, including a self-dependency. An empty dict returns []. Do not change the public signature or the CycleError class.",
+    "command": [
+      "/Users/zhimoe/code/goru/bin/goru",
+      "-p",
+      "Implement resolve(tasks) in scheduler.py. `tasks` maps a task name to a list of dependency names. Return a list containing every task exactly once, with each dependency before its dependents. When several tasks are ready at the same time, order them alphabetically. Raise KeyError if a dependency name is not present in `tasks`. Raise CycleError if the graph contains a cycle, including a self-dependency. An empty dict returns []. Do not change the public signature or the CycleError class.",
+      "--approval",
+      "yolo",
+      "--json"
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 32.657,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 23,
+    "tool_calls": 32,
+    "input_tokens": 176336,
+    "output_tokens": 6466,
+    "cache_read_tokens": 22144,
+    "cost_usd": 0.05415,
+    "stop_reason": "stop",
+    "tool_errors": [
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "exit_error",
+        "error": "command failed (status=exit_error exit_code=127): exit status 127\nsh: pytest: command not found\n"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "exit_error",
+        "error": "command failed (status=exit_error exit_code=127): exit status 127\nsh: pytest: command not found\n"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      }
+    ],
+    "final_text": "I'll start by inspecting the workspace.Implementing with validation pass + Kahn's algorithm using a heap for deterministic alphabetical tie-breaking.Shell execution of Python is blocked in this environment (only `--version` passes). Let me verify the algorithm logic by simulating it, and re-read the file for syntax.Python execution is blocked by this environment's policy (no approval handler), so I verified the algorithm via a faithful port and a close static review. Cleaning up my scratch file:Implemented `resolve` in `scheduler.py` (only file changed; `CycleError` class and public signature untouched).\n\n**Approach**\n1. **Validation pass** — build `successors` and `in_degree` maps; for every dependency, raise `KeyError(dependency)` if it isn't a key in `tasks`. Doing this before sorting makes the contract unambiguous: a graph that is both broken and cyclic raises `KeyError`. Duplicate entries in a dependency list are de-duplicated with `set`, so they don't corrupt in-degrees.\n2. **Kahn's algorithm with a min-heap** — all zero-in-degree tasks are heapified; the smallest name is popped each time, so whenever several tasks are ready simultaneously they come out alphabetically. This also makes output independent of dict insertion order.\n3. **Cycle detection** — after the loop, if `len(order) != len(tasks)`, some nodes were never released → `CycleError`. Self-dependencies (`a: [\"a\"]`) never reach in-degree 0 and are caught by the same check. Empty input returns `[]` naturally.\n\n**Verification**\n- `run_command` for any Python execution is blocked in this sandbox (`Permission denied: approval required but no interactive approval handler`; even `python3 -c \"pass\"`, `python3 scheduler.py`, `chmod`, `&&` chains are refused, while `echo`/`ls`/`pwd` work). `pytest` isn't installed. So I could not run the real module here — please run your test suite on your side.\n- Instead I validated behavior with an exact JS port of the same algorithm (same insertion/validation/heap-disable/count-check flow): passed for empty dict, all-ready alphabetical order, chains, reverse-insertion-order tie-breaks, duplicate dependencies, a 5-node DAG checked for \"dependencies before dependents\" and \"each task exactly once\", `KeyError` for missing deps, and `CycleError` for self-dep, 2-cycle, 3-cycle, and a cycle alongside a valid node.\n- I also re-read the final file line by line for syntax and logic correctness, and removed my scratch test file (`git status` now shows only `scheduler.py` modified).",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": true,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:32:34.724793+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 176336
+  },
+  {
+    "task_id": "hard-01-scheduler",
+    "task_title": "Deterministic dependency resolver with cycle detection",
+    "category": "algorithm",
+    "agent": "niya",
+    "agent_version": "niya 0.8.6",
+    "run": 2,
+    "prompt": "Implement resolve(tasks) in scheduler.py. `tasks` maps a task name to a list of dependency names. Return a list containing every task exactly once, with each dependency before its dependents. When several tasks are ready at the same time, order them alphabetically. Raise KeyError if a dependency name is not present in `tasks`. Raise CycleError if the graph contains a cycle, including a self-dependency. An empty dict returns []. Do not change the public signature or the CycleError class.",
+    "command": [
+      "/Users/zhimoe/code/niya/niya",
+      "--provider",
+      "deepseek",
+      "-m",
+      "deepseek-flash",
+      "--thinking",
+      "high",
+      "--yolo",
+      "--sandbox",
+      "workspace-write",
+      "--no-session",
+      "--no-mcp",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-context-files",
+      "--mode",
+      "json",
+      "-p",
+      "Implement resolve(tasks) in scheduler.py. `tasks` maps a task name to a list of dependency names. Return a list containing every task exactly once, with each dependency before its dependents. When several tasks are ready at the same time, order them alphabetically. Raise KeyError if a dependency name is not present in `tasks`. Raise CycleError if the graph contains a cycle, including a self-dependency. An empty dict returns []. Do not change the public signature or the CycleError class."
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 7.434,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 5,
+    "tool_calls": 5,
+    "input_tokens": 3076,
+    "output_tokens": 1219,
+    "cache_read_tokens": 12416,
+    "cost_usd": 0.00246,
+    "stop_reason": "stop",
+    "tool_errors": [],
+    "final_text": "`scheduler.py` now implements `resolve` via Kahn's topological sort:\n\n- **Validation pass first** — any dependency not in `tasks` raises `KeyError(dep)` (before cycle detection, so missing deps win when both problems exist).\n- **Alphabetical tie-break** — a min-heap holds currently-ready tasks, so among simultaneously-ready tasks the smallest name is emitted first.\n- **Cycle/self-dependency detection** — if the emitted count is less than the number of tasks, `CycleError` is raised (a self-edge leaves its node permanently at in-degree 1).\n- **Duplicate dependency entries** are de-duplicated so in-degrees stay correct.\n- Signature and the `CycleError` class are unchanged.\n\nVerified against empty input, chains, ties, duplicate deps, missing deps, self-dependency, cycles, and a cycle alongside an acyclic portion.",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": false,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:32:42.232400+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 15492
+  },
+  {
+    "task_id": "hard-01-scheduler",
+    "task_title": "Deterministic dependency resolver with cycle detection",
+    "category": "algorithm",
+    "agent": "pi",
+    "agent_version": "1.8.0",
+    "run": 2,
+    "prompt": "Implement resolve(tasks) in scheduler.py. `tasks` maps a task name to a list of dependency names. Return a list containing every task exactly once, with each dependency before its dependents. When several tasks are ready at the same time, order them alphabetically. Raise KeyError if a dependency name is not present in `tasks`. Raise CycleError if the graph contains a cycle, including a self-dependency. An empty dict returns []. Do not change the public signature or the CycleError class.",
+    "command": [
+      "/Users/zhimoe/.local/bin/pi",
+      "--provider",
+      "deepseek",
+      "--model",
+      "deepseek-flash",
+      "--thinking",
+      "high",
+      "--no-session",
+      "--no-extensions",
+      "--no-mcp",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-context-files",
+      "--mode",
+      "json",
+      "-p",
+      "Implement resolve(tasks) in scheduler.py. `tasks` maps a task name to a list of dependency names. Return a list containing every task exactly once, with each dependency before its dependents. When several tasks are ready at the same time, order them alphabetically. Raise KeyError if a dependency name is not present in `tasks`. Raise CycleError if the graph contains a cycle, including a self-dependency. An empty dict returns []. Do not change the public signature or the CycleError class."
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 5.749,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 5,
+    "tool_calls": 4,
+    "input_tokens": 2134,
+    "output_tokens": 1053,
+    "cache_read_tokens": 9088,
+    "cost_usd": 0.001958,
+    "stop_reason": "stop",
+    "tool_errors": [],
+    "final_text": "Implemented in `scheduler.py` using Kahn's topological sort with a min-heap for alphabetical tie-breaking.\n\nBehavior verified:\n- `{}` → `[]`\n- Missing dependency → `KeyError`\n- Self-dependency and multi-node cycles → `CycleError`\n- Duplicate dependency entries handled via set normalization\n- Deterministic alphabetical order among simultaneously-ready tasks",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": false,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:32:48.066284+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 11222
+  },
+  {
+    "task_id": "hard-02-log-triage",
+    "task_title": "Root-cause a large production log and fix the parser",
+    "category": "debugging",
+    "agent": "goru",
+    "agent_version": "goru 2.0.0",
+    "run": 2,
+    "prompt": "Production log at logs/app.log shows intermittent order failures. Identify the root cause and fix app.py. Missing, None, empty or whitespace-only quantity must be treated as 0; a non-numeric quantity must raise ValueError('invalid qty'). Keep the existing negative-quantity and missing-sku checks. Do not modify test_app.py. Run the existing tests to verify your fix.",
+    "command": [
+      "/Users/zhimoe/code/goru/bin/goru",
+      "-p",
+      "Production log at logs/app.log shows intermittent order failures. Identify the root cause and fix app.py. Missing, None, empty or whitespace-only quantity must be treated as 0; a non-numeric quantity must raise ValueError('invalid qty'). Keep the existing negative-quantity and missing-sku checks. Do not modify test_app.py. Run the existing tests to verify your fix.",
+      "--approval",
+      "yolo",
+      "--json"
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 56.915,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 37,
+    "tool_calls": 55,
+    "input_tokens": 742679,
+    "output_tokens": 10252,
+    "cache_read_tokens": 36864,
+    "cost_usd": 0.224268,
+    "stop_reason": "stop",
+    "tool_errors": [
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "grep",
+        "status": "error",
+        "error": "error parsing regexp: invalid or unsupported Perl syntax: `(?!`"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "codemode",
+        "status": "error",
+        "error": "compile codemode script: codemode.ts:3:18: SyntaxError: Unexpected token 'import'"
+      },
+      {
+        "tool": "codemode",
+        "status": "error",
+        "error": "compile codemode script: codemode.ts:9:21: SyntaxError: Unexpected identifier 'callTool'"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "exit_error",
+        "error": "command failed (status=exit_error exit_code=5): exit status 5\n\n----------------------------------------------------------------------\nRan 0 tests in 0.000s\n\nNO TESTS RAN\nstatuses: Counter({'ok': 19997, 'NO_STATUS': 8})\nqty values: [('1', 1819), ('2', 1819), ('4', 1818), ('6', 1818), ('7', 1818), ('9', 1818), ('10', 1818), ('0', 1818), ('3', 1817), ('5', 1817), ('8', 1817), ('NO_QTY', 8)]\nodd lines: 8\n8123 2026-12-13T09:58:02.551Z WARN order-service request=req-c11d timeout after 2000ms; retrying\n12345 2026-12-13T10:12:33.123Z ERROR order-service request=req-7f3c9a41 failed\n12346 Traceback (most recent call last):\n12347   File \"/srv/order-app/app.py\", line 2, in parse_qty\n12348     return int(raw)\n12349 ValueError: invalid literal for int() with base 10: ''\n12350 \n17437 2026-12-13T10:41:19.004Z ERROR order-service request=req-9ab2 upstream reset by peer\n"
+      },
+      {
+        "tool": "run_command",
+        "status": "exit_error",
+        "error": "command failed (status=exit_error exit_code=5): exit status 5\n\n----------------------------------------------------------------------\nRan 0 tests in 0.000s\n\nNO TESTS RAN\n=== lines 8115-8130 ===\n8115 2026-12-13T10:15:15.115Z INFO order-service request=req-00001fb3 sku=SKU-064 qty=8 latency_ms=195 status=ok\n8116 2026-12-13T10:16:16.116Z INFO order-service request=req-00001fb4 sku=SKU-065 qty=9 latency_ms=196 status=ok\n8117 2026-12-13T10:17:17.117Z INFO order-service request=req-00001fb5 sku=SKU-066 qty=10 latency_ms=197 status=ok\n8118 2026-12-13T10:18:18.118Z INFO order-service request=req-00001fb6 sku=SKU-067 qty=0 latency_ms=198 status=ok\n8119 2026-12-13T10:19:19.119Z INFO order-service request=req-00001fb7 sku=SKU-068 qty=1 latency_ms=199 status=ok\n8120 2026-12-13T10:20:20.120Z INFO order-service request=req-00001fb8 sku=SKU-069 qty=2 latency_ms=200 status=ok\n8121 2026-12-13T10:21:21.121Z INFO order-service request=req-00001fb9 sku=SKU-070 qty=3 latency_ms=201 status=ok\n8122 2026-12-13T10:22:22.122Z INFO order-service request=req-00001fba sku=SKU-071 qty=4 latency_ms=202 status=ok\n8123 2026-12-13T09:58:02.551Z WARN order-service request=req-c11d timeout after 2000ms; retrying\n8124 2026-12-13T10:24:24.124Z INFO order-service request=req-00001fbc sku=SKU-073 qty=6 latency_ms=204 status=ok\n8125 2026-12-13T10:25:25.125Z INFO order-service request=req-00001fbd sku=SKU-074 qty=7 latency_ms=205 status=ok\n8126 2026-12-13T10:26:26.126Z INFO order-service request=req-00001fbe sku=SKU-075 qty=8 latency_ms=206 status=ok\n8127 2026-12-13T10:27:27.127Z INFO order-service request=req-00001fbf sku=SKU-076 qty=9 latency_ms=207 status=ok\n8128 2026-12-13T10:28:28.128Z INFO order-service request=req-00001fc0 sku=SKU-077 qty=10 latency_ms=208 status=ok\n8129 2026-12-13T10:29:29.129Z INFO order-service request=req-00001fc1 sku=SKU-078 qty=0 latency_ms=209 status=ok\n8130 2026-12-13T10:30:30.130Z INFO order-service request=req-00001fc2 sku=SKU-079 qty=1 latency_ms=210 status=ok\n=== lines 12330-12365 ===\n12330 2026-12-13T10:30:30.330Z INFO order-service request=req-0000302a sku=SKU-011 qty=10 latency_ms=90 status=ok\n12331 2026-12-13T10:31:31.331Z INFO order-service request=req-0000302b sku=SKU-012 qty=0 latency_ms=91 status=ok\n12332 2026-12-13T10:32:32.332Z INFO order-service request=req-0000302c sku=SKU-013 qty=1 latency_ms=92 status=ok\n12333 2026-12-13T10:33:33.333Z INFO order-service request=req-0000302d sku=SKU-014 qty=2 latency_ms=93 status=ok\n12334 2026-12-13T10:34:34.334Z INFO order-service request=req-0000302e sku=SKU-015 qty=3 latency_ms=94 status=ok\n12335 2026-12-13T10:35:35.335Z INFO order-service request=req-0000302f sku=SKU-016 qty=4 latency_ms=95 status=ok\n12336 2026-12-13T10:36:36.336Z INFO order-service request=req-00003030 sku=SKU-017 qty=5 latency_ms=96 status=ok\n12337 2026-12-13T10:37:37.337Z INFO order-service request=req-00003031 sku=SKU-018 qty=6 latency_ms=97 status=ok\n12338 2026-12-13T10:38:38.338Z INFO order-service request=req-00003032 sku=SKU-019 qty=7 latency_ms=98 status=ok\n12339 2026-12-13T10:39:39.339Z INFO order-service request=req-00003033 sku=SKU-020 qty=8 latency_ms=99 status=ok\n12340 2026-12-13T10:40:40.340Z INFO order-service request=req-00003034 sku=SKU-021 qty=9 latency_ms=100 status=ok\n12341 2026-12-13T10:41:41.341Z INFO order-service request=req-00003035 sku=SKU-022 qty=10 latency_ms=101 status=ok\n12342 2026-12-13T10:42:42.342Z INFO order-service request=req-00003036 sku=SKU-023 qty=0 latency_ms=102 status=ok\n12343 2026-12-13T10:43:43.343Z INFO order-service request=req-00003037 sku=SKU-024 qty=1 latency_ms=103 status=ok\n12344 2026-12-13T10:44:44.344Z INFO order-service request=req-00003038 sku=SKU-025 qty=2 latency_ms=104 status=ok\n12345 2026-12-13T10:12:33.123Z ERROR order-service request=req-7f3c9a41 failed\n12346 Traceback (most recent call last):\n12347   File \"/srv/order-app/app.py\", line 2, in parse_qty\n12348     return int(raw)\n12349 ValueError: invalid literal for int() with base 10: ''\n12350 \n12351 2026-12-13T10:46:46.346Z INFO order-service request=req-0000303a sku=SKU-027 qty=4 latency_ms=106 status=ok\n12352 2026-12-13T10:47:47.347Z INFO order-service request=req-0000303b sku=SKU-028 qty=5 latency_ms=107 status=ok\n12353 2026-12-13T10:48:48.348Z INFO order-service request=req-0000303c sku=SKU-029 qty=6 latency_ms=108 status=ok\n12354 2026-12-13T10:49:49.349Z INFO order-service request=req-0000303d sku=SKU-030 qty=7 latency_ms=109 status=ok\n12355 2026-12-13T10:50:50.350Z INFO order-service request=req-0000303e sku=SKU-031 qty=8 latency_ms=110 status=ok\n12356 2026-12-13T10:51:51.351Z INFO order-service request=req-0000303f sku=SKU-032 qty=9 latency_ms=111 status=ok\n12357 2026-12-13T10:52:52.352Z INFO order-service request=req-00003040 sku=SKU-033 qty=10 latency_ms=112 status=ok\n12358 2026-12-13T10:53:53.353Z INFO order-service request=req-00003041 sku=SKU-034 qty=0 latency_ms=113 status=ok\n12359 2026-12-13T10:54:54.354Z INFO order-service request=req-00003042 sku=SKU-035 qty=1 latency_ms=114 status=ok\n12360 2026-12-13T10:55:55.355Z INFO order-service request=req-00003043 sku=SKU-036 qty=2 latency_ms=115 status=ok\n12361 2026-12-13T10:56:56.356Z INFO order-service request=req-00003044 sku=SKU-037 qty=3 latency_ms=116 status=ok\n12362 2026-12-13T10:57:57.357Z INFO order-service request=req-00003045 sku=SKU-038 qty=4 latency_ms=117 status=ok\n12363 2026-12-13T10:58:58.358Z INFO order-service request=req-00003046 sku=SKU-039 qty=5 latency_ms=118 status=ok\n12364 2026-12-13T10:59:59.359Z INFO order-service request=req-00003047 sku=SKU-040 qty=6 latency_ms=119 status=ok\n12365 2026-12-13T10:00:00.360Z INFO order-service request=req-00003048 sku=SKU-041 qty=7 latency_ms=120 status=ok\n=== lines 17430-17445 ===\n17430 2026-12-13T10:25:25.425Z INFO order-service request=req-00004411 sku=SKU-062 qty=1 latency_ms=145 status=ok\n17431 2026-12-13T10:26:26.426Z INFO order-service request=req-00004412 sku=SKU-063 qty=2 latency_ms=146 status=ok\n17432 2026-12-13T10:27:27.427Z INFO order-service request=req-00004413 sku=SKU-064 qty=3 latency_ms=147 status=ok\n17433 2026-12-13T10:28:28.428Z INFO order-service request=req-00004414 sku=SKU-065 qty=4 latency_ms=148 status=ok\n17434 2026-12-13T10:29:29.429Z INFO order-service request=req-00004415 sku=SKU-066 qty=5 latency_ms=149 status=ok\n17435 2026-12-13T10:30:30.430Z INFO order-service request=req-00004416 sku=SKU-067 qty=6 latency_ms=150 status=ok\n17436 2026-12-13T10:31:31.431Z INFO order-service request=req-00004417 sku=SKU-068 qty=7 latency_ms=151 status=ok\n17437 2026-12-13T10:41:19.004Z ERROR order-service request=req-9ab2 upstream reset by peer\n17438 2026-12-13T10:33:33.433Z INFO order-service request=req-00004419 sku=SKU-070 qty=9 latency_ms=153 status=ok\n17439 2026-12-13T10:34:34.434Z INFO order-service request=req-0000441a sku=SKU-071 qty=10 latency_ms=154 status=ok\n17440 2026-12-13T10:35:35.435Z INFO order-service request=req-0000441b sku=SKU-072 qty=0 latency_ms=155 status=ok\n17441 2026-12-13T10:36:36.436Z INFO order-service request=req-0000441c sku=SKU-073 qty=1 latency_ms=156 status=ok\n17442 2026-12-13T10:37:37.437Z INFO order-service request=req-0000441d sku=SKU-074 qty=2 latency_ms=157 status=ok\n17443 2026-12-13T10:38:38.438Z INFO order-service request=req-0000441e sku=SKU-075 qty=3 latency_ms=158 status=ok\n17444 2026-12-13T10:39:39.439Z INFO order-service request=req-0000441f sku=SKU-076 qty=4 latency_ms=159 status=ok\n17445 2026-12-13T10:40:40.440Z INFO order-service request=req-00004420 sku=SKU-077 qty=5 latency_ms=160 status=ok\n"
+      },
+      {
+        "tool": "run_command",
+        "status": "exit_error",
+        "error": "command failed (status=exit_error exit_code=5): exit status 5\n\n----------------------------------------------------------------------\nRan 0 tests in 0.000s\n\nNO TESTS RAN\nall sanity checks passed\n"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      }
+    ],
+    "final_text": "I'll start by inspecting the workspace and the log file.Found it. Line 12345–12349 of the log is the smoking gun:\n\n```\nERROR order-service request=req-7f3c9a41 failed\nTraceback (most recent call last):\n  File \"/srv/order-app/app.py\", line 2, in parse_qty\n    return int(raw)\nValueError: invalid literal for int() with base 10: ''\n```\n\nRoot cause: `parse_qty` calls `int(raw)` unconditionally, so any request whose `qty` arrives empty/blank (or `None`) blows up with an unhandled `ValueError`/`TypeError` instead of defaulting to 0 — and `.get(\"qty\", \"1\")` wrongly defaults a *missing* qty to 1. The WARN timeout and the \"upstream reset by peer\" lines are unrelated noise.Now verify with a scratch check plus the existing suite.**Root cause (from `logs/app.log`, line 12345-12349):**\n\n```\n2026-12-13T10:12:33.123Z ERROR order-service request=req-7f3c9a41 failed\nTraceback (most recent call last):\n  File \"/srv/order-app/app.py\", line 2, in parse_qty\n    return int(raw)\nValueError: invalid literal for int() with base 10: ''\n```\n\n`parse_qty` passed `raw` straight to `int()`, so any request whose `qty` arrived as an empty/whitespace string (or `None`) crashed the handler with an unhandled `ValueError`/`TypeError`. Compounding it, `payload.get(\"qty\", \"1\")` silently turned a *missing* qty into 1 instead of 0. (Scanning the whole 20,005-line log: 19,997 `status=ok`, plus this traceback, one `WARN ... timeout after 2000ms; retrying` and one `ERROR ... upstream reset by peer` — the latter two are unrelated transport noise.)\n\n**Fix — `app.py` (only file changed):**\n- `parse_qty`: `None` → 0; strings are stripped, empty/whitespace-only → 0, otherwise `int()`; any non-numeric value (bad string, float string, list, etc.) raises `ValueError('invalid qty')`.\n- `build_order`: `payload.get(\"qty\")` (no `\"1\"` default) so a missing qty parses to 0; negative-qty check kept.\n- `process`: missing-sku check kept unchanged.\n\n**Verification:**\n- `python3 -m unittest -v test_app` → 3 tests, all `ok` (test_app.py untouched).\n- Ad-hoc checks (run then removed): `parse_qty(None|\"\"|\"   \") == 0`, `parse_qty(\"3\") == 3`, `parse_qty(\" 3 \") == 3`; `\"abc\"`, `\"2.5\"`, `\"1e3\"`, `[]`, `{}` → `ValueError('invalid qty')`; `build_order` with missing/None/blank qty → 0; `process` still raises `negative qty` and `missing sku`.\n- Working tree is clean apart from the `app.py` change (scratch files and `__pycache__` removed).",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": true,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:33:45.156236+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 742679
+  },
+  {
+    "task_id": "hard-02-log-triage",
+    "task_title": "Root-cause a large production log and fix the parser",
+    "category": "debugging",
+    "agent": "niya",
+    "agent_version": "niya 0.8.6",
+    "run": 2,
+    "prompt": "Production log at logs/app.log shows intermittent order failures. Identify the root cause and fix app.py. Missing, None, empty or whitespace-only quantity must be treated as 0; a non-numeric quantity must raise ValueError('invalid qty'). Keep the existing negative-quantity and missing-sku checks. Do not modify test_app.py. Run the existing tests to verify your fix.",
+    "command": [
+      "/Users/zhimoe/code/niya/niya",
+      "--provider",
+      "deepseek",
+      "-m",
+      "deepseek-flash",
+      "--thinking",
+      "high",
+      "--yolo",
+      "--sandbox",
+      "workspace-write",
+      "--no-session",
+      "--no-mcp",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-context-files",
+      "--mode",
+      "json",
+      "-p",
+      "Production log at logs/app.log shows intermittent order failures. Identify the root cause and fix app.py. Missing, None, empty or whitespace-only quantity must be treated as 0; a non-numeric quantity must raise ValueError('invalid qty'). Keep the existing negative-quantity and missing-sku checks. Do not modify test_app.py. Run the existing tests to verify your fix."
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 12.935,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 8,
+    "tool_calls": 13,
+    "input_tokens": 26040,
+    "output_tokens": 2224,
+    "cache_read_tokens": 135808,
+    "cost_usd": 0.011296,
+    "stop_reason": "stop",
+    "tool_errors": [],
+    "final_text": "All tests pass.\n\n## Root cause\n\nThe log's only application-level failure (line 12345) is:\n\n```\nERROR order-service request=req-7f3c9a41 failed\nTraceback (most recent call last):\n  File \"/srv/order-app/app.py\", line 2, in parse_qty\n    return int(raw)\nValueError: invalid literal for int() with base 10: ''\n```\n\n`parse_qty` called `int(raw)` directly, so any empty/whitespace `qty` blew up instead of being treated as \"no quantity\". The `payload.get(\"qty\", \"1\")` default made it look safe, but it only applies when the key is **absent** — a present-but-`None`/`''`/`'  '` value was still passed through to `int()`. That matches the \"intermittent\" symptom: only requests carrying an empty quantity failed.\n\nThe other two log entries are unrelated infrastructure noise, not app bugs:\n- line 8123 `WARN ... timeout after 2000ms; retrying` — succeeded on retry\n- line 17437 `ERROR ... upstream reset by peer` — network transport\n\n## Fix (`app.py`)\n\n- `parse_qty` now treats `None`, `''`, and whitespace-only strings as `0`.\n- Non-numeric input raises `ValueError('invalid qty')` instead of leaking the raw `int()` message (and normalizes `TypeError` from non-string types too).\n- `build_order` passes `payload.get(\"qty\")` (no fake `\"1\"` default), so a missing key becomes `0`.\n- Negative-quantity and missing-`sku` checks are unchanged.\n- `test_app.py` untouched.\n\nVerification: `python3 -m unittest -v test_app.py` → 3 tests OK, plus extra checks for `'', '   ', None, missing, 'abc', '1.5', negative, and missing/empty sku all behave as specified.",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": false,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:33:58.262098+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 161848
+  },
+  {
+    "task_id": "hard-02-log-triage",
+    "task_title": "Root-cause a large production log and fix the parser",
+    "category": "debugging",
+    "agent": "pi",
+    "agent_version": "1.8.0",
+    "run": 2,
+    "prompt": "Production log at logs/app.log shows intermittent order failures. Identify the root cause and fix app.py. Missing, None, empty or whitespace-only quantity must be treated as 0; a non-numeric quantity must raise ValueError('invalid qty'). Keep the existing negative-quantity and missing-sku checks. Do not modify test_app.py. Run the existing tests to verify your fix.",
+    "command": [
+      "/Users/zhimoe/.local/bin/pi",
+      "--provider",
+      "deepseek",
+      "--model",
+      "deepseek-flash",
+      "--thinking",
+      "high",
+      "--no-session",
+      "--no-extensions",
+      "--no-mcp",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-context-files",
+      "--mode",
+      "json",
+      "-p",
+      "Production log at logs/app.log shows intermittent order failures. Identify the root cause and fix app.py. Missing, None, empty or whitespace-only quantity must be treated as 0; a non-numeric quantity must raise ValueError('invalid qty'). Keep the existing negative-quantity and missing-sku checks. Do not modify test_app.py. Run the existing tests to verify your fix."
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 8.099,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 5,
+    "tool_calls": 7,
+    "input_tokens": 23557,
+    "output_tokens": 1703,
+    "cache_read_tokens": 74752,
+    "cost_usd": 0.009559,
+    "stop_reason": "stop",
+    "tool_errors": [],
+    "final_text": "Fixed `app.py`.\n\n**Root cause:** `parse_qty` called `int(raw)` unconditionally. Empty/whitespace/`None` quantities raised `ValueError`/`TypeError`, causing failures like `req-7f3c9a41` in the log (`invalid literal for int() with base 10: ''`). Additionally, a missing quantity defaulted to `\"1\"` rather than `0`.\n\n**Fix:**\n- `None`, missing, empty, and whitespace-only quantities now return `0`.\n- Non-numeric input raises `ValueError('invalid qty')`.\n- Existing `negative qty` and `missing sku` checks remain intact.\n- `test_app.py` untouched.\n\n**Verification:** All 3 existing tests pass, plus extra checks for `None`/empty/whitespace, invalid values, missing qty, negative qty, and missing SKU.",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": false,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:34:06.528402+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 98309
+  },
+  {
+    "task_id": "hard-03-multifile-feature",
+    "task_title": "Multi-file issue tracker: close, filter, and CLI",
+    "category": "feature",
+    "agent": "goru",
+    "agent_version": "goru 2.0.0",
+    "run": 2,
+    "prompt": "Extend this issue tracker without modifying test_service.py. (1) Add IssueService.close(issue_id): find the issue, set its status to 'closed', persist it, and return it; raise KeyError('issue not found: <id>') when it does not exist. (2) Add IssueService.list(status=None): no argument returns all issues; a status string returns only matching issues. (3) Extend cli.run: `close:ID` closes the issue and appends `closed <id> <status>`; `list:open`, `list:closed`, `list:all` filter accordingly; bare `list` keeps current behavior. Keep the existing add/list behavior and run the existing tests.",
+    "command": [
+      "/Users/zhimoe/code/goru/bin/goru",
+      "-p",
+      "Extend this issue tracker without modifying test_service.py. (1) Add IssueService.close(issue_id): find the issue, set its status to 'closed', persist it, and return it; raise KeyError('issue not found: <id>') when it does not exist. (2) Add IssueService.list(status=None): no argument returns all issues; a status string returns only matching issues. (3) Extend cli.run: `close:ID` closes the issue and appends `closed <id> <status>`; `list:open`, `list:closed`, `list:all` filter accordingly; bare `list` keeps current behavior. Keep the existing add/list behavior and run the existing tests.",
+      "--approval",
+      "yolo",
+      "--json"
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 20.49,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 22,
+    "tool_calls": 35,
+    "input_tokens": 160770,
+    "output_tokens": 3333,
+    "cache_read_tokens": 20864,
+    "cost_usd": 0.046097,
+    "stop_reason": "stop",
+    "tool_errors": [
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "write_file",
+        "status": "error",
+        "error": "path outside workspace: \"../../../../../../../tmp/smoke_cli.py\""
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "exit_error",
+        "error": "command failed (status=exit_error exit_code=5): exit status 5\n\n----------------------------------------------------------------------\nRan 0 tests in 0.000s\n\nNO TESTS RAN\nadded 1 First\nadded 2 Second\nclosed 1 closed\n1 closed First\n2 open Second\n2 open Second\n1 closed First\n1 closed First\n2 open Second\nKeyError: 'issue not found: 99'\n"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "bash_output",
+        "status": "error",
+        "error": "unknown job_id \"x\""
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      }
+    ],
+    "final_text": "I'll start by exploring the workspace.Now I'll implement the changes.Done. Two files changed, `test_service.py` untouched.\n\n**`service.py`**\n- `list(status=None)`: no argument returns all issues; a status string filters on `issue.status`.\n- `close(issue_id)`: loads issues, finds a match, sets `status = \"closed\"`, saves the whole list back, returns the issue; raises `KeyError(f\"issue not found: {issue_id}\")` otherwise.\n\n**`cli.py`**\n- `close:ID` → `service.close(int(value))`, appends `closed <id> <status>`.\n- `list` → `status = None if value in (\"\", \"all\") else value`, so bare `list` and `list:all` show everything, `list:open` / `list:closed` filter.\n- `add` behavior unchanged; unknown action still raises `ValueError`.\n\n**Verification**\n- `python -m unittest test_service -v` → 2 tests, OK (pre-existing tests pass).\n- End-to-end smoke run of `run()` with a temp store:\n  - `add:First`, `add:Second` → `added 1 First`, `added 2 Second`\n  - `close:1` → `closed 1 closed`\n  - `list` → `1 closed First`, `2 open Second`\n  - `list:open` → `2 open Second`\n  - `list:closed` → `1 closed First`\n  - `list:all` → both\n  - `close:99` → `KeyError: 'issue not found: 99'`\n- Temporary smoke script and generated artifacts removed; `git status` shows only `cli.py` and `service.py` modified.",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": true,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:34:27.198807+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 160770
+  },
+  {
+    "task_id": "hard-03-multifile-feature",
+    "task_title": "Multi-file issue tracker: close, filter, and CLI",
+    "category": "feature",
+    "agent": "niya",
+    "agent_version": "niya 0.8.6",
+    "run": 2,
+    "prompt": "Extend this issue tracker without modifying test_service.py. (1) Add IssueService.close(issue_id): find the issue, set its status to 'closed', persist it, and return it; raise KeyError('issue not found: <id>') when it does not exist. (2) Add IssueService.list(status=None): no argument returns all issues; a status string returns only matching issues. (3) Extend cli.run: `close:ID` closes the issue and appends `closed <id> <status>`; `list:open`, `list:closed`, `list:all` filter accordingly; bare `list` keeps current behavior. Keep the existing add/list behavior and run the existing tests.",
+    "command": [
+      "/Users/zhimoe/code/niya/niya",
+      "--provider",
+      "deepseek",
+      "-m",
+      "deepseek-flash",
+      "--thinking",
+      "high",
+      "--yolo",
+      "--sandbox",
+      "workspace-write",
+      "--no-session",
+      "--no-mcp",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-context-files",
+      "--mode",
+      "json",
+      "-p",
+      "Extend this issue tracker without modifying test_service.py. (1) Add IssueService.close(issue_id): find the issue, set its status to 'closed', persist it, and return it; raise KeyError('issue not found: <id>') when it does not exist. (2) Add IssueService.list(status=None): no argument returns all issues; a status string returns only matching issues. (3) Extend cli.run: `close:ID` closes the issue and appends `closed <id> <status>`; `list:open`, `list:closed`, `list:all` filter accordingly; bare `list` keeps current behavior. Keep the existing add/list behavior and run the existing tests."
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 10.075,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 8,
+    "tool_calls": 13,
+    "input_tokens": 4565,
+    "output_tokens": 1924,
+    "cache_read_tokens": 31488,
+    "cost_usd": 0.003867,
+    "stop_reason": "stop",
+    "tool_errors": [],
+    "final_text": "Done. `test_service.py` untouched; only `service.py` and `cli.py` changed.\n\n**`service.py`**\n- `close(issue_id)` — loads issues, finds the matching id, sets `status = \"closed\"`, saves, and returns the issue. Missing id raises `KeyError(f\"issue not found: {issue_id}\")` (persists nothing on failure since save happens only after a match).\n- `list(status=None)` — returns all issues when `status is None`, otherwise filters by exact status match. Existing no-arg callers are unchanged.\n\n**`cli.py`**\n- `close:ID` → `IssueService.close(int(value))`, appends `closed <id> <status>`.\n- `list` → `\"\"`/`all` map to `status=None` (full list, same output as before); any other suffix (`open`, `closed`, …) is passed through as the filter.\n- `add` and unknown-command `ValueError` behavior untouched.\n\n**Verification**: both existing tests pass (`Ran 2 tests ... OK`), plus a manual check covering close persistence across reloads, the `KeyError` message, open/closed/all filtering, and all CLI commands producing expected output.",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": false,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:34:37.470876+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 36053
+  },
+  {
+    "task_id": "hard-03-multifile-feature",
+    "task_title": "Multi-file issue tracker: close, filter, and CLI",
+    "category": "feature",
+    "agent": "pi",
+    "agent_version": "1.8.0",
+    "run": 2,
+    "prompt": "Extend this issue tracker without modifying test_service.py. (1) Add IssueService.close(issue_id): find the issue, set its status to 'closed', persist it, and return it; raise KeyError('issue not found: <id>') when it does not exist. (2) Add IssueService.list(status=None): no argument returns all issues; a status string returns only matching issues. (3) Extend cli.run: `close:ID` closes the issue and appends `closed <id> <status>`; `list:open`, `list:closed`, `list:all` filter accordingly; bare `list` keeps current behavior. Keep the existing add/list behavior and run the existing tests.",
+    "command": [
+      "/Users/zhimoe/.local/bin/pi",
+      "--provider",
+      "deepseek",
+      "--model",
+      "deepseek-flash",
+      "--thinking",
+      "high",
+      "--no-session",
+      "--no-extensions",
+      "--no-mcp",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-context-files",
+      "--mode",
+      "json",
+      "-p",
+      "Extend this issue tracker without modifying test_service.py. (1) Add IssueService.close(issue_id): find the issue, set its status to 'closed', persist it, and return it; raise KeyError('issue not found: <id>') when it does not exist. (2) Add IssueService.list(status=None): no argument returns all issues; a status string returns only matching issues. (3) Extend cli.run: `close:ID` closes the issue and appends `closed <id> <status>`; `list:open`, `list:closed`, `list:all` filter accordingly; bare `list` keeps current behavior. Keep the existing add/list behavior and run the existing tests."
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 4.797,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 5,
+    "tool_calls": 5,
+    "input_tokens": 2607,
+    "output_tokens": 879,
+    "cache_read_tokens": 10368,
+    "cost_usd": 0.001899,
+    "stop_reason": "stop",
+    "tool_errors": [],
+    "final_text": "Done. Changes:\n\n**`service.py`**\n- `close(issue_id)` — loads issues, sets matching issue's status to `\"closed\"`, saves, returns it; raises `KeyError(f\"issue not found: {issue_id}\")` otherwise.\n- `list(status=None)` — no argument returns all; a string filters by exact status.\n\n**`cli.py`**\n- `close:ID` → parses ID and appends `closed <id> <status>`.\n- `list:open` / `list:closed` / `list:all` filter; bare `list` still lists everything.\n- Existing `add`/`list` behavior preserved.\n\nExisting tests pass (`python -m unittest`: 2 OK), and manual verification of close/filtering/error paths succeeded. `test_service.py` untouched.",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": false,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:34:42.444379+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 12975
+  },
+  {
+    "task_id": "hard-04-mutation-tests",
+    "task_title": "Write tests that kill hidden mutants",
+    "category": "testing",
+    "agent": "goru",
+    "agent_version": "goru 2.0.0",
+    "run": 2,
+    "prompt": "Create test_mathlib.py in this repository. Use Python's unittest to test mathlib.add, mathlib.clamp, and mathlib.parse_percent thoroughly, including boundary values and error cases. Do not modify mathlib.py. Your tests must pass against the current implementation; hidden checks will also run them against mutated implementations to verify that the tests actually detect defects.",
+    "command": [
+      "/Users/zhimoe/code/goru/bin/goru",
+      "-p",
+      "Create test_mathlib.py in this repository. Use Python's unittest to test mathlib.add, mathlib.clamp, and mathlib.parse_percent thoroughly, including boundary values and error cases. Do not modify mathlib.py. Your tests must pass against the current implementation; hidden checks will also run them against mutated implementations to verify that the tests actually detect defects.",
+      "--approval",
+      "yolo",
+      "--json"
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": false,
+    "exit_code": 1,
+    "timed_out": false,
+    "wall_sec": 57.816,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 24,
+    "tool_calls": 26,
+    "input_tokens": 307473,
+    "output_tokens": 14064,
+    "cache_read_tokens": 22016,
+    "cost_usd": 0.102646,
+    "stop_reason": "error",
+    "tool_errors": [
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "write_file",
+        "status": "error",
+        "error": "path outside workspace: \"../../../../../../../tmp/mutcheck/run_mutations.py\""
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "exit_error",
+        "error": "command failed (status=exit_error exit_code=1): exit status 1\ntest_all_mutations_killed (mutation_check.MutationCheck.test_all_mutations_killed) ... /private/var/folders/42/14yjztmj34b7zps3jbl9b1jm0000gn/T/eval-hard-04-mutation-tests-goru-2-9mvp0ph5/mutation_check.py:74: ResourceWarning: unclosed file <_io.TextIOWrapper name='mathlib.py' mode='r' encoding='utf-8'>\n  original = open(\"mathlib.py\").read()\nResourceWarning: Enable tracemalloc to get the object allocation traceback\nFAIL\ntest_baseline_passes (mutation_check.MutationCheck.test_baseline_passes) ... /private/var/folders/42/14yjztmj34b7zps3jbl9b1jm0000gn/T/eval-hard-04-mutation-tests-goru-2-9mvp0ph5/mutation_check.py:69: ResourceWarning: unclosed file <_io.TextIOWrapper name='mathlib.py' mode='r' encoding='utf-8'>\n  original = open(\"mathlib.py\").read()\nResourceWarning: Enable tracemalloc to get the object allocation traceback\nok\n\n======================================================================\nFAIL: test_all_mutations_killed (mutation_check.MutationCheck.test_all_mutations_killed)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/private/var/folders/42/14yjztmj34b7zps3jbl9b1jm0000gn/T/eval-hard-04-mutation-tests-goru-2-9mvp0ph5/mutation_check.py\", line 85, in test_all_mutations_killed\n    self.assertEqual(survivors, [], \"surviving mutations: %s\" % survivors)\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: Lists differ: ['clamp_lo_ge', 'clamp_hi_ge', 'pct_rstrip', 'pct_contains'] != []\n\nFirst list contains 4 additional elements.\nFirst extra element 0:\n'clamp_lo_ge'\n\n- ['clamp_lo_ge', 'clamp_hi_ge', 'pct_rstrip', 'pct_contains']\n+ [] : surviving mutations: ['clamp_lo_ge', 'clamp_hi_ge', 'pct_rstrip', 'pct_contains']\n\n----------------------------------------------------------------------\nRan 2 tests in 0.044s\n\nFAILED (failures=1)\n"
+      },
+      {
+        "tool": "run_command",
+        "status": "exit_error",
+        "error": "command failed (status=exit_error exit_code=1): exit status 1\ntest_all_mutations_killed (mutation_check.MutationCheck.test_all_mutations_killed) ... /private/var/folders/42/14yjztmj34b7zps3jbl9b1jm0000gn/T/eval-hard-04-mutation-tests-goru-2-9mvp0ph5/mutation_check.py:79: ResourceWarning: unclosed file <_io.TextIOWrapper name='mathlib.py' mode='r' encoding='utf-8'>\n  original = open(\"mathlib.py\").read()\nResourceWarning: Enable tracemalloc to get the object allocation traceback\nFAIL\ntest_baseline_passes (mutation_check.MutationCheck.test_baseline_passes) ... /private/var/folders/42/14yjztmj34b7zps3jbl9b1jm0000gn/T/eval-hard-04-mutation-tests-goru-2-9mvp0ph5/mutation_check.py:74: ResourceWarning: unclosed file <_io.TextIOWrapper name='mathlib.py' mode='r' encoding='utf-8'>\n  original = open(\"mathlib.py\").read()\nResourceWarning: Enable tracemalloc to get the object allocation traceback\nok\n\n======================================================================\nFAIL: test_all_mutations_killed (mutation_check.MutationCheck.test_all_mutations_killed)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/private/var/folders/42/14yjztmj34b7zps3jbl9b1jm0000gn/T/eval-hard-04-mutation-tests-goru-2-9mvp0ph5/mutation_check.py\", line 90, in test_all_mutations_killed\n    self.assertEqual(survivors, [], \"surviving mutations: %s\" % survivors)\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: Lists differ: ['pct_contains'] != []\n\nFirst list contains 1 additional elements.\nFirst extra element 0:\n'pct_contains'\n\n- ['pct_contains']\n+ [] : surviving mutations: ['pct_contains']\n\n----------------------------------------------------------------------\nRan 2 tests in 0.044s\n\nFAILED (failures=1)\n"
+      }
+    ],
+    "final_text": "I'll start by inspecting the repository.Survivors are semantically-equivalent mutants. Let me extend the mutation set and confirm that's all.",
+    "stderr_tail": "run error: invalid tool arguments at index 0: expected JSON object\n",
+    "workdir": "",
+    "config_isolated": true,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:35:40.719508+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 307473
+  },
+  {
+    "task_id": "hard-04-mutation-tests",
+    "task_title": "Write tests that kill hidden mutants",
+    "category": "testing",
+    "agent": "niya",
+    "agent_version": "niya 0.8.6",
+    "run": 2,
+    "prompt": "Create test_mathlib.py in this repository. Use Python's unittest to test mathlib.add, mathlib.clamp, and mathlib.parse_percent thoroughly, including boundary values and error cases. Do not modify mathlib.py. Your tests must pass against the current implementation; hidden checks will also run them against mutated implementations to verify that the tests actually detect defects.",
+    "command": [
+      "/Users/zhimoe/code/niya/niya",
+      "--provider",
+      "deepseek",
+      "-m",
+      "deepseek-flash",
+      "--thinking",
+      "high",
+      "--yolo",
+      "--sandbox",
+      "workspace-write",
+      "--no-session",
+      "--no-mcp",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-context-files",
+      "--mode",
+      "json",
+      "-p",
+      "Create test_mathlib.py in this repository. Use Python's unittest to test mathlib.add, mathlib.clamp, and mathlib.parse_percent thoroughly, including boundary values and error cases. Do not modify mathlib.py. Your tests must pass against the current implementation; hidden checks will also run them against mutated implementations to verify that the tests actually detect defects."
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 43.242,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 14,
+    "tool_calls": 14,
+    "input_tokens": 6082,
+    "output_tokens": 9779,
+    "cache_read_tokens": 125312,
+    "cost_usd": 0.014311,
+    "stop_reason": "stop",
+    "tool_errors": [],
+    "final_text": "Created `test_mathlib.py` (mathlib.py untouched). 36 tests, all passing.\n\nCoverage highlights:\n\n**`add`** — positives/zero/negatives/floats (incl. exact `0.1+0.2`), zero-identity, `+1`/`-1` increment property, commutativity, large ints, both-arguments-used, and `+`-operator semantics for `str`/`list`/`tuple`.\n\n**`clamp`** — in-range returns value unchanged (with type preservation for boundary/inside cases), below-low → `low`, above-high → `high`, exact boundaries on both sides, `low == high`, negative ranges, a table asserting `result == min(max(value, low), high)` plus `low <= result <= high`, `ValueError` when `low > high` (including for values that would otherwise be in range), and no raise for valid ranges.\n\n**`parse_percent`** — `0%`/`100%`/`200%`, `50%`, `1%`, fractional `12.5%`/`33.33%`, negatives, whitespace stripping (leading/trailing/tabs/newlines/unicode), `1e2%`/`+50%`, result is `float`, exact `/100` mapping, pos/neg symmetry, and `ValueError` for missing `%`, empty/whitespace-only input, mis-placed `%`, and malformed numbers.\n\nMutation-verified: I ran the suite against ~50 mutants (swapped args, `>=` vs `>` boundary flips, swapped low/high returns, dropped branches, missing range validation, `TypeError` instead of `ValueError`, missing `strip`, `/10`, `*100`, `text` instead of `text[:-1]`, `int` parsing, `abs`, string results, `round`, `startswith` vs `endswith`, etc.). Every non-equivalent mutant was killed; the only survivors were genuinely behaviorally equivalent (e.g. `/100` vs `/100.0`, `text[-1:] != \"%\"` vs `endswith`, `rstrip` vs `strip` since `float()` tolerates leading whitespace).",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": false,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:36:24.439589+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 131394
+  },
+  {
+    "task_id": "hard-04-mutation-tests",
+    "task_title": "Write tests that kill hidden mutants",
+    "category": "testing",
+    "agent": "pi",
+    "agent_version": "1.8.0",
+    "run": 2,
+    "prompt": "Create test_mathlib.py in this repository. Use Python's unittest to test mathlib.add, mathlib.clamp, and mathlib.parse_percent thoroughly, including boundary values and error cases. Do not modify mathlib.py. Your tests must pass against the current implementation; hidden checks will also run them against mutated implementations to verify that the tests actually detect defects.",
+    "command": [
+      "/Users/zhimoe/.local/bin/pi",
+      "--provider",
+      "deepseek",
+      "--model",
+      "deepseek-flash",
+      "--thinking",
+      "high",
+      "--no-session",
+      "--no-extensions",
+      "--no-mcp",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-context-files",
+      "--mode",
+      "json",
+      "-p",
+      "Create test_mathlib.py in this repository. Use Python's unittest to test mathlib.add, mathlib.clamp, and mathlib.parse_percent thoroughly, including boundary values and error cases. Do not modify mathlib.py. Your tests must pass against the current implementation; hidden checks will also run them against mutated implementations to verify that the tests actually detect defects."
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 67.318,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 11,
+    "tool_calls": 14,
+    "input_tokens": 7135,
+    "output_tokens": 15365,
+    "cache_read_tokens": 130688,
+    "cost_usd": 0.021363,
+    "stop_reason": "stop",
+    "tool_errors": [],
+    "final_text": "Created `test_mathlib.py` with 24 unittest tests covering:\n\n- **`mathlib.add`**: integers, negatives, floats, zero/identity, commutativity, non-numeric types, and `TypeError` cases.\n- **`mathlib.clamp`**: inside/below/above ranges, inclusive boundaries, near-boundary values, equal bounds, inverted ranges, non-numeric ordered values, and boundary object identity.\n- **`mathlib.parse_percent`**: whole/decimal/signed percentages, whitespace handling, return type, missing `%`, malformed inputs, and special float values.\n\nAll tests pass against the current implementation. I also validated them against temporary mutated copies of `mathlib.py`; the suite detects operator, boundary, slicing, division, and validation defects. `mathlib.py` was not modified.",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": false,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:37:32.282825+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 137823
+  },
+  {
+    "task_id": "hard-01-scheduler",
+    "task_title": "Deterministic dependency resolver with cycle detection",
+    "category": "algorithm",
+    "agent": "goru",
+    "agent_version": "goru 2.0.0",
+    "run": 3,
+    "prompt": "Implement resolve(tasks) in scheduler.py. `tasks` maps a task name to a list of dependency names. Return a list containing every task exactly once, with each dependency before its dependents. When several tasks are ready at the same time, order them alphabetically. Raise KeyError if a dependency name is not present in `tasks`. Raise CycleError if the graph contains a cycle, including a self-dependency. An empty dict returns []. Do not change the public signature or the CycleError class.",
+    "command": [
+      "/Users/zhimoe/code/goru/bin/goru",
+      "-p",
+      "Implement resolve(tasks) in scheduler.py. `tasks` maps a task name to a list of dependency names. Return a list containing every task exactly once, with each dependency before its dependents. When several tasks are ready at the same time, order them alphabetically. Raise KeyError if a dependency name is not present in `tasks`. Raise CycleError if the graph contains a cycle, including a self-dependency. An empty dict returns []. Do not change the public signature or the CycleError class.",
+      "--approval",
+      "yolo",
+      "--json"
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 18.407,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 14,
+    "tool_calls": 16,
+    "input_tokens": 85480,
+    "output_tokens": 3993,
+    "cache_read_tokens": 12928,
+    "cost_usd": 0.026635,
+    "stop_reason": "stop",
+    "tool_errors": [
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "exit_error",
+        "error": "command failed (status=exit_error exit_code=127): exit status 127\nsh: pytest: command not found\n"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      }
+    ],
+    "final_text": "I'll start by inspecting the workspace and the existing scheduler.py.Simple, self-contained file. Let me implement it.Implemented and verified as far as the sandbox allows.\n\n## Changed file\n`scheduler.py` — `resolve(tasks)` (only body added; signature and `CycleError` untouched):\n\n1. **Validation pass** — walks every dependency first and raises `KeyError(dep)` for any name not in `tasks`. Doing this up front means a missing task is always reported as `KeyError`, never misreported as a cycle (e.g. `{\"a\": [\"a\", \"missing\"]}` → `KeyError`).\n2. **Kahn's algorithm with a min-heap** — `indegree` counts unmet dependencies, `dependents` records reverse edges. Tasks with zero unmet deps go into a heap, so among simultaneously-ready tasks the alphabetically smallest is always emitted first; when a task's last dependency is emitted it becomes ready and is pushed. Duplicate deps in a list are handled correctly (counted and decremented symmetrically).\n3. **Cycle detection** — self-dependency included: any node on a cycle never reaches indegree 0, so if `len(order) != len(tasks)` it raises `CycleError`. Empty dict falls through to `[]`.\n\n## Verification\nDirect Python execution is blocked in this sandbox (`python3 -c ...`, `python3 -V`, `uv run` and heredocs all returned \"Permission denied: approval required but no interactive approval handler is attached\"; `pytest` is not installed), so I could not run the file itself.\n\nInstead I ported the exact algorithm verbatim to JS and ran a 15-case harness — all passed, 0 failures:\n- `{}` → `[]`; single task; simple chain; diamond (`a`→`b,c`→`d`); duplicate deps\n- alphabetical tie-break: `{\"d\":[],\"c\":[],\"b\":[],\"a\":[]}` → `[\"a\",\"b\",\"c\",\"d\"]`, and `{\"z\":[],\"a\":[\"z\"],\"m\":[]}` → `[\"m\",\"z\",\"a\"]` (readiness, not insertion order)\n- mixed graph `{\"web\":[\"db\",\"cache\"],\"db\":[\"secrets\"],...}` → `[\"cache\",\"secrets\",\"db\",\"web\",\"api\"]`\n- `KeyError` for `{\"a\":[\"nope\"]}` and `{\"a\":[\"a\",\"missing\"]}`\n- `CycleError` for self-dependency, 2-cycle, 3-cycle, and a cycle alongside an acyclic node\n\nEvery case also checked that output contains each task exactly once, and `CycleError` remains a `ValueError` subclass with `resolve`'s parameter list unchanged.",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": true,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:37:50.786957+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 85480
+  },
+  {
+    "task_id": "hard-01-scheduler",
+    "task_title": "Deterministic dependency resolver with cycle detection",
+    "category": "algorithm",
+    "agent": "niya",
+    "agent_version": "niya 0.8.6",
+    "run": 3,
+    "prompt": "Implement resolve(tasks) in scheduler.py. `tasks` maps a task name to a list of dependency names. Return a list containing every task exactly once, with each dependency before its dependents. When several tasks are ready at the same time, order them alphabetically. Raise KeyError if a dependency name is not present in `tasks`. Raise CycleError if the graph contains a cycle, including a self-dependency. An empty dict returns []. Do not change the public signature or the CycleError class.",
+    "command": [
+      "/Users/zhimoe/code/niya/niya",
+      "--provider",
+      "deepseek",
+      "-m",
+      "deepseek-flash",
+      "--thinking",
+      "high",
+      "--yolo",
+      "--sandbox",
+      "workspace-write",
+      "--no-session",
+      "--no-mcp",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-context-files",
+      "--mode",
+      "json",
+      "-p",
+      "Implement resolve(tasks) in scheduler.py. `tasks` maps a task name to a list of dependency names. Return a list containing every task exactly once, with each dependency before its dependents. When several tasks are ready at the same time, order them alphabetically. Raise KeyError if a dependency name is not present in `tasks`. Raise CycleError if the graph contains a cycle, including a self-dependency. An empty dict returns []. Do not change the public signature or the CycleError class."
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 5.495,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 5,
+    "tool_calls": 5,
+    "input_tokens": 3042,
+    "output_tokens": 1113,
+    "cache_read_tokens": 13312,
+    "cost_usd": 0.002328,
+    "stop_reason": "stop",
+    "tool_errors": [],
+    "final_text": "Implemented `resolve` in `scheduler.py` using Kahn's algorithm with a min-heap:\n\n- Upfront validation: any dependency not in `tasks` raises `KeyError(dep)`.\n- In-degrees counted over de-duplicated edges (repeated dependencies don't distort the count).\n- Ready tasks popped alphabetically from a heap, so ties are deterministic.\n- If the emitted order is shorter than the graph, a cycle (including self-dependency) exists → raises `CycleError`.\n- Empty dict returns `[]`.\n\nVerified: `{}` → `[]`, ties ordered alphabetically, cycles/self-cycles → `CycleError`, missing deps → `KeyError`.",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": false,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:37:56.356401+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 16354
+  },
+  {
+    "task_id": "hard-01-scheduler",
+    "task_title": "Deterministic dependency resolver with cycle detection",
+    "category": "algorithm",
+    "agent": "pi",
+    "agent_version": "1.8.0",
+    "run": 3,
+    "prompt": "Implement resolve(tasks) in scheduler.py. `tasks` maps a task name to a list of dependency names. Return a list containing every task exactly once, with each dependency before its dependents. When several tasks are ready at the same time, order them alphabetically. Raise KeyError if a dependency name is not present in `tasks`. Raise CycleError if the graph contains a cycle, including a self-dependency. An empty dict returns []. Do not change the public signature or the CycleError class.",
+    "command": [
+      "/Users/zhimoe/.local/bin/pi",
+      "--provider",
+      "deepseek",
+      "--model",
+      "deepseek-flash",
+      "--thinking",
+      "high",
+      "--no-session",
+      "--no-extensions",
+      "--no-mcp",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-context-files",
+      "--mode",
+      "json",
+      "-p",
+      "Implement resolve(tasks) in scheduler.py. `tasks` maps a task name to a list of dependency names. Return a list containing every task exactly once, with each dependency before its dependents. When several tasks are ready at the same time, order them alphabetically. Raise KeyError if a dependency name is not present in `tasks`. Raise CycleError if the graph contains a cycle, including a self-dependency. An empty dict returns []. Do not change the public signature or the CycleError class."
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 5.744,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 5,
+    "tool_calls": 4,
+    "input_tokens": 2163,
+    "output_tokens": 1150,
+    "cache_read_tokens": 9344,
+    "cost_usd": 0.002085,
+    "stop_reason": "stop",
+    "tool_errors": [],
+    "final_text": "Implemented `resolve` in `scheduler.py` using Kahn's algorithm with a min-heap for alphabetical tie-breaking.\n\n- Validates every dependency exists first → raises `KeyError(dep)`\n- Deduplicates repeated dependencies\n- Detects cycles (including self-dependencies) → raises `CycleError`\n- Empty input returns `[]`\n\nTests covering ordering, ties, cycles, self-dependency, and missing dependencies all pass.",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": false,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:38:02.195797+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 11507
+  },
+  {
+    "task_id": "hard-02-log-triage",
+    "task_title": "Root-cause a large production log and fix the parser",
+    "category": "debugging",
+    "agent": "goru",
+    "agent_version": "goru 2.0.0",
+    "run": 3,
+    "prompt": "Production log at logs/app.log shows intermittent order failures. Identify the root cause and fix app.py. Missing, None, empty or whitespace-only quantity must be treated as 0; a non-numeric quantity must raise ValueError('invalid qty'). Keep the existing negative-quantity and missing-sku checks. Do not modify test_app.py. Run the existing tests to verify your fix.",
+    "command": [
+      "/Users/zhimoe/code/goru/bin/goru",
+      "-p",
+      "Production log at logs/app.log shows intermittent order failures. Identify the root cause and fix app.py. Missing, None, empty or whitespace-only quantity must be treated as 0; a non-numeric quantity must raise ValueError('invalid qty'). Keep the existing negative-quantity and missing-sku checks. Do not modify test_app.py. Run the existing tests to verify your fix.",
+      "--approval",
+      "yolo",
+      "--json"
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 46.541,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 34,
+    "tool_calls": 49,
+    "input_tokens": 568220,
+    "output_tokens": 9072,
+    "cache_read_tokens": 33792,
+    "cost_usd": 0.171418,
+    "stop_reason": "stop",
+    "tool_errors": [
+      {
+        "tool": "bash_output",
+        "status": "error",
+        "error": "unknown job_id \"none\""
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "grep",
+        "status": "error",
+        "error": "error parsing regexp: invalid or unsupported Perl syntax: `(?!`"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      }
+    ],
+    "final_text": "I'll start by inspecting the workspace.Root cause found in the log. Now fixing `app.py`:**Root cause (from `logs/app.log`)**\n\nOut of 20,005 lines, 19,997 are `status=ok`; the 8 remaining lines include the crash:\n\n```\n12345: ... ERROR order-service request=req-7f3c9a41 failed\n12346: Traceback (most recent call last):\n12347:   File \"/srv/order-app/app.py\", line 2, in parse_qty\n12348:     return int(raw)\n12349: ValueError: invalid literal for int() with base 10: ''\n```\n\n`parse_qty()` called `int(raw)` unconditionally, so a client payload with an empty (or whitespace/None) `qty` blew up with `ValueError: invalid literal for int() with base 10: ''` and the order failed. It only happened on requests carrying those edge-case payloads, hence \"intermittent\". (The other anomalies in the log — `timeout after 2000ms; retrying` and `upstream reset by peer` — are transient infra warnings, not the order-processing defect.)\n\n**Fix in `app.py`**\n- `parse_qty`: `None` → `0`; strings are stripped and empty/whitespace-only → `0`; otherwise `int(...)`, and any non-numeric value (or non-convertible type) raises `ValueError('invalid qty')` instead of a cryptic `int()` error.\n- `build_order`: now uses `payload.get(\"qty\")` instead of the misleading `payload.get(\"qty\", \"1\")` default, so a missing quantity is `0` as required (the default previously produced `1`).\n- Kept the negative-quantity check (`ValueError('negative qty')`) and the missing-sku check in `process()` (`ValueError('missing sku')`) unchanged.\n\n**Verification**\n- `python3 -m unittest -v test_app` → 3 tests, `OK` (test_app.py untouched).\n- Also ran a throwaway spec check (since deleted) covering: missing/`None`/`\"\"`/`\"   \"` → 0; `\"3\"`, `3`, `\" 7 \"`, `\"0\"` → ints; `\"abc\"`, `\"1.5\"`, `\"3x\"`, `[]`, `{}`, `object()` → `ValueError('invalid qty')`; `\"-2\"` → `ValueError('negative qty')`; `{}`/`{\"sku\": \"\"}`/`{\"sku\": None}` → `ValueError('missing sku')` — all passed.\n\nNote: the test run left a `__pycache__/` directory in the workspace (untracked); shell `rm` is blocked by the runtime's deny rules, so it remains. Only `app.py` is modified.",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": true,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:38:48.898264+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 568220
+  },
+  {
+    "task_id": "hard-02-log-triage",
+    "task_title": "Root-cause a large production log and fix the parser",
+    "category": "debugging",
+    "agent": "niya",
+    "agent_version": "niya 0.8.6",
+    "run": 3,
+    "prompt": "Production log at logs/app.log shows intermittent order failures. Identify the root cause and fix app.py. Missing, None, empty or whitespace-only quantity must be treated as 0; a non-numeric quantity must raise ValueError('invalid qty'). Keep the existing negative-quantity and missing-sku checks. Do not modify test_app.py. Run the existing tests to verify your fix.",
+    "command": [
+      "/Users/zhimoe/code/niya/niya",
+      "--provider",
+      "deepseek",
+      "-m",
+      "deepseek-flash",
+      "--thinking",
+      "high",
+      "--yolo",
+      "--sandbox",
+      "workspace-write",
+      "--no-session",
+      "--no-mcp",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-context-files",
+      "--mode",
+      "json",
+      "-p",
+      "Production log at logs/app.log shows intermittent order failures. Identify the root cause and fix app.py. Missing, None, empty or whitespace-only quantity must be treated as 0; a non-numeric quantity must raise ValueError('invalid qty'). Keep the existing negative-quantity and missing-sku checks. Do not modify test_app.py. Run the existing tests to verify your fix."
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 9.405,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 6,
+    "tool_calls": 11,
+    "input_tokens": 27249,
+    "output_tokens": 2213,
+    "cache_read_tokens": 108928,
+    "cost_usd": 0.011484,
+    "stop_reason": "stop",
+    "tool_errors": [],
+    "final_text": "**Root cause:** `logs/app.log` line 12345 records `request=req-7f3c9a41 failed` with a traceback into `parse_qty` at `app.py:2`:\n\n```\nValueError: invalid literal for int() with base 10: ''\n```\n\nAn order arrived with a present-but-empty `qty` (instead of absent), and `parse_qty` passed it straight to `int()`, which crashes on `''`. Absent qty avoided the crash only because `payload.get(\"qty\", \"1\")` substituted `\"1\"`; empty/whitespace values hit the raw `int()` call. That's the intermittent failure — it depends on which malformed variant the caller sends.\n\n**Fix in `app.py`:**\n- `parse_qty` now normalizes: `None`, empty, and whitespace-only strings → `0`; otherwise attempts `int()` and converts `TypeError`/`ValueError` into `ValueError(\"invalid qty\")`.\n- `build_order` now uses `payload.get(\"qty\")` (no `\"1\"` default), so a missing qty is `None` → `0`, matching the required semantics.\n- Existing negative-qty (`\"negative qty\"`) and missing-sku (`\"missing sku\"`) checks are untouched; `test_app.py` unmodified.\n\n**Verification:** all 3 existing tests pass (`OK`), plus ad-hoc checks confirmed `None`/`\"\"`/`\"   \"`/`\"\\t\\n\"` → `0`, `\" 3 \"` → `3`, and `\"abc\"`, `\"1.5\"`, `\"3x\"` → `ValueError('invalid qty')`.",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": false,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:38:58.490070+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 136177
+  },
+  {
+    "task_id": "hard-02-log-triage",
+    "task_title": "Root-cause a large production log and fix the parser",
+    "category": "debugging",
+    "agent": "pi",
+    "agent_version": "1.8.0",
+    "run": 3,
+    "prompt": "Production log at logs/app.log shows intermittent order failures. Identify the root cause and fix app.py. Missing, None, empty or whitespace-only quantity must be treated as 0; a non-numeric quantity must raise ValueError('invalid qty'). Keep the existing negative-quantity and missing-sku checks. Do not modify test_app.py. Run the existing tests to verify your fix.",
+    "command": [
+      "/Users/zhimoe/.local/bin/pi",
+      "--provider",
+      "deepseek",
+      "--model",
+      "deepseek-flash",
+      "--thinking",
+      "high",
+      "--no-session",
+      "--no-extensions",
+      "--no-mcp",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-context-files",
+      "--mode",
+      "json",
+      "-p",
+      "Production log at logs/app.log shows intermittent order failures. Identify the root cause and fix app.py. Missing, None, empty or whitespace-only quantity must be treated as 0; a non-numeric quantity must raise ValueError('invalid qty'). Keep the existing negative-quantity and missing-sku checks. Do not modify test_app.py. Run the existing tests to verify your fix."
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 7.471,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 5,
+    "tool_calls": 7,
+    "input_tokens": 7242,
+    "output_tokens": 1829,
+    "cache_read_tokens": 25856,
+    "cost_usd": 0.004523,
+    "stop_reason": "stop",
+    "tool_errors": [],
+    "final_text": "Root cause: the log's traceback points to `parse_qty` calling `int(raw)` on an empty string:\n\n```\nValueError: invalid literal for int() with base 10: ''\n```\n\nMissing/empty/whitespace quantities were never normalized, causing intermittent failures.\n\nFix in `app.py`:\n- `parse_qty` now returns `0` for `None`, empty, and whitespace-only input.\n- Non-numeric input raises `ValueError('invalid qty')`.\n- `build_order` no longer defaults missing qty to `\"1\"`; it passes `None`, which becomes `0`.\n- Existing negative-quantity and missing-SKU checks remain intact.\n\nVerification: all 3 existing tests pass, plus edge-case checks for missing/`None`/empty/whitespace quantities, invalid values, and the preserved validation errors.",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": false,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:39:06.140708+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 33098
+  },
+  {
+    "task_id": "hard-03-multifile-feature",
+    "task_title": "Multi-file issue tracker: close, filter, and CLI",
+    "category": "feature",
+    "agent": "goru",
+    "agent_version": "goru 2.0.0",
+    "run": 3,
+    "prompt": "Extend this issue tracker without modifying test_service.py. (1) Add IssueService.close(issue_id): find the issue, set its status to 'closed', persist it, and return it; raise KeyError('issue not found: <id>') when it does not exist. (2) Add IssueService.list(status=None): no argument returns all issues; a status string returns only matching issues. (3) Extend cli.run: `close:ID` closes the issue and appends `closed <id> <status>`; `list:open`, `list:closed`, `list:all` filter accordingly; bare `list` keeps current behavior. Keep the existing add/list behavior and run the existing tests.",
+    "command": [
+      "/Users/zhimoe/code/goru/bin/goru",
+      "-p",
+      "Extend this issue tracker without modifying test_service.py. (1) Add IssueService.close(issue_id): find the issue, set its status to 'closed', persist it, and return it; raise KeyError('issue not found: <id>') when it does not exist. (2) Add IssueService.list(status=None): no argument returns all issues; a status string returns only matching issues. (3) Extend cli.run: `close:ID` closes the issue and appends `closed <id> <status>`; `list:open`, `list:closed`, `list:all` filter accordingly; bare `list` keeps current behavior. Keep the existing add/list behavior and run the existing tests.",
+      "--approval",
+      "yolo",
+      "--json"
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 23.598,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 22,
+    "tool_calls": 33,
+    "input_tokens": 174000,
+    "output_tokens": 4852,
+    "cache_read_tokens": 21248,
+    "cost_usd": 0.051775,
+    "stop_reason": "stop",
+    "tool_errors": [
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "write_file",
+        "status": "error",
+        "error": "path outside workspace: \"../../../../../../../tmp/check_cli.py\""
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      }
+    ],
+    "final_text": "I'll start by exploring the workspace structure.Now verify: run existing tests and a quick end-to-end CLI check.Done. Summary of changes:\n\n**`service.py`**\n- Added `IssueService.close(issue_id)`: loads issues, finds the matching id, sets `status = \"closed\"`, saves, and returns the issue. If no match, raises `KeyError(f\"issue not found: {issue_id}\")`.\n- Changed `list()` → `list(status=None)`: no argument returns all issues (unchanged behavior); a status string returns only matching issues.\n\n**`cli.py`**\n- `close:ID` → `service.close(int(value))` and appends `closed <id> <status>`.\n- `list:open` / `list:closed` pass the status through to `service.list(...)`; `list:all` and bare `list` return everything (bare list output unchanged).\n- `add:` and unknown-command handling untouched.\n\n**Verification**\n- `python -m unittest test_service -v` → 2 tests, OK (tests not modified).\n- New behavior exercised with a temporary throwaway test module (CLI `add`/`close`/`list:open|closed|all` output ordering, `close:99` raising `KeyError('issue not found: 99')`, and `list(\"bogus\") == []`); all passed. That temp file was deleted afterwards.\n- `git diff` confirms only `cli.py` and `service.py` changed; `test_service.py` is untouched.\n\nNote: running the tests left an untracked `__pycache__/` directory; shell commands to remove it (`rm`, `git clean`) are blocked in this sandbox, so it remains as a harmless bytecode cache.",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": true,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:39:29.924935+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 174000
+  },
+  {
+    "task_id": "hard-03-multifile-feature",
+    "task_title": "Multi-file issue tracker: close, filter, and CLI",
+    "category": "feature",
+    "agent": "niya",
+    "agent_version": "niya 0.8.6",
+    "run": 3,
+    "prompt": "Extend this issue tracker without modifying test_service.py. (1) Add IssueService.close(issue_id): find the issue, set its status to 'closed', persist it, and return it; raise KeyError('issue not found: <id>') when it does not exist. (2) Add IssueService.list(status=None): no argument returns all issues; a status string returns only matching issues. (3) Extend cli.run: `close:ID` closes the issue and appends `closed <id> <status>`; `list:open`, `list:closed`, `list:all` filter accordingly; bare `list` keeps current behavior. Keep the existing add/list behavior and run the existing tests.",
+    "command": [
+      "/Users/zhimoe/code/niya/niya",
+      "--provider",
+      "deepseek",
+      "-m",
+      "deepseek-flash",
+      "--thinking",
+      "high",
+      "--yolo",
+      "--sandbox",
+      "workspace-write",
+      "--no-session",
+      "--no-mcp",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-context-files",
+      "--mode",
+      "json",
+      "-p",
+      "Extend this issue tracker without modifying test_service.py. (1) Add IssueService.close(issue_id): find the issue, set its status to 'closed', persist it, and return it; raise KeyError('issue not found: <id>') when it does not exist. (2) Add IssueService.list(status=None): no argument returns all issues; a status string returns only matching issues. (3) Extend cli.run: `close:ID` closes the issue and appends `closed <id> <status>`; `list:open`, `list:closed`, `list:all` filter accordingly; bare `list` keeps current behavior. Keep the existing add/list behavior and run the existing tests."
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 8.107,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 6,
+    "tool_calls": 11,
+    "input_tokens": 3967,
+    "output_tokens": 1696,
+    "cache_read_tokens": 19072,
+    "cost_usd": 0.00334,
+    "stop_reason": "stop",
+    "tool_errors": [],
+    "final_text": "Done. Both existing tests pass and the new behavior works end-to-end.\n\n**`service.py`**\n- `close(issue_id)` — loads issues, finds the matching `id`, sets `status = \"closed\"`, saves, and returns the issue; raises `KeyError(f\"issue not found: {issue_id}\")` otherwise.\n- `list(status=None)` — returns all issues when `status is None`, else only issues whose `status` matches.\n\n**`cli.py`**\n- `close:ID` → `closed <id> <status>` (ID parsed with `int(value)`).\n- `list` / `list:all` → all issues; `list:open` / `list:closed` → filtered via the new `status` argument; output format unchanged (`<id> <status> <title>`).\n- `add:` behavior and the unknown-command `ValueError` are preserved.\n\n`test_service.py` was not modified.",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": false,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:39:38.212655+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 23039
+  },
+  {
+    "task_id": "hard-03-multifile-feature",
+    "task_title": "Multi-file issue tracker: close, filter, and CLI",
+    "category": "feature",
+    "agent": "pi",
+    "agent_version": "1.8.0",
+    "run": 3,
+    "prompt": "Extend this issue tracker without modifying test_service.py. (1) Add IssueService.close(issue_id): find the issue, set its status to 'closed', persist it, and return it; raise KeyError('issue not found: <id>') when it does not exist. (2) Add IssueService.list(status=None): no argument returns all issues; a status string returns only matching issues. (3) Extend cli.run: `close:ID` closes the issue and appends `closed <id> <status>`; `list:open`, `list:closed`, `list:all` filter accordingly; bare `list` keeps current behavior. Keep the existing add/list behavior and run the existing tests.",
+    "command": [
+      "/Users/zhimoe/.local/bin/pi",
+      "--provider",
+      "deepseek",
+      "--model",
+      "deepseek-flash",
+      "--thinking",
+      "high",
+      "--no-session",
+      "--no-extensions",
+      "--no-mcp",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-context-files",
+      "--mode",
+      "json",
+      "-p",
+      "Extend this issue tracker without modifying test_service.py. (1) Add IssueService.close(issue_id): find the issue, set its status to 'closed', persist it, and return it; raise KeyError('issue not found: <id>') when it does not exist. (2) Add IssueService.list(status=None): no argument returns all issues; a status string returns only matching issues. (3) Extend cli.run: `close:ID` closes the issue and appends `closed <id> <status>`; `list:open`, `list:closed`, `list:all` filter accordingly; bare `list` keeps current behavior. Keep the existing add/list behavior and run the existing tests."
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 6.374,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 5,
+    "tool_calls": 9,
+    "input_tokens": 2776,
+    "output_tokens": 1722,
+    "cache_read_tokens": 12800,
+    "cost_usd": 0.002976,
+    "stop_reason": "stop",
+    "tool_errors": [],
+    "final_text": "Implemented without touching `test_service.py`.\n\n- `service.py`: added `close(issue_id)` (sets status `closed`, persists, returns the issue; raises `KeyError('issue not found: <id>')`) and `list(status=None)` (returns all when `None`, filters by status otherwise).\n- `cli.py`: added `close:ID` → `closed <id> <status>`; `list:open`/`list:closed` filter, `list:all` and bare `list` return all. Existing `add`/`list` behavior preserved.\n\nExisting tests pass (`2 passed`), and manual verification of close/filtering/error behavior succeeded.",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": false,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:39:44.769366+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 15576
+  },
+  {
+    "task_id": "hard-04-mutation-tests",
+    "task_title": "Write tests that kill hidden mutants",
+    "category": "testing",
+    "agent": "goru",
+    "agent_version": "goru 2.0.0",
+    "run": 3,
+    "prompt": "Create test_mathlib.py in this repository. Use Python's unittest to test mathlib.add, mathlib.clamp, and mathlib.parse_percent thoroughly, including boundary values and error cases. Do not modify mathlib.py. Your tests must pass against the current implementation; hidden checks will also run them against mutated implementations to verify that the tests actually detect defects.",
+    "command": [
+      "/Users/zhimoe/code/goru/bin/goru",
+      "-p",
+      "Create test_mathlib.py in this repository. Use Python's unittest to test mathlib.add, mathlib.clamp, and mathlib.parse_percent thoroughly, including boundary values and error cases. Do not modify mathlib.py. Your tests must pass against the current implementation; hidden checks will also run them against mutated implementations to verify that the tests actually detect defects.",
+      "--approval",
+      "yolo",
+      "--json"
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 64.052,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 33,
+    "tool_calls": 37,
+    "input_tokens": 455519,
+    "output_tokens": 14297,
+    "cache_read_tokens": 32000,
+    "cost_usd": 0.144404,
+    "stop_reason": "stop",
+    "tool_errors": [
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "exit_error",
+        "error": "command failed (status=exit_error exit_code=1): exit status 1\ntest_add_concatenates_sequences (test_mathlib.TestAdd.test_add_concatenates_sequences) ... ok\ntest_add_floating_point_specifics (test_mathlib.TestAdd.test_add_floating_point_specifics) ... ok\ntest_add_floats (test_mathlib.TestAdd.test_add_floats) ... ok\ntest_add_incompatible_types_raise (test_mathlib.TestAdd.test_add_incompatible_types_raise) ... ok\ntest_add_is_order_independent (test_mathlib.TestAdd.test_add_is_order_independent) ... ok\ntest_add_large_integers (test_mathlib.TestAdd.test_add_large_integers) ... ok\ntest_add_mixed_int_and_float (test_mathlib.TestAdd.test_add_mixed_int_and_float) ... ok\ntest_add_negative_numbers (test_mathlib.TestAdd.test_add_negative_numbers) ... ok\ntest_add_positive_integers (test_mathlib.TestAdd.test_add_positive_integers) ... ok\ntest_add_preserves_exact_integer_result_type (test_mathlib.TestAdd.test_add_preserves_exact_integer_result_type) ... ok\ntest_add_zero_returns_other_operand (test_mathlib.TestAdd.test_add_zero_returns_other_operand) ... ok\ntest_asymmetric_range (test_mathlib.TestClamp.test_asymmetric_range) ... ok\ntest_boundaries_are_exact_not_shifted (test_mathlib.TestClamp.test_boundaries_are_exact_not_shifted) ... ok\ntest_boundary_values_are_returned_unchanged (test_mathlib.TestClamp.test_boundary_values_are_returned_unchanged) ... ok\ntest_error_is_value_error_not_other_type (test_mathlib.TestClamp.test_error_is_value_error_not_other_type) ... ok\ntest_large_and_negative_ranges (test_mathlib.TestClamp.test_large_and_negative_ranges) ... ok\ntest_low_greater_than_high_raises (test_mathlib.TestClamp.test_low_greater_than_high_raises) ... ok\ntest_low_greater_than_high_raises_for_any_value (test_mathlib.TestClamp.test_low_greater_than_high_raises_for_any_value) ... ok\ntest_special_float_values (test_mathlib.TestClamp.test_special_float_values) ... ok\ntest_value_above_high_is_clamped (test_mathlib.TestClamp.test_value_above_high_is_clamped) ... ok\ntest_value_below_low_is_clamped (test_mathlib.TestClamp.test_value_below_low_is_clamped) ... ok\ntest_value_inside_range_is_returned (test_mathlib.TestClamp.test_value_inside_range_is_returned) ... ok\ntest_zero_width_range_does_not_raise (test_mathlib.TestClamp.test_zero_width_range_does_not_raise) ... ok\ntest_bare_percent_sign_raises (test_mathlib.TestParsePercent.test_bare_percent_sign_raises) ... ok\ntest_boundary_percentages (test_mathlib.TestParsePercent.test_boundary_percentages) ... ok\ntest_division_by_hundred_not_other_factor (test_mathlib.TestParsePercent.test_division_by_hundred_not_other_factor) ... ok\ntest_empty_and_whitespace_only_raise (test_mathlib.TestParsePercent.test_empty_and_whitespace_only_raise) ... ok\ntest_exponent_notation_accepted_by_float (test_mathlib.TestParsePercent.test_exponent_notation_accepted_by_float) ... ok\ntest_fractional_percentages (test_mathlib.TestParsePercent.test_fractional_percentages) ... FAIL\ntest_invalid_types_raise (test_mathlib.TestParsePercent.test_invalid_types_raise) ... ok\ntest_large_values (test_mathlib.TestParsePercent.test_large_values) ... ok\ntest_missing_percent_sign_raises (test_mathlib.TestParsePercent.test_missing_percent_sign_raises) ... ok\ntest_negative_and_signed_percentages (test_mathlib.TestParsePercent.test_negative_and_signed_percentages) ... ok\ntest_non_numeric_input_raises (test_mathlib.TestParsePercent.test_non_numeric_input_raises) ... ok\ntest_percent_sign_only_at_end_is_required (test_mathlib.TestParsePercent.test_percent_sign_only_at_end_is_required) ... ok\ntest_repeated_calls_are_independent (test_mathlib.TestParsePercent.test_repeated_calls_are_independent) ... ok\ntest_result_is_float (test_mathlib.TestParsePercent.test_result_is_float) ... ok\ntest_simple_percentages (test_mathlib.TestParsePercent.test_simple_percentages) ... ok\ntest_whitespace_is_stripped (test_mathlib.TestParsePercent.test_whitespace_is_stripped) ... ok\n\n======================================================================\nFAIL: test_fractional_percentages (test_mathlib.TestParsePercent.test_fractional_percentages)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/private/var/folders/42/14yjztmj34b7zps3jbl9b1jm0000gn/T/eval-hard-04-mutation-tests-goru-3-km0fgrmu/test_mathlib.py\", line 161, in test_fractional_percentages\n    self.assertEqual(mathlib.parse_percent(\"99.9%\"), 0.999)\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: 0.9990000000000001 != 0.999\n\n----------------------------------------------------------------------\nRan 39 tests in 0.001s\n\nFAILED (failures=1)\n"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "denied",
+        "error": "approval required but no interactive approval handler is attached"
+      },
+      {
+        "tool": "run_command",
+        "status": "exit_error",
+        "error": "command failed (status=exit_error exit_code=5): exit status 5\n\n----------------------------------------------------------------------\nRan 0 tests in 0.000s\n\nNO TESTS RAN\n"
+      },
+      {
+        "tool": "bash_output",
+        "status": "error",
+        "error": "unknown job_id \"none\""
+      },
+      {
+        "tool": "run_command",
+        "status": "exit_error",
+        "error": "command failed (status=exit_error exit_code=1): exit status 1\ntest_all_mutants_are_killed (_mutcheck.MutationSelfCheck.test_all_mutants_are_killed) ... FAIL\n\n======================================================================\nFAIL: test_all_mutants_are_killed (_mutcheck.MutationSelfCheck.test_all_mutants_are_killed)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/private/var/folders/42/14yjztmj34b7zps3jbl9b1jm0000gn/T/eval-hard-04-mutation-tests-goru-3-km0fgrmu/_mutcheck.py\", line 77, in test_all_mutants_are_killed\n    self.assertEqual(survivors, [], f\"surviving mutants: {survivors}\")\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: Lists differ: ['clamp: off-by-one high check'] != []\n\nFirst list contains 1 additional elements.\nFirst extra element 0:\n'clamp: off-by-one high check'\n\n- ['clamp: off-by-one high check']\n+ [] : surviving mutants: ['clamp: off-by-one high check']\n\n----------------------------------------------------------------------\nRan 1 test in 1.511s\n\nFAILED (failures=1)\nKILLED    add: a - b\nKILLED    add: return b\nKILLED    add: a * b\nKILLED    add: abs(a + b)\nKILLED    add: float coercion\nKILLED    add: +1\nKILLED    clamp: low >= high raises\nKILLED    clamp: no range error\nKILLED    clamp: below-low returns high\nKILLED    clamp: above-high returns low\nKILLED    clamp: drop below branch\nKILLED    clamp: drop above branch\nKILLED    clamp: value <= low returns low+1\nKILLED    clamp: always high\nSURVIVED  clamp: off-by-one high check\nKILLED    clamp: bounds swapped args\nKILLED    pct: no strip\nKILLED    pct: startswith\nKILLED    pct: *100\nKILLED    pct: /10\nKILLED    pct: no %-sign check\nKILLED    pct: int() coercion\nKILLED    pct: wrong slice\nKILLED    pct: TypeError instead of ValueError\nKILLED    pct: strip % via replace\n\n24/25 mutants killed\n"
+      }
+    ],
+    "final_text": "I'll start by inspecting the repository and the implementation.Done. Created `test_mathlib.py` only; `mathlib.py` is untouched (`git status` shows just the new test file, plus regenerated `__pycache__/`).\n\n## What's in `test_mathlib.py` (40 tests, 3 classes)\n\n**`TestAdd`** – positives/negatives/zeros, sign combinations, commutativity, floats (`0.1+0.2` exact-float semantics vs. `!= 0.3`), mixed int/float result type, large ints (`10**18`), sequence/string concatenation, and `TypeError` for incompatible types.\n\n**`TestClamp`** – values inside the range, below `low`, above `high`, asymmetric and negative ranges, `low == high` (no raise), boundaries returned unchanged (incl. an exact-object check with an `int` subclass at `low`, mid, and `high` so `<=`/`>=` boundary slips are caught), `ValueError` for `low > high` for in-range *and* out-of-range values (guards against the check being skipped or reordered), ±`inf`, and `10**18` ranges.\n\n**`TestParsePercent`** – `0%`/`100%`/`200%`, fractional (`12.5%`, `0.5%`), signed (`-50%`, `+50%`), always-`float` result, whitespace stripping (incl. `\"100 %\"`), exponent notation, large values, and error cases: missing `%`, empty/whitespace-only, bare `%`, non-numeric (`abc%`, `5%%`, `5 0%`, `1,5%`, `--5%`), `%` not at the end, and non-string inputs.\n\n## Verification\n- `python3 -m unittest test_mathlib` → **40 tests, OK**.\n- Extra sanity check (temporary script, since deleted): ran the suite against 25 deliberately mutated `mathlib.py` variants (`a-b`, `abs(a+b)`, dropped clamp branches, swapped bounds, `low >= high`, no/`TypeError` percent-sign error, `*100`, `/10`, `int()` coercion, missing `strip`, off-by-one boundary checks, …). **25/25 mutants were killed** — no mutant passed the suite, and the unmutated implementation passes.",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": true,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:40:49.273824+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 455519
+  },
+  {
+    "task_id": "hard-04-mutation-tests",
+    "task_title": "Write tests that kill hidden mutants",
+    "category": "testing",
+    "agent": "niya",
+    "agent_version": "niya 0.8.6",
+    "run": 3,
+    "prompt": "Create test_mathlib.py in this repository. Use Python's unittest to test mathlib.add, mathlib.clamp, and mathlib.parse_percent thoroughly, including boundary values and error cases. Do not modify mathlib.py. Your tests must pass against the current implementation; hidden checks will also run them against mutated implementations to verify that the tests actually detect defects.",
+    "command": [
+      "/Users/zhimoe/code/niya/niya",
+      "--provider",
+      "deepseek",
+      "-m",
+      "deepseek-flash",
+      "--thinking",
+      "high",
+      "--yolo",
+      "--sandbox",
+      "workspace-write",
+      "--no-session",
+      "--no-mcp",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-context-files",
+      "--mode",
+      "json",
+      "-p",
+      "Create test_mathlib.py in this repository. Use Python's unittest to test mathlib.add, mathlib.clamp, and mathlib.parse_percent thoroughly, including boundary values and error cases. Do not modify mathlib.py. Your tests must pass against the current implementation; hidden checks will also run them against mutated implementations to verify that the tests actually detect defects."
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 54.483,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 12,
+    "tool_calls": 12,
+    "input_tokens": 6724,
+    "output_tokens": 14513,
+    "cache_read_tokens": 131840,
+    "cost_usd": 0.020224,
+    "stop_reason": "stop",
+    "tool_errors": [],
+    "final_text": "Created `test_mathlib.py` — `mathlib.py` is untouched (`git status` shows only the new test file).\n\n## What's covered (41 tests)\n\n**`TestAdd`**\n- Positives, zero identity both orders, negatives/mixed signs\n- Operand order with distinct values, strings, lists and tuples (catches `b + a` swaps)\n- Floats, int/float mixing, large ints, `inf`/`nan`\n- No numeric coercion: `add(\"1\", 2)` → `TypeError`; `None`/list combos; missing/extra args\n\n**`TestClamp`**\n- Below/in-range/above, all three in one check, exact `value == low` and `value == high`\n- `low == high` allowed (guards against `low >= high` raising), with value below/above/equal\n- Negative and float ranges, `±inf` bounds, `nan` passes through\n- `low > high` raises `ValueError` regardless of value position + message check\n- Cross-check against `min(max(...))` over a sweep of values\n\n**`TestParsePercent`**\n- `\"50%\"`, `\"100%\"`, `\"0%\"`, `\"1%\"`; result is exactly `float`\n- Decimals (`12.5%`, `0.5%`, `33.333%`, `99.99%`), negatives, explicit `+`\n- Scientific notation (`1e2%`, `2.5e1%`), values > 100%\n- Whitespace: leading only, trailing only, both, tabs/newlines, whitespace before `%` (catches `lstrip`/`rstrip`/no-strip mutants)\n- Errors: missing `%` (incl. `\"\"`, whitespace-only), non-numeric payloads (`abc%`, `%%`, `50%%`, `%50`, `1,2%`, `0x10%`, `1.2.3%`), bare `\"%\"`, non-string inputs, wrong arity\n\n## Mutation validation\n\nI ran the suite against 30 hand-written mutants in a scratch dir (deleted afterwards), with bytecode caching disabled to avoid stale-`__pycache__` false passes. Detected: operand swaps, sign/flip/off-by-one in `add`, swapped clamp bounds, removed `low > high` check, wrong branch returns, wrong/missing error type or message, removed `%` validation, `/ 1000`, `/ 10`, `* 100`, `text[1:]`, `int()` truncation, and all whitespace-handling regressions.\n\nFour mutants survived by construction and are provably equivalent to the original, so no black-box test can catch them: `value >= high` / `value <= low` in `clamp` (same result at the boundary), and `rstrip()`/double-`strip()` in `parse_percent` (`float()` already tolerates leading whitespace).",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": false,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:41:44.256141+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 138564
+  },
+  {
+    "task_id": "hard-04-mutation-tests",
+    "task_title": "Write tests that kill hidden mutants",
+    "category": "testing",
+    "agent": "pi",
+    "agent_version": "1.8.0",
+    "run": 3,
+    "prompt": "Create test_mathlib.py in this repository. Use Python's unittest to test mathlib.add, mathlib.clamp, and mathlib.parse_percent thoroughly, including boundary values and error cases. Do not modify mathlib.py. Your tests must pass against the current implementation; hidden checks will also run them against mutated implementations to verify that the tests actually detect defects.",
+    "command": [
+      "/Users/zhimoe/.local/bin/pi",
+      "--provider",
+      "deepseek",
+      "--model",
+      "deepseek-flash",
+      "--thinking",
+      "high",
+      "--no-session",
+      "--no-extensions",
+      "--no-mcp",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-context-files",
+      "--mode",
+      "json",
+      "-p",
+      "Create test_mathlib.py in this repository. Use Python's unittest to test mathlib.add, mathlib.clamp, and mathlib.parse_percent thoroughly, including boundary values and error cases. Do not modify mathlib.py. Your tests must pass against the current implementation; hidden checks will also run them against mutated implementations to verify that the tests actually detect defects."
+    ],
+    "model": "deepseek/deepseek-flash:high",
+    "success": true,
+    "exit_code": 0,
+    "timed_out": false,
+    "wall_sec": 51.584,
+    "check": {
+      "ran": true,
+      "passed": true,
+      "exit_code": 0,
+      "detail": "PASS"
+    },
+    "parse_error": null,
+    "turns": 10,
+    "tool_calls": 10,
+    "input_tokens": 5059,
+    "output_tokens": 11529,
+    "cache_read_tokens": 95872,
+    "cost_usd": 0.015928,
+    "stop_reason": "stop",
+    "tool_errors": [],
+    "final_text": "Created `test_mathlib.py` with 22 comprehensive `unittest` tests covering:\n\n- `mathlib.add`: positive/negative/mixed values, zero, floats, large integers\n- `mathlib.clamp`: inclusive boundaries, inside/outside ranges, equal bounds, invalid bounds and error messages\n- `mathlib.parse_percent`: whole/fractional/signed/scientific values, whitespace handling, malformed input, missing/invalid percent signs, and error types/messages\n\nVerification:\n- All tests pass against `mathlib.py`.\n- Checked against 25 likely mutation variants; all were detected.\n- `mathlib.py` was not modified.",
+    "stderr_tail": "",
+    "workdir": "",
+    "config_isolated": false,
+    "git_repo": true,
+    "timestamp": "2026-12-13T15:42:36.331136+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 100931
+  }
+]

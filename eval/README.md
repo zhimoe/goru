@@ -5,10 +5,13 @@ model (`deepseek/deepseek-flash`, thinking=high).
 
 - Full methodology: [`PLAN.md`](PLAN.md)
 - Documented feature matrix: [`FEATURE-MATRIX.md`](FEATURE-MATRIX.md)
-- Pilot task set: [`tasks/`](tasks/)
+- Pilot task set: [`tasks/`](tasks/) (including the harder `hard-*` tasks)
 - Harness: [`harness/run_eval.py`](harness/run_eval.py)
+- CLI usability/stability probes: [`cli/probe.py`](cli/probe.py)
 - Pilot results & report: [`results/pilot-3x-2026-12-13/`](results/pilot-3x-2026-12-13/)
+- Hard-task pilot & report: [`results/hard-pilot-2026-12-13/`](results/hard-pilot-2026-12-13/)
 - UTF-8 robustness probe: [`results/probe-utf8-2026-12-13/report.md`](results/probe-utf8-2026-12-13/report.md)
+- CLI probe report: [`results/cli-probe-2026-12-13/report.md`](results/cli-probe-2026-12-13/report.md)
 
 ## Quick start
 
@@ -21,6 +24,13 @@ python3 eval/harness/run_eval.py --tasks all --agents goru,niya,pi --runs 1
 
 # Run one task against one CLI, keeping the temp workspace for inspection
 python3 eval/harness/run_eval.py --tasks 01-bugfix-single --agents goru --keep
+
+# Run the harder task set (algorithm, 2.1MB log, multi-file feature, mutation tests)
+python3 eval/harness/run_eval.py --tasks hard-01-scheduler,hard-02-log-triage,hard-03-multifile-feature,hard-04-mutation-tests --runs 3
+
+# Run the CLI usability/stability probes
+python3 eval/cli/probe.py
+python3 eval/cli/probe.py --probes version,help,bad_model,sigint
 ```
 
 Outputs:
@@ -32,9 +42,17 @@ eval/results/<timestamp>/
 ```
 
 Key `results.json` fields: `success` (exit 0 + parsed output + check pass),
-`wall_sec`, `turns`, `tool_calls`, `input_tokens` (cumulative across turns),
-`output_tokens`, `cache_read_tokens`, `cost_usd`, `check.detail`,
-`tool_errors` (denied/error calls), `final_text`, `config_isolated`, `git_repo`.
+`wall_sec`, `turns`, `tool_calls`, `input_tokens` (native semantics: goru
+includes cache reads; niya/pi exclude them), `output_tokens`,
+`cache_read_tokens`, `cache_write_tokens`, `prompt_tokens`, `cost_usd`,
+`check.detail`, `tool_errors` (denied/error calls), `final_text`,
+`config_isolated`, `git_repo`.
+
+`prompt_tokens` is the normalized cross-agent total: goru uses `input_tokens`
+(OpenAI convention, cache included); niya/pi use `input_tokens +
+cache_read_tokens + cache_write_tokens` (Pi convention, cache excluded).
+`analyze.py` uses this field so token comparisons share one unit. Do not compare
+the native `input_tokens` values across agents directly.
 
 Aggregate pass@k, medians and failure lists with:
 
@@ -85,9 +103,12 @@ agent is told not to modify by comparing SHA-256 hashes against `fixture/`.
 - Optional MCP/skills/extensions are disabled in the core track. Test them in a
   separate extension track.
 - Costs are self-reported by each CLI. Treat them as comparative signals and
-  cross-check with token counts and published prices. Input tokens in the
+  cross-check with token counts and published prices. Prompt tokens in the
   result table are cumulative across turns; measure a trivial one-shot prompt
   separately if you need the base system-prompt/tool-schema overhead.
+  Cache hit rate is a first-class efficiency metric: goru and niya/pi report
+  native token fields differently, and DeepSeek prices cache reads far below
+  uncached input.
 - goru's headless approval rules deliberately ask for compound shell commands
   even under `--approval yolo`. In a `-p` run there is no approval handler, so
   such calls are denied. This is a security/usability tradeoff, not a model

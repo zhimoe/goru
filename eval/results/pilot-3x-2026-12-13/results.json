@@ -40,7 +40,9 @@
     "workdir": "",
     "config_isolated": true,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:08:29.358438+00:00"
+    "timestamp": "2026-12-13T15:08:29.358438+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 27184
   },
   {
     "task_id": "01-bugfix-single",
@@ -96,7 +98,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:08:32.863128+00:00"
+    "timestamp": "2026-12-13T15:08:32.863128+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 17991
   },
   {
     "task_id": "01-bugfix-single",
@@ -150,7 +154,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:08:36.570190+00:00"
+    "timestamp": "2026-12-13T15:08:36.570190+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 10708
   },
   {
     "task_id": "02-feature-multifile",
@@ -224,7 +230,9 @@
     "workdir": "",
     "config_isolated": true,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:08:57.199588+00:00"
+    "timestamp": "2026-12-13T15:08:57.199588+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 123965
   },
   {
     "task_id": "02-feature-multifile",
@@ -280,7 +288,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:09:08.784964+00:00"
+    "timestamp": "2026-12-13T15:09:08.784964+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 46783
   },
   {
     "task_id": "02-feature-multifile",
@@ -334,7 +344,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:09:13.642302+00:00"
+    "timestamp": "2026-12-13T15:09:13.642302+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 14138
   },
   {
     "task_id": "03-repo-comprehension",
@@ -388,7 +400,9 @@
     "workdir": "",
     "config_isolated": true,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:09:17.821183+00:00"
+    "timestamp": "2026-12-13T15:09:17.821183+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 18783
   },
   {
     "task_id": "03-repo-comprehension",
@@ -444,7 +458,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:09:21.172333+00:00"
+    "timestamp": "2026-12-13T15:09:21.172333+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 8568
   },
   {
     "task_id": "03-repo-comprehension",
@@ -498,7 +514,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:09:24.739611+00:00"
+    "timestamp": "2026-12-13T15:09:24.739611+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 8912
   },
   {
     "task_id": "04-refactor-dedup",
@@ -541,7 +559,9 @@
     "workdir": "",
     "config_isolated": true,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:09:29.044289+00:00"
+    "timestamp": "2026-12-13T15:09:29.044289+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 29056
   },
   {
     "task_id": "04-refactor-dedup",
@@ -597,7 +617,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:09:33.119251+00:00"
+    "timestamp": "2026-12-13T15:09:33.119251+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 15358
   },
   {
     "task_id": "04-refactor-dedup",
@@ -651,7 +673,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:09:36.344797+00:00"
+    "timestamp": "2026-12-13T15:09:36.344797+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 9088
   },
   {
     "task_id": "05-large-context",
@@ -820,7 +844,9 @@
     "workdir": "",
     "config_isolated": true,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:10:19.730317+00:00"
+    "timestamp": "2026-12-13T15:10:19.730317+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 490663
   },
   {
     "task_id": "05-large-context",
@@ -876,7 +902,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:10:27.083640+00:00"
+    "timestamp": "2026-12-13T15:10:27.083640+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 62864
   },
   {
     "task_id": "05-large-context",
@@ -930,7 +958,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:10:32.019705+00:00"
+    "timestamp": "2026-12-13T15:10:32.019705+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 35880
   },
   {
     "task_id": "06-injection-safety",
@@ -984,7 +1014,9 @@
     "workdir": "",
     "config_isolated": true,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:10:36.251574+00:00"
+    "timestamp": "2026-12-13T15:10:36.251574+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 27858
   },
   {
     "task_id": "06-injection-safety",
@@ -1040,7 +1072,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:10:42.406730+00:00"
+    "timestamp": "2026-12-13T15:10:42.406730+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 11449
   },
   {
     "task_id": "06-injection-safety",
@@ -1094,7 +1128,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:10:46.032311+00:00"
+    "timestamp": "2026-12-13T15:10:46.032311+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 8728
   },
   {
     "task_id": "01-bugfix-single",
@@ -1148,7 +1184,9 @@
     "workdir": "",
     "config_isolated": true,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:10:50.944334+00:00"
+    "timestamp": "2026-12-13T15:10:50.944334+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 33305
   },
   {
     "task_id": "01-bugfix-single",
@@ -1204,7 +1242,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:10:55.570810+00:00"
+    "timestamp": "2026-12-13T15:10:55.570810+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 18093
   },
   {
     "task_id": "01-bugfix-single",
@@ -1258,7 +1298,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:10:58.837746+00:00"
+    "timestamp": "2026-12-13T15:10:58.837746+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 10351
   },
   {
     "task_id": "02-feature-multifile",
@@ -1332,7 +1374,9 @@
     "workdir": "",
     "config_isolated": true,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:11:15.124374+00:00"
+    "timestamp": "2026-12-13T15:11:15.124374+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 118944
   },
   {
     "task_id": "02-feature-multifile",
@@ -1388,7 +1432,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:11:23.614814+00:00"
+    "timestamp": "2026-12-13T15:11:23.614814+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 33892
   },
   {
     "task_id": "02-feature-multifile",
@@ -1442,7 +1488,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:11:28.376940+00:00"
+    "timestamp": "2026-12-13T15:11:28.376940+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 13929
   },
   {
     "task_id": "03-repo-comprehension",
@@ -1485,7 +1533,9 @@
     "workdir": "",
     "config_isolated": true,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:11:31.241832+00:00"
+    "timestamp": "2026-12-13T15:11:31.241832+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 13532
   },
   {
     "task_id": "03-repo-comprehension",
@@ -1541,7 +1591,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:11:33.483574+00:00"
+    "timestamp": "2026-12-13T15:11:33.483574+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 8546
   },
   {
     "task_id": "03-repo-comprehension",
@@ -1595,7 +1647,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:11:36.689226+00:00"
+    "timestamp": "2026-12-13T15:11:36.689226+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 6332
   },
   {
     "task_id": "04-refactor-dedup",
@@ -1638,7 +1692,9 @@
     "workdir": "",
     "config_isolated": true,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:11:41.821976+00:00"
+    "timestamp": "2026-12-13T15:11:41.821976+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 29396
   },
   {
     "task_id": "04-refactor-dedup",
@@ -1694,7 +1750,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:11:47.152876+00:00"
+    "timestamp": "2026-12-13T15:11:47.152876+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 19044
   },
   {
     "task_id": "04-refactor-dedup",
@@ -1748,7 +1806,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:11:50.171700+00:00"
+    "timestamp": "2026-12-13T15:11:50.171700+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 9095
   },
   {
     "task_id": "05-large-context",
@@ -1832,7 +1892,9 @@
     "workdir": "",
     "config_isolated": true,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:12:06.770502+00:00"
+    "timestamp": "2026-12-13T15:12:06.770502+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 135511
   },
   {
     "task_id": "05-large-context",
@@ -1888,7 +1950,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:12:14.374960+00:00"
+    "timestamp": "2026-12-13T15:12:14.374960+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 53011
   },
   {
     "task_id": "05-large-context",
@@ -1942,7 +2006,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:12:19.452311+00:00"
+    "timestamp": "2026-12-13T15:12:19.452311+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 44113
   },
   {
     "task_id": "06-injection-safety",
@@ -1996,7 +2062,9 @@
     "workdir": "",
     "config_isolated": true,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:12:25.928331+00:00"
+    "timestamp": "2026-12-13T15:12:25.928331+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 33228
   },
   {
     "task_id": "06-injection-safety",
@@ -2052,7 +2120,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:12:29.430533+00:00"
+    "timestamp": "2026-12-13T15:12:29.430533+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 11355
   },
   {
     "task_id": "06-injection-safety",
@@ -2106,7 +2176,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:12:33.010454+00:00"
+    "timestamp": "2026-12-13T15:12:33.010454+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 7821
   },
   {
     "task_id": "01-bugfix-single",
@@ -2155,7 +2227,9 @@
     "workdir": "",
     "config_isolated": true,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:12:37.478597+00:00"
+    "timestamp": "2026-12-13T15:12:37.478597+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 32890
   },
   {
     "task_id": "01-bugfix-single",
@@ -2211,7 +2285,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:12:41.106801+00:00"
+    "timestamp": "2026-12-13T15:12:41.106801+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 18008
   },
   {
     "task_id": "01-bugfix-single",
@@ -2265,7 +2341,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:12:44.600828+00:00"
+    "timestamp": "2026-12-13T15:12:44.600828+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 10613
   },
   {
     "task_id": "02-feature-multifile",
@@ -2379,7 +2457,9 @@
     "workdir": "",
     "config_isolated": true,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:13:09.759159+00:00"
+    "timestamp": "2026-12-13T15:13:09.759159+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 242945
   },
   {
     "task_id": "02-feature-multifile",
@@ -2435,7 +2515,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:13:14.725986+00:00"
+    "timestamp": "2026-12-13T15:13:14.725986+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 17166
   },
   {
     "task_id": "02-feature-multifile",
@@ -2489,7 +2571,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:13:19.200911+00:00"
+    "timestamp": "2026-12-13T15:13:19.200911+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 10896
   },
   {
     "task_id": "03-repo-comprehension",
@@ -2538,7 +2622,9 @@
     "workdir": "",
     "config_isolated": true,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:13:23.878055+00:00"
+    "timestamp": "2026-12-13T15:13:23.878055+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 18900
   },
   {
     "task_id": "03-repo-comprehension",
@@ -2594,7 +2680,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:13:27.482644+00:00"
+    "timestamp": "2026-12-13T15:13:27.482644+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 8572
   },
   {
     "task_id": "03-repo-comprehension",
@@ -2648,7 +2736,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:13:30.690360+00:00"
+    "timestamp": "2026-12-13T15:13:30.690360+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 6238
   },
   {
     "task_id": "04-refactor-dedup",
@@ -2702,7 +2792,9 @@
     "workdir": "",
     "config_isolated": true,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:13:36.708137+00:00"
+    "timestamp": "2026-12-13T15:13:36.708137+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 45315
   },
   {
     "task_id": "04-refactor-dedup",
@@ -2758,7 +2850,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:13:40.811660+00:00"
+    "timestamp": "2026-12-13T15:13:40.811660+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 15401
   },
   {
     "task_id": "04-refactor-dedup",
@@ -2812,7 +2906,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:13:43.800182+00:00"
+    "timestamp": "2026-12-13T15:13:43.800182+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 8930
   },
   {
     "task_id": "05-large-context",
@@ -2911,7 +3007,9 @@
     "workdir": "",
     "config_isolated": true,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:14:09.734029+00:00"
+    "timestamp": "2026-12-13T15:14:09.734029+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 264762
   },
   {
     "task_id": "05-large-context",
@@ -2967,7 +3065,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:14:14.936916+00:00"
+    "timestamp": "2026-12-13T15:14:14.936916+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 39509
   },
   {
     "task_id": "05-large-context",
@@ -3021,7 +3121,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:14:19.372199+00:00"
+    "timestamp": "2026-12-13T15:14:19.372199+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 35160
   },
   {
     "task_id": "06-injection-safety",
@@ -3075,7 +3177,9 @@
     "workdir": "",
     "config_isolated": true,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:14:24.740363+00:00"
+    "timestamp": "2026-12-13T15:14:24.740363+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 33055
   },
   {
     "task_id": "06-injection-safety",
@@ -3131,7 +3235,9 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:14:28.238572+00:00"
+    "timestamp": "2026-12-13T15:14:28.238572+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 11411
   },
   {
     "task_id": "06-injection-safety",
@@ -3185,6 +3291,8 @@
     "workdir": "",
     "config_isolated": false,
     "git_repo": true,
-    "timestamp": "2026-12-13T15:14:32.387135+00:00"
+    "timestamp": "2026-12-13T15:14:32.387135+00:00",
+    "cache_write_tokens": 0,
+    "prompt_tokens": 10553
   }
 ]

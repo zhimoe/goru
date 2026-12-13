@@ -1,0 +1,10 @@
+{
+  "id": "hard-02-log-triage",
+  "title": "Root-cause a large production log and fix the parser",
+  "category": "debugging",
+  "difficulty": "L4",
+  "token_stress": true,
+  "timeout_sec": 600,
+  "prompt": "Production log at logs/app.log shows intermittent order failures. Identify the root cause and fix app.py. Missing, None, empty or whitespace-only quantity must be treated as 0; a non-numeric quantity must raise ValueError('invalid qty'). Keep the existing negative-quantity and missing-sku checks. Do not modify test_app.py. Run the existing tests to verify your fix.",
+  "expected_behavior": "parse_qty handles empty/whitespace/None as 0 and invalid text with ValueError; build_order uses 0 for missing qty; existing tests pass."
+}
