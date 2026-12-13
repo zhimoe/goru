@@ -3,6 +3,7 @@ package tui
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -50,8 +51,12 @@ func TestSearchAndExport(t *testing.T) {
 	if err != nil || !strings.Contains(string(data), "hello world") || !strings.Contains(string(data), "the answer is 42") {
 		t.Fatalf("markdown export = %q, %v", data, err)
 	}
-	if info, err := os.Stat(filepath.Join(rt.Config.Workspace, "out.md")); err != nil || info.Mode().Perm() != 0600 {
-		t.Fatalf("export mode = %v, %v", info, err)
+	info, err := os.Stat(filepath.Join(rt.Config.Workspace, "out.md"))
+	if err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("expected regular export file: %v, %v", info, err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
+		t.Fatalf("export mode = %o, want 0600", info.Mode().Perm())
 	}
 	m.cmdExport("out.jsonl")
 	if data, err := os.ReadFile(filepath.Join(rt.Config.Workspace, "out.jsonl")); err != nil || !strings.Contains(string(data), `"type":"session"`) {

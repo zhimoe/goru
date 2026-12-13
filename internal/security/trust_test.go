@@ -3,6 +3,7 @@ package security
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -23,7 +24,10 @@ func TestTrustWorkspaceRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0600 {
+	if !info.Mode().IsRegular() {
+		t.Fatalf("trust.json is not a regular file: %v", info.Mode())
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
 		t.Fatalf("trust.json mode = %o, want 0600", info.Mode().Perm())
 	}
 	if err := UntrustWorkspace(ws); err != nil {

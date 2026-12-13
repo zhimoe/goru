@@ -10,7 +10,9 @@ func TestRunBackgroundCommandPolicy(t *testing.T) {
 	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
 	rt, err := New(t.Context(), Options{
 		Workspace: t.TempDir(), InMemoryStore: true, DisableMCP: true,
-		ApprovalMode: "ask", CustomProvider: &capturingProvider{},
+		// This fixture exercises approval decisions. TestNativeBoundary
+		// separately checks fail-closed behavior on unsupported platforms.
+		SandboxMode: "off", ApprovalMode: "ask", CustomProvider: &capturingProvider{},
 	})
 	if err != nil {
 		t.Fatal(err)

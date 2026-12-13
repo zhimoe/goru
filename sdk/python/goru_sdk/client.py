@@ -174,7 +174,11 @@ class GoruSubprocessClient:
         if on_event is not None:
             self._event_callbacks.append(forward)
         try:
-            params = {"session_id": session_id, "prompt": prompt, "output_schema": output_schema}
+            params: dict[str, Any] = {
+                "session_id": session_id,
+                "prompt": prompt,
+                "output_schema": output_schema,
+            }
             if images:
                 params["images"] = images
             return self.call("turn.run", params)
