@@ -30,7 +30,7 @@ goru.registerTool({
   parameters: {
     type: "object",
     properties: {
-      version: { type: "string", description: "Current version, e.g. v2.0.0" },
+      version: { type: "string", description: "Current version, e.g. v2.0.2" },
       part: { type: "string", enum: ["major", "minor", "patch"] }
     },
     required: ["version"]

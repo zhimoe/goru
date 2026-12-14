@@ -103,7 +103,7 @@ Goru 的 Agent 核心引擎能力已经很扎实（流式输出、审批、提�
 {
   "protocol_version": 1,
   "name": "goru",
-  "version": "2.0.0",
+  "version": "2.0.2",
   "workspace": "/abs/path/to/repo",
   "trusted_workspace": true,
   "provider": "deepseek",
