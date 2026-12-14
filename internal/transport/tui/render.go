@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"time"
@@ -45,9 +46,10 @@ type entry struct {
 	running   bool
 	expanded  bool
 
-	rendered      []string
-	renderedWidth int
-	renderedOK    bool
+	rendered         []string
+	renderedWidth    int
+	renderedThoughts bool
+	renderedOK       bool
 }
 
 // ---------------------------------------------------------------------------
@@ -129,8 +131,17 @@ func shortenPath(p string, maxCols int) string {
 	if p == "" {
 		return ""
 	}
-	if home, err := os.UserHomeDir(); err == nil && (p == home || strings.HasPrefix(p, home+string(os.PathSeparator))) {
-		p = "~" + strings.TrimPrefix(p, home)
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		prefix := home + string(os.PathSeparator)
+		if goruntime.GOOS == "windows" {
+			if strings.EqualFold(p, home) {
+				p = "~"
+			} else if len(p) > len(prefix) && strings.EqualFold(p[:len(prefix)], prefix) {
+				p = "~" + p[len(home):]
+			}
+		} else if p == home || strings.HasPrefix(p, prefix) {
+			p = "~" + strings.TrimPrefix(p, home)
+		}
 	}
 	if lipgloss.Width(p) <= maxCols {
 		return p
@@ -408,12 +419,13 @@ func markdownStyle(p palette) ansi.StyleConfig {
 // Entries
 
 func (e *entry) render(width int, showThoughts bool) []string {
-	if e.renderedOK && e.renderedWidth == width {
+	if e.renderedOK && e.renderedWidth == width && e.renderedThoughts == showThoughts {
 		return e.rendered
 	}
 	lines := e.renderLines(width, showThoughts)
 	e.rendered = lines
 	e.renderedWidth = width
+	e.renderedThoughts = showThoughts
 	e.renderedOK = true
 	return lines
 }
@@ -544,7 +556,7 @@ func renderToolEntry(e *entry, width int) []string {
 	if e.expanded {
 		row = appendHint(row, "Ctrl+O to collapse", width)
 		out := []string{row}
-		out = append(out, outputLines(e.text, width, e.isError, 40)...)
+		out = append(out, outputLines(e.text, width, e.isError, 200)...)
 		return out
 	}
 	if expandable {
@@ -574,19 +586,45 @@ func appendHint(row, hint string, width int) string {
 	return truncateCells(row, room-1) + " " + styledHint
 }
 
+func isUnifiedDiffText(text string) bool {
+	return strings.Contains(text, "\n@@ ") || strings.HasPrefix(text, "diff --git ") ||
+		(strings.Contains(text, "--- ") && strings.Contains(text, "+++ "))
+}
+
+func styleDiffLine(line string, fallback lipgloss.Style) string {
+	switch {
+	case strings.HasPrefix(line, "diff --git "), strings.HasPrefix(line, "--- "), strings.HasPrefix(line, "+++ "):
+		return brandStyle.Render(line)
+	case strings.HasPrefix(line, "@@ "):
+		return infoStyle.Render(line)
+	case strings.HasPrefix(line, "+"):
+		return successStyle.Render(line)
+	case strings.HasPrefix(line, "-"):
+		return errorStyle.Render(line)
+	default:
+		return fallback.Render(line)
+	}
+}
+
 func outputLines(text string, width int, isError bool, limit int) []string {
 	var out []string
 	style := mutedStyle
 	if isError {
 		style = errorStyle
 	}
-	for _, raw := range strings.Split(sanitizeOutput(text), "\n") {
+	clean := sanitizeOutput(text)
+	colorDiff := !isError && isUnifiedDiffText(clean)
+	for _, raw := range strings.Split(clean, "\n") {
 		for _, line := range wrapCells(raw, max(8, width-4)) {
 			if len(out) >= limit {
 				out = append(out, "    "+dimStyle.Render("… (truncated)"))
 				return out
 			}
-			out = append(out, "    "+style.Render(line))
+			if colorDiff {
+				out = append(out, "    "+styleDiffLine(line, style))
+			} else {
+				out = append(out, "    "+style.Render(line))
+			}
 		}
 	}
 	return out

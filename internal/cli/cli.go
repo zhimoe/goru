@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	goruntime "runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -388,7 +389,11 @@ func runServe(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
-		lock := flock.New(fmt.Sprintf("%s.%x.serve.lock", db, sha256.Sum256([]byte(ws))))
+		wsKey := ws
+		if goruntime.GOOS == "windows" {
+			wsKey = strings.ToLower(ws)
+		}
+		lock := flock.New(fmt.Sprintf("%s.%x.serve.lock", db, sha256.Sum256([]byte(wsKey))))
 		locked, err := lock.TryLock()
 		if err != nil {
 			fmt.Fprintf(stderr, "serve lock: %v\n", err)

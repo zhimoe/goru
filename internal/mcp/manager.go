@@ -37,6 +37,7 @@ type managedServer struct {
 	retired bool
 	name    string
 	cfg     config.MCPServerConfig
+	cmd     *exec.Cmd
 	session *mcpsdk.ClientSession
 	tools   []*tools.FuncTool
 	err     string
@@ -88,6 +89,7 @@ func (m *Manager) connectOne(ctx context.Context, name string, cfg config.MCPSer
 
 	client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "goru", Version: "2.0.0"}, nil)
 	var transport mcpsdk.Transport
+	var stdioCmd *exec.Cmd
 	switch strings.ToLower(cmp.Or(cfg.Transport, "stdio")) {
 	case "http", "streamable-http", "sse":
 		httpClient := &http.Client{
@@ -110,21 +112,33 @@ func (m *Manager) connectOne(ctx context.Context, name string, cfg config.MCPSer
 		}
 		proc.ConfigureGroup(cmd)
 		cmd.Env = append(sandbox.Environment(), formatEnv(cfg.Env)...)
+		stdioCmd = cmd
 		transport = &mcpsdk.CommandTransport{Command: cmd}
 	}
 
 	session, err := client.Connect(connCtx, transport, nil)
 	if err != nil {
+		if stdioCmd != nil {
+			_ = proc.KillGroup(stdioCmd)
+			proc.ReleaseGroup(stdioCmd)
+		}
 		return m.recordFailure(name, cfg, err)
+	}
+	if stdioCmd != nil {
+		_ = proc.AttachGroup(stdioCmd)
 	}
 
 	toolRes, err := session.ListTools(connCtx, &mcpsdk.ListToolsParams{})
 	if err != nil {
 		_ = session.Close()
+		if stdioCmd != nil {
+			_ = proc.KillGroup(stdioCmd)
+			proc.ReleaseGroup(stdioCmd)
+		}
 		return m.recordFailure(name, cfg, err)
 	}
 
-	ms := &managedServer{name: name, cfg: cfg, session: session}
+	ms := &managedServer{name: name, cfg: cfg, cmd: stdioCmd, session: session}
 	for _, t := range toolRes.Tools {
 		if slices.Contains(cfg.DisabledTools, t.Name) {
 			continue
@@ -256,6 +270,9 @@ func (ms *managedServer) retire() {
 	ms.retired = true
 	if ms.session != nil {
 		_ = ms.session.Close()
+	}
+	if ms.cmd != nil {
+		proc.ReleaseGroup(ms.cmd)
 	}
 }
 

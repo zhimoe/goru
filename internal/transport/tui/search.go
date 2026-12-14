@@ -88,15 +88,36 @@ func searchableText(msg protocol.Message) string {
 }
 
 func searchExcerpt(text string, terms []string) string {
-	lower := strings.ToLower(text)
+	runes := []rune(text)
 	idx := 0
 	if len(terms) > 0 {
-		if pos := strings.Index(lower, terms[0]); pos >= 0 {
+		lowerRunes := []rune(strings.ToLower(text))
+		needle := []rune(terms[0])
+		if pos := findRuneSubslice(lowerRunes, needle); pos >= 0 && pos < len(runes) {
 			idx = max(0, pos-60)
 		}
 	}
-	end := min(len(text), idx+220)
-	return strings.TrimSpace(strings.ToValidUTF8(text[idx:end], ""))
+	end := min(len(runes), idx+220)
+	return strings.TrimSpace(string(runes[idx:end]))
+}
+
+func findRuneSubslice(haystack, needle []rune) int {
+	if len(needle) == 0 || len(needle) > len(haystack) {
+		return -1
+	}
+	for i := 0; i <= len(haystack)-len(needle); i++ {
+		match := true
+		for j := range needle {
+			if haystack[i+j] != needle[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return i
+		}
+	}
+	return -1
 }
 
 func (m *model) revealSearchHit(hit searchHit) {

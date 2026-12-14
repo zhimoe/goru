@@ -219,10 +219,19 @@ func TestShellApprovalBoundaries(t *testing.T) {
 				t.Errorf("%s allowed %q", mode, cmd)
 			}
 		}
-		for _, cmd := range []string{"rm -r -f /", "rm -f -r /", "rm --recursive --force /", "echo ok && rm -r -f /"} {
+		for _, cmd := range []string{
+			"rm -r -f /", "rm -f -r /", "rm --recursive --force /", "echo ok && rm -r -f /",
+			`rd /s /q C:\`, `del /f /s /q C:\*`, `Remove-Item -Recurse -Force C:\`, "diskpart",
+		} {
 			if d, _ := p.Evaluate("s", "run_command", protocol.RiskExec, map[string]any{"command": cmd}); d != DecisionDeny {
 				t.Errorf("%s expected DecisionDeny for %q, got %s", mode, cmd, d)
 			}
+		}
+	}
+	yolo := NewPolicyEngine(t.TempDir(), config.PermissionsConfig{Mode: "yolo"})
+	for _, cmd := range []string{"python3 -V", "cargo -V", "py -m pytest", "go test ./... 2>NUL"} {
+		if d, reason := yolo.Evaluate("s", "run_command", protocol.RiskExec, map[string]any{"command": cmd}); d != DecisionAllow {
+			t.Errorf("expected yolo allow for %q, got %s (%s)", cmd, d, reason)
 		}
 	}
 }

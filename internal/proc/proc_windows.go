@@ -140,7 +140,7 @@ func terminateProcessTree(rootPID uint32) error {
 	}
 	var errs []error
 	for i := len(order) - 1; i >= 0; i-- {
-		if err := terminateSingle(order[i]); err != nil && !errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
+		if err := terminateSingle(order[i]); err != nil && !errors.Is(err, windows.ERROR_INVALID_PARAMETER) && !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 			errs = append(errs, err)
 		}
 	}

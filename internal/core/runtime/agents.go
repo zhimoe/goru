@@ -84,7 +84,7 @@ func (r *Runtime) agentSession(ctx context.Context, parentID, childID string) (p
 	if err != nil {
 		return protocol.Session{}, err
 	}
-	if sess.Workspace != r.Config.Workspace || sess.ParentSession != parentID || strings.TrimSpace(sess.AgentProfile) == "" {
+	if !sameWorkspacePath(sess.Workspace, r.Config.Workspace) || sess.ParentSession != parentID || strings.TrimSpace(sess.AgentProfile) == "" {
 		return protocol.Session{}, store.ErrNotFound
 	}
 	return sess, nil

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -185,6 +186,9 @@ func New(ctx context.Context, opts Options) (*Runtime, error) {
 	absWS, err := filepath.Abs(opts.Workspace)
 	if err != nil {
 		return nil, fmt.Errorf("resolve workspace: %w", err)
+	}
+	if realWS, err := filepath.EvalSymlinks(absWS); err == nil {
+		absWS = realWS
 	}
 	trusted := opts.TrustProject || security.IsWorkspaceTrusted(absWS)
 
@@ -547,6 +551,11 @@ func (r *Runtime) buildSystemPromptLocked() string {
 	var b strings.Builder
 	b.WriteString("You are Goru, a capable AI coding and business automation agent.\n")
 	b.WriteString("Workspace: " + r.Config.Workspace + "\n")
+	if goruntime.GOOS == "windows" {
+		b.WriteString("Host OS: windows (shell: cmd.exe). Use Windows cmd.exe syntax in run_command.\n")
+	} else {
+		b.WriteString("Host OS: " + goruntime.GOOS + "\n")
+	}
 	b.WriteString("Be concise, accurate, and verify changes with tools before concluding.\n")
 	b.WriteString(`
 # Working style

@@ -54,7 +54,7 @@ func RegisterSearch(reg *tools.Registry, ws string) {
 		Risk:     protocol.RiskRead,
 		Parallel: true,
 		ExecuteFn: func(_ context.Context, args map[string]any) (string, error) {
-			pat, _ := args["pattern"].(string)
+			pat := strings.ReplaceAll(stringArg(args, "pattern"), "\\", "/")
 			base, err := workspace.Relative(ws, stringArg(args, "path"))
 			if err != nil {
 				return "", err

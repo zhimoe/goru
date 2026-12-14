@@ -33,6 +33,11 @@ var dangerousShellSubstrings = []string{
 	"chmod -r 777 /",
 	"shutdown ",
 	"reboot",
+	"rd /s /q",
+	"rmdir /s /q",
+	"del /f /s /q",
+	"diskpart",
+	"remove-item -recurse -force",
 }
 
 // PolicyEngine evaluates tool calls against permission modes, rules, protected paths, and session grants.
@@ -391,8 +396,9 @@ func matchesAnyRule(rules []string, toolName string, args map[string]any) bool {
 					return true
 				}
 			} else if targets := extractPathArgs(args); len(targets) > 0 {
+				normPat := policyPath(pat)
 				for _, target := range targets {
-					if ok, _ := doublestar.Match(filepath.ToSlash(pat), filepath.ToSlash(target)); ok {
+					if ok, _ := doublestar.Match(normPat, policyPath(target)); ok {
 						return true
 					}
 				}
@@ -412,16 +418,33 @@ func matchCompoundShell(cmd, pat string) bool {
 	if len(parts) == 0 {
 		return false
 	}
+	want := strings.TrimSpace(pat)
+	if runtime.GOOS == "windows" {
+		want = normalizeWindowsCmdPrefix(want)
+	}
 	for _, seg := range parts {
 		seg = strings.TrimSpace(seg)
 		if seg == "" {
 			continue
 		}
-		if seg != strings.TrimSpace(pat) && !strings.HasPrefix(seg, strings.TrimSpace(pat)+" ") {
+		if runtime.GOOS == "windows" {
+			seg = normalizeWindowsCmdPrefix(seg)
+		}
+		if seg != want && !strings.HasPrefix(seg, want+" ") {
 			return false
 		}
 	}
 	return true
+}
+
+func normalizeWindowsCmdPrefix(seg string) string {
+	seg = strings.ToLower(strings.TrimSpace(seg))
+	head, rest, found := strings.Cut(seg, " ")
+	head = strings.TrimSuffix(head, ".exe")
+	if !found {
+		return head
+	}
+	return head + " " + strings.TrimSpace(rest)
 }
 
 func splitShellSegments(cmd string) []string {
@@ -445,6 +468,9 @@ func isDangerousShellCommand(cmd string) (string, bool) {
 	}
 	for _, seg := range splitShellSegments(lower) {
 		fields := strings.Fields(seg)
+		if len(fields) >= 2 && (fields[0] == "format" || strings.HasSuffix(fields[0], "\\format.com")) {
+			return "format", true
+		}
 		if len(fields) >= 3 && (fields[0] == "rm" || strings.HasSuffix(fields[0], "/rm")) {
 			var recursive, force, rootTarget bool
 			for _, f := range fields[1:] {
@@ -479,14 +505,22 @@ func needsShellReview(cmd string) bool {
 	// stderr-to-stdout and writes to the null device are safe to ignore when
 	// classifying the underlying build/test command. Redirects to real files
 	// and pipes still require review.
-	cleaned := cmd
-	for _, redirect := range []string{"2>&1", "2> /dev/null", "2>/dev/null", "> /dev/null", ">/dev/null"} {
+	cleaned := strings.ToLower(cmd)
+	for _, redirect := range []string{
+		"2>&1", "2> /dev/null", "2>/dev/null", "> /dev/null", ">/dev/null",
+		"2> nul", "2>nul", "> nul", ">nul",
+	} {
 		cleaned = strings.ReplaceAll(cleaned, redirect, "")
 	}
-	if strings.ContainsAny(cleaned, "&|;<>()$\x60\\\r\n\"'{}!%^") {
+	metaChars := "&|;<>()$\x60\\\r\n\"'{}!%^"
+	if runtime.GOOS == "windows" {
+		// On Windows, backslash is the native path separator, not a POSIX escape char.
+		metaChars = "&|;<>()$\x60\r\n\"'{}!%^"
+	}
+	if strings.ContainsAny(cleaned, metaChars) {
 		return true
 	}
-	words := strings.Fields(strings.ToLower(cleaned))
+	words := strings.Fields(cleaned)
 	if len(words) == 0 {
 		return true
 	}
@@ -494,7 +528,7 @@ func needsShellReview(cmd string) bool {
 	// Limit unattended execution to simple, recognized forms.
 	name := strings.TrimSuffix(words[0], ".exe")
 	switch name {
-	case "ls", "pwd", "echo", "printf", "cat", "head", "tail", "wc", "stat", "date", "whoami", "true", "false", "uname", "which", "dir", "type", "grep":
+	case "ls", "pwd", "echo", "printf", "cat", "head", "tail", "wc", "stat", "date", "whoami", "true", "false", "uname", "which", "where", "dir", "type", "grep", "findstr":
 		return false
 	case "git":
 		if len(words) >= 2 && slices.Contains([]string{"--version", "version"}, words[1]) {
@@ -514,8 +548,8 @@ func needsShellReview(cmd string) bool {
 		return len(words) < 2 || !slices.Contains([]string{
 			"test", "build", "vet", "fmt", "mod", "list", "env", "version",
 		}, words[1])
-	case "python", "python3":
-		if len(words) >= 2 && slices.Contains([]string{"--version", "-V"}, words[1]) {
+	case "python", "python3", "py":
+		if len(words) >= 2 && slices.Contains([]string{"--version", "-v"}, words[1]) {
 			return false
 		}
 		return len(words) < 3 || words[1] != "-m" || !slices.Contains([]string{
@@ -527,7 +561,7 @@ func needsShellReview(cmd string) bool {
 		}
 		return len(words) < 2 || words[1] != "--test"
 	case "cargo":
-		if len(words) >= 2 && slices.Contains([]string{"--version", "-V"}, words[1]) {
+		if len(words) >= 2 && slices.Contains([]string{"--version", "-v"}, words[1]) {
 			return false
 		}
 		return len(words) < 2 || !slices.Contains([]string{

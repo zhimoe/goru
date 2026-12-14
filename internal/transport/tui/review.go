@@ -4,10 +4,18 @@ import (
 	"context"
 	"strings"
 	"time"
+
+	tea "charm.land/bubbletea/v2"
 )
 
+type reviewDiffDoneMsg struct {
+	label string
+	diff  string
+	err   error
+}
+
 func (m *model) cmdReview(arg string) {
-	if m.busy {
+	if m.busy || m.asyncOp != "" {
 		m.appendError("Finish or cancel the current turn before running /review")
 		return
 	}
@@ -30,20 +38,30 @@ func (m *model) cmdReview(arg string) {
 		m.appendError("git_diff tool is not available")
 		return
 	}
-	ctx, cancel := context.WithTimeout(m.ctx, 10*time.Second)
-	defer cancel()
-	out, err := tool.Execute(ctx, args)
-	if err != nil {
-		m.appendError(err.Error())
-		return
+	m.asyncOp = "Loading diff for " + label
+	m.turnStarted = time.Now()
+	baseCtx := m.ctx
+	m.nextCmd = tea.Batch(m.tick(), func() tea.Msg {
+		ctx, cancel := context.WithTimeout(baseCtx, 10*time.Second)
+		defer cancel()
+		out, err := tool.Execute(ctx, args)
+		return reviewDiffDoneMsg{label: label, diff: out, err: err}
+	})
+}
+
+func (m *model) handleReviewDiffDone(msg reviewDiffDoneMsg) tea.Cmd {
+	m.asyncOp = ""
+	if msg.err != nil {
+		m.appendError(msg.err.Error())
+		return nil
 	}
-	out = boundOutput(sanitizeOutput(out), 50*1024)
+	out := boundOutput(sanitizeOutput(msg.diff), 50*1024)
 	if strings.TrimSpace(out) == "" {
-		m.appendNotice("No diff to review for " + label)
-		return
+		m.appendNotice("No diff to review for " + msg.label)
+		return nil
 	}
-	m.addUserMessage("Review: " + label)
-	m.nextCmd = m.startTurnWithOptions(reviewPrompt(out), turnOptions{
+	m.addUserMessage("Review: " + msg.label)
+	return m.startTurnWithOptions(reviewPrompt(out), turnOptions{
 		ReadOnly:     true,
 		ApprovalMode: "plan",
 		SystemExtra:  "This is a read-only code review. Do not modify files or run mutating commands. Cite file:line and severity.",

@@ -3,6 +3,7 @@ package runtime
 import (
 	"bytes"
 	"context"
+	goruntime "runtime"
 	"strings"
 
 	"github.com/zhimoe/goru/internal/diff"
@@ -12,13 +13,20 @@ import (
 
 const defaultMaxDiffPreviewBytes = 256 << 10
 
+func sameWorkspacePath(a, b string) bool {
+	if goruntime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
 // SessionChanges returns finalized file snapshots for a session in the current workspace.
 func (r *Runtime) SessionChanges(ctx context.Context, sessionID, messageID string) ([]protocol.FileSnapshot, error) {
 	sess, err := r.Store.GetSession(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	if sess.Workspace != r.Config.Workspace {
+	if !sameWorkspacePath(sess.Workspace, r.Config.Workspace) {
 		return nil, store.ErrNotFound
 	}
 	snaps, err := r.Store.ListFileSnapshots(ctx, sessionID)
@@ -113,7 +121,7 @@ func (r *Runtime) PreviewRewind(ctx context.Context, sessionID, targetMsgID stri
 	if err != nil {
 		return protocol.RewindPreview{}, err
 	}
-	if sess.Workspace != r.Config.Workspace {
+	if !sameWorkspacePath(sess.Workspace, r.Config.Workspace) {
 		return protocol.RewindPreview{}, store.ErrNotFound
 	}
 	return r.Engine.PreviewRewind(ctx, sessionID, targetMsgID)

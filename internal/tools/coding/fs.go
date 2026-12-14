@@ -47,6 +47,25 @@ func preview(ws, path string) (string, error) {
 	return strings.ToValidUTF8(string(img.Data), "\uFFFD"), err
 }
 
+// normalizeEditCRLF adapts LF-normalized target/replacement text to CRLF files
+// when an exact match is not present, preserving the file's CRLF line endings.
+func normalizeEditCRLF(fileText, target, repl string) (string, string) {
+	if strings.Contains(fileText, target) {
+		return target, repl
+	}
+	if strings.Contains(fileText, "\r\n") && !strings.Contains(target, "\r\n") && strings.Contains(target, "\n") {
+		crlfTarget := strings.ReplaceAll(target, "\n", "\r\n")
+		if strings.Contains(fileText, crlfTarget) {
+			crlfRepl := repl
+			if !strings.Contains(crlfRepl, "\r\n") {
+				crlfRepl = strings.ReplaceAll(crlfRepl, "\n", "\r\n")
+			}
+			return crlfTarget, crlfRepl
+		}
+	}
+	return target, repl
+}
+
 func intArg(args map[string]any, key string, def int) int {
 	switch v := args[key].(type) {
 	case float64:
@@ -175,7 +194,7 @@ func RegisterFilesystem(reg *tools.Registry, opts Options) {
 				fmt.Fprintf(&b, "Hex preview (first %d of %d bytes): % x\n", len(previewBytes), len(data), previewBytes)
 			}
 			for i := start - 1; i < end; i++ {
-				fmt.Fprintf(&b, "%4d | %s\n", i+1, lines[i])
+				fmt.Fprintf(&b, "%4d | %s\n", i+1, strings.TrimSuffix(lines[i], "\r"))
 			}
 			return b.String(), nil
 		},
@@ -256,11 +275,12 @@ func RegisterFilesystem(reg *tools.Registry, opts Options) {
 				return ""
 			}
 			oldStr := oldBytes
+			matchTarget, matchRepl := normalizeEditCRLF(oldStr, target, repl)
 			var next string
 			if all {
-				next = strings.ReplaceAll(oldStr, target, repl)
+				next = strings.ReplaceAll(oldStr, matchTarget, matchRepl)
 			} else {
-				next = strings.Replace(oldStr, target, repl, 1)
+				next = strings.Replace(oldStr, matchTarget, matchRepl, 1)
 			}
 			return diff.Unified(p, oldStr, next)
 		},
@@ -280,14 +300,15 @@ func RegisterFilesystem(reg *tools.Registry, opts Options) {
 					return img, os.ErrNotExist
 				}
 				text := string(img.Data)
-				count := strings.Count(text, target)
+				matchTarget, matchRepl := normalizeEditCRLF(text, target, repl)
+				count := strings.Count(text, matchTarget)
 				if count == 0 {
 					return img, fmt.Errorf("target text not found in %s", p)
 				}
 				if count > 1 && !all {
 					return img, fmt.Errorf("target appears %d times in %s; provide more context or set replace_all=true", count, p)
 				}
-				img.Data = []byte(strings.Replace(text, target, repl, count))
+				img.Data = []byte(strings.Replace(text, matchTarget, matchRepl, count))
 				return img, nil
 			})
 			if err != nil {

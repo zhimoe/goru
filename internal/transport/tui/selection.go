@@ -151,7 +151,7 @@ func (m *model) selectedText() string {
 		if b.Len() > 0 {
 			b.WriteByte('\n')
 		}
-		b.WriteString(cellsText(content[line], from, to))
+		b.WriteString(strings.TrimRight(cellsText(content[line], from, to), " "))
 		if b.Len() > 1<<20 {
 			break
 		}

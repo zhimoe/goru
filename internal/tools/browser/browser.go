@@ -174,7 +174,11 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, ws string, allowPr
 				buf := proc.NewBoundedBuffer(0)
 				cmd.Stdout = buf
 				cmd.Stderr = buf
-				err = cmd.Run()
+				if err = cmd.Start(); err == nil {
+					_ = proc.AttachGroup(cmd)
+					err = cmd.Wait()
+					proc.ReleaseGroup(cmd)
+				}
 				out := buf.String()
 				if ctx.Err() != nil {
 					return "", ctx.Err()

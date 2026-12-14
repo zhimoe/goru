@@ -29,7 +29,7 @@ func (r *Runtime) QueueFollowUp(ctx context.Context, sessionID, text string, ima
 	if err != nil {
 		return protocol.QueuedPrompt{}, err
 	}
-	if sess.Workspace != r.Config.Workspace {
+	if !sameWorkspacePath(sess.Workspace, r.Config.Workspace) {
 		return protocol.QueuedPrompt{}, store.ErrNotFound
 	}
 	fq, ok := r.Store.(store.FollowUpQueue)

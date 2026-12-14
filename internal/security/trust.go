@@ -5,10 +5,19 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
 
 	"github.com/zhimoe/goru/internal/config"
 )
+
+func sameWorkspacePath(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+	}
+	return filepath.Clean(a) == filepath.Clean(b)
+}
 
 type trustFile struct {
 	TrustedWorkspaces []string `json:"trusted_workspaces"`
@@ -32,7 +41,9 @@ func IsWorkspaceTrusted(workspace string) bool {
 	if err := json.Unmarshal(data, &tf); err != nil {
 		return false
 	}
-	return slices.Contains(tf.TrustedWorkspaces, abs)
+	return slices.ContainsFunc(tf.TrustedWorkspaces, func(p string) bool {
+		return sameWorkspacePath(p, abs)
+	})
 }
 
 func loadTrustFile() (trustFile, error) {
@@ -100,7 +111,9 @@ func TrustWorkspace(workspace string) error {
 	if err != nil {
 		return err
 	}
-	if !slices.Contains(tf.TrustedWorkspaces, abs) {
+	if !slices.ContainsFunc(tf.TrustedWorkspaces, func(p string) bool {
+		return sameWorkspacePath(p, abs)
+	}) {
 		tf.TrustedWorkspaces = append(tf.TrustedWorkspaces, abs)
 		slices.Sort(tf.TrustedWorkspaces)
 	}
@@ -118,7 +131,7 @@ func UntrustWorkspace(workspace string) error {
 		return err
 	}
 	tf.TrustedWorkspaces = slices.DeleteFunc(tf.TrustedWorkspaces, func(p string) bool {
-		return p == abs
+		return sameWorkspacePath(p, abs)
 	})
 	return saveTrustFile(tf)
 }

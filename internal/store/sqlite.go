@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -122,6 +123,20 @@ type SQLiteStore struct {
 	workspace string
 }
 
+func sameWorkspace(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+func wsMatch(col string) string {
+	if runtime.GOOS == "windows" {
+		return "LOWER(" + col + ")=LOWER(?)"
+	}
+	return col + "=?"
+}
+
 // NewWorkspaceSQLite limits runtime queries to sessions belonging to one root.
 func NewWorkspaceSQLite(path, root string) (*SQLiteStore, error) {
 	if root == "" {
@@ -226,7 +241,7 @@ func (s *SQLiteStore) Close() error {
 }
 
 func (s *SQLiteStore) CreateSession(ctx context.Context, sess protocol.Session) error {
-	if s.workspace != "" && sess.Workspace != s.workspace {
+	if s.workspace != "" && !sameWorkspace(sess.Workspace, s.workspace) {
 		return ErrNotFound
 	}
 	_, err := s.db.ExecContext(ctx,
@@ -251,13 +266,13 @@ func (s *SQLiteStore) checkOwner(ctx context.Context, id string) error {
 func (s *SQLiteStore) GetSession(ctx context.Context, id string) (protocol.Session, error) {
 	row := s.db.QueryRowContext(ctx,
 		`SELECT id, title, workspace, provider, model, head_event_id, parent_session, agent_profile, permission_mode, created_at, updated_at
-		 FROM sessions WHERE id = ? AND (?='' OR workspace=?)`, id, s.workspace, s.workspace)
+		 FROM sessions WHERE id = ? AND (?='' OR `+wsMatch("workspace")+`)`, id, s.workspace, s.workspace)
 	return scanSession(row)
 }
 
 func (s *SQLiteStore) ListSessions(ctx context.Context, limit int) (out []protocol.Session, err error) {
 	query := `SELECT id, title, workspace, provider, model, head_event_id, parent_session, agent_profile, permission_mode, created_at, updated_at
-	          FROM sessions WHERE (?='' OR workspace=?) ORDER BY updated_at DESC`
+	          FROM sessions WHERE (?='' OR ` + wsMatch("workspace") + `) ORDER BY updated_at DESC`
 	args := []any{s.workspace, s.workspace}
 	if limit > 0 {
 		query += " LIMIT ?"
@@ -283,12 +298,12 @@ func (s *SQLiteStore) ListSessions(ctx context.Context, limit int) (out []protoc
 }
 
 func (s *SQLiteStore) UpdateSession(ctx context.Context, sess protocol.Session) error {
-	if s.workspace != "" && sess.Workspace != s.workspace {
+	if s.workspace != "" && !sameWorkspace(sess.Workspace, s.workspace) {
 		return ErrNotFound
 	}
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE sessions SET title=?, workspace=?, provider=?, model=?, head_event_id=?, parent_session=?, agent_profile=?, permission_mode=?, updated_at=?
-		 WHERE id=? AND workspace=?`,
+		 WHERE id=? AND `+wsMatch("workspace"),
 		sess.Title, sess.Workspace, sess.Provider, sess.Model,
 		sess.HeadEventID, sess.ParentSession, sess.AgentProfile, sess.PermissionMode,
 		sess.UpdatedAt.UTC().Format(time.RFC3339Nano), sess.ID, sess.Workspace,
@@ -308,10 +323,10 @@ func (s *SQLiteStore) UpdateSession(ctx context.Context, sess protocol.Session) 
 
 // Do not overwrite a head advanced by an in-flight turn.
 func (s *SQLiteStore) UpdateSessionMode(ctx context.Context, workspace, id, mode string) error {
-	if s.workspace != "" && s.workspace != workspace {
+	if s.workspace != "" && !sameWorkspace(s.workspace, workspace) {
 		return ErrNotFound
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE sessions SET permission_mode=?,updated_at=? WHERE id=? AND workspace=?`, mode, time.Now().UTC().Format(time.RFC3339Nano), id, workspace)
+	res, err := s.db.ExecContext(ctx, `UPDATE sessions SET permission_mode=?,updated_at=? WHERE id=? AND `+wsMatch("workspace"), mode, time.Now().UTC().Format(time.RFC3339Nano), id, workspace)
 	if err != nil {
 		return err
 	}
@@ -337,7 +352,7 @@ func (s *SQLiteStore) DeleteSession(ctx context.Context, id string) (err error) 
 	}()
 	if s.workspace != "" {
 		var found int
-		if err := tx.QueryRowContext(ctx, "SELECT 1 FROM sessions WHERE id=? AND workspace=?", id, s.workspace).Scan(&found); err != nil {
+		if err := tx.QueryRowContext(ctx, "SELECT 1 FROM sessions WHERE id=? AND "+wsMatch("workspace"), id, s.workspace).Scan(&found); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrNotFound
 			}
@@ -440,7 +455,7 @@ func (s *SQLiteStore) AppendMessage(ctx context.Context, msg protocol.Message) (
 func (s *SQLiteStore) GetMessage(ctx context.Context, id string) (protocol.Message, error) {
 	row := s.db.QueryRowContext(ctx,
 		`SELECT id, parent_id, session_id, role, content, thinking, images_json, tool_calls_json, tool_result_json, kind, metadata_json, created_at
-		 FROM messages WHERE id = ? AND (?='' OR session_id IN (SELECT id FROM sessions WHERE workspace=?))`, id, s.workspace, s.workspace)
+		 FROM messages WHERE id = ? AND (?='' OR session_id IN (SELECT id FROM sessions WHERE `+wsMatch("workspace")+`))`, id, s.workspace, s.workspace)
 	return scanMessage(row)
 }
 
@@ -712,7 +727,7 @@ func (s *SQLiteStore) AppendAudit(ctx context.Context, evt protocol.AuditEvent) 
 
 func (s *SQLiteStore) ListAudit(ctx context.Context, sessionID string, limit int) (out []protocol.AuditEvent, err error) {
 	query := `SELECT id, timestamp, session_id, turn_id, category, action, outcome, risk_level, actor, target, sandbox_mode, details_json
-	          FROM audit_events WHERE (?='' OR workspace=?)`
+	          FROM audit_events WHERE (?='' OR ` + wsMatch("workspace") + `)`
 	args := []any{s.workspace, s.workspace}
 	if sessionID != "" {
 		query += " AND session_id = ?"
@@ -869,7 +884,7 @@ func (s *SQLiteStore) SearchMessages(ctx context.Context, q string, limit int) (
 	}
 	query := `SELECT m.session_id, m.id, m.content, m.thinking, m.created_at
 	          FROM messages m JOIN sessions s ON m.session_id = s.id
-	          WHERE (?='' OR s.workspace=?)`
+	          WHERE (?='' OR ` + wsMatch("s.workspace") + `)`
 	args := []any{s.workspace, s.workspace}
 	if len([]rune(q)) >= 3 {
 		query += ` AND m.rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)`

@@ -40,6 +40,8 @@ class GoruSubprocessClient:
             stderr=None,
             cwd=cwd,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             bufsize=1,
         )
         self._on_approval = on_approval

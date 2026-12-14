@@ -179,3 +179,55 @@ func TestGitToolsOutsideGitRepo(t *testing.T) {
 		}
 	}
 }
+
+func TestEditFileCRLFCompatibility(t *testing.T) {
+	ws := t.TempDir()
+	target := filepath.Join(ws, "win.txt")
+	if err := os.WriteFile(target, []byte("line1\r\nline2\r\nline3\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reg := tools.NewRegistry()
+	RegisterFilesystem(reg, Options{Workspace: ws})
+
+	rf, _ := reg.Get("read_file")
+	out, err := rf.Execute(t.Context(), map[string]any{"path": "win.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "\r") {
+		t.Fatalf("read_file leaked CR bytes: %q", out)
+	}
+
+	ef, _ := reg.Get("edit_file")
+	if _, err := ef.Execute(t.Context(), map[string]any{
+		"path":        "win.txt",
+		"target":      "line1\nline2",
+		"replacement": "line1\nupdated",
+	}); err != nil {
+		t.Fatalf("edit_file failed on CRLF file with LF target: %v", err)
+	}
+	after, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != "line1\r\nupdated\r\nline3\r\n" {
+		t.Fatalf("CRLF not preserved: %q", string(after))
+	}
+}
+
+func TestGlobBackslashPattern(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, "src", "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "src", "sub", "a.go"), []byte("package sub"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reg := tools.NewRegistry()
+	RegisterSearch(reg, ws)
+	g, _ := reg.Get("glob")
+	out, err := g.Execute(t.Context(), map[string]any{"pattern": `src\**\*.go`})
+	if err != nil || !strings.Contains(out, "src/sub/a.go") {
+		t.Fatalf("glob backslash pattern failed: out=%q err=%v", out, err)
+	}
+}

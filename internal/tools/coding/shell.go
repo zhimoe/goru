@@ -7,7 +7,6 @@ import (
 	ws "github.com/zhimoe/goru/internal/workspace"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -172,20 +171,14 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 			timeout := time.Duration(timeoutSec) * mgr.second
 			bg, _ := args["background"].(bool)
 
-			shellBin, shellFlag := "sh", "-c"
-			if runtime.GOOS == "windows" {
-				shellBin, shellFlag = "cmd.exe", "/C"
-			}
-
 			if bg {
 				bgCtx, cancel := context.WithTimeout(context.Background(), timeout)
-				cmd, err := sb.Command(bgCtx, shellBin, shellFlag, command)
+				cmd, err := buildShellCommand(bgCtx, sb, command)
 				if err != nil {
 					cancel()
 					return "", err
 				}
 				cmd.Dir = cwd
-				proc.ConfigureGroup(cmd)
 				outBuf := proc.NewBoundedBuffer(mgr.outputLimit())
 				job := &bgJob{owner: tools.SessionID(ctx), id: uuid.New().String(), command: command, cmd: cmd, cancel: cancel, buf: outBuf, startedAt: time.Now().UTC()}
 				cmd.Stdout = outBuf
@@ -221,12 +214,11 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 
 			runCtx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
-			cmd, err := sb.Command(runCtx, shellBin, shellFlag, command)
+			cmd, err := buildShellCommand(runCtx, sb, command)
 			if err != nil {
 				return "", err
 			}
 			cmd.Dir = cwd
-			proc.ConfigureGroup(cmd)
 			outBuf := proc.NewBoundedBuffer(mgr.outputLimit())
 			cmd.Stdout = outBuf
 			cmd.Stderr = outBuf

@@ -46,7 +46,11 @@ func RegisterGitAndPlan(reg *tools.Registry, opts Options) {
 		buf := proc.NewBoundedBuffer(0)
 		cmd.Stdout = buf
 		cmd.Stderr = buf
-		err = cmd.Run()
+		if err = cmd.Start(); err == nil {
+			_ = proc.AttachGroup(cmd)
+			err = cmd.Wait()
+			proc.ReleaseGroup(cmd)
+		}
 		out := buf.String()
 		if err != nil {
 			return "", fmt.Errorf("git %s: %v\n%s", strings.Join(args, " "), err, out)

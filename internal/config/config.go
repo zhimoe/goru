@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -471,7 +472,11 @@ func checkWorkspace(value, root, source string) error {
 		return nil
 	}
 	abs, err := filepath.Abs(value)
-	if err != nil || abs != root {
+	same := abs == root
+	if runtime.GOOS == "windows" {
+		same = strings.EqualFold(abs, root)
+	}
+	if err != nil || !same {
 		return fmt.Errorf("%s: workspace %q conflicts with %q; select the root with --workspace", source, value, root)
 	}
 	return nil
@@ -539,7 +544,7 @@ func (c *Config) ActiveProfile(providerName string) (string, ProviderProfile) {
 	}
 }
 
-// ExpandHome replaces a leading "~/" with the user's home directory.
+// ExpandHome replaces a leading "~/" or "~\" with the user's home directory.
 func ExpandHome(p string) string {
 	if p == "~" {
 		if h, err := os.UserHomeDir(); err == nil {
@@ -548,6 +553,11 @@ func ExpandHome(p string) string {
 		return p
 	}
 	if rest, ok := strings.CutPrefix(p, "~/"); ok {
+		if h, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(h, rest)
+		}
+	}
+	if rest, ok := strings.CutPrefix(p, `~\`); ok {
 		if h, err := os.UserHomeDir(); err == nil {
 			return filepath.Join(h, rest)
 		}

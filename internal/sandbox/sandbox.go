@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/zhimoe/goru/internal/config"
@@ -28,6 +29,7 @@ type Sandbox struct {
 	Cfg       config.SandboxConfig
 	Workspace string
 	detectFn  func() Status // optional override for testing
+	warnOnce  sync.Once
 }
 
 func New(workspace string, cfg config.SandboxConfig) *Sandbox {
@@ -107,7 +109,14 @@ func (s *Sandbox) Command(ctx context.Context, name string, args ...string) (*ex
 
 func Environment() []string {
 	env := []string{}
-	for _, k := range []string{"PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TMP", "TEMP", "SystemRoot", "COMSPEC", "PATHEXT", "USERPROFILE", "WINDIR"} {
+	keys := []string{
+		"PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TMP", "TEMP",
+		"SystemRoot", "SystemDrive", "COMSPEC", "PATHEXT", "USERPROFILE", "WINDIR",
+		"LOCALAPPDATA", "APPDATA", "ProgramFiles", "ProgramFiles(x86)", "CommonProgramFiles", "ProgramData",
+		"HOMEDRIVE", "HOMEPATH", "PSModulePath",
+		"GOPATH", "GOCACHE", "GOMODCACHE",
+	}
+	for _, k := range keys {
 		if v, ok := os.LookupEnv(k); ok {
 			env = append(env, k+"="+v)
 		}
@@ -132,7 +141,9 @@ func (s *Sandbox) command(ctx context.Context, name string, args ...string) (*ex
 		if s.Cfg.Require && st.OS != "windows" {
 			return nil, fmt.Errorf("sandbox required (mode=%s) but no OS sandbox backend available on %s", mode, st.OS)
 		}
-		slog.Warn("running without requested sandbox", "mode", mode, "os", st.OS)
+		s.warnOnce.Do(func() {
+			slog.Warn("running without requested sandbox", "mode", mode, "os", st.OS)
+		})
 		return exec.CommandContext(ctx, name, args...), nil
 	}
 

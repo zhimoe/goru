@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -24,6 +25,7 @@ type menuItem struct {
 	value     string
 	desc      string
 	directory bool
+	fullPath  bool
 }
 
 var skippedDirs = map[string]bool{
@@ -93,16 +95,30 @@ func (m *model) completeFile(item menuItem) {
 	}
 	runes := []rune(lines[row])
 	quoted := at+1 < len(runes) && runes[at+1] == '"'
-	// Keep the typed directory prefix (e.g. "src/") and replace only the base.
-	base := partial
-	if idx := strings.LastIndex(base, "/"); idx >= 0 {
-		base = base[idx+1:]
+	normPartial := strings.ReplaceAll(partial, "\\", "/")
+	dirPart, base := "", normPartial
+	if idx := strings.LastIndex(normPartial, "/"); idx >= 0 {
+		dirPart, base = normPartial[:idx+1], normPartial[idx+1:]
 	}
-	for range utf8.RuneCountInString(base) {
+	fullVal := item.value
+	if !item.fullPath {
+		fullVal = dirPart + item.value
+	}
+	hasSpace := strings.ContainsAny(fullVal, " \t")
+
+	// Replace the entire partial when completing a recursive fullPath match,
+	// normalizing Windows backslashes, or adding an opening quote around a
+	// space-containing path inside a subdirectory.
+	replaceAll := item.fullPath || strings.Contains(partial, "\\") || (!quoted && hasSpace && dirPart != "")
+	backspaces := utf8.RuneCountInString(base)
+	insert := item.value
+	if replaceAll {
+		backspaces = utf8.RuneCountInString(partial)
+		insert = fullVal
+	}
+	for range backspaces {
 		m.input, _ = m.input.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
 	}
-	insert := item.value
-	hasSpace := strings.ContainsAny(insert, " \t")
 	switch {
 	case item.directory:
 		if quoted {
@@ -194,6 +210,68 @@ func completeFiles(root, partial string) []menuItem {
 			score: score,
 		})
 	}
+
+	// For a non-empty root query without a slash, also search subdirectories
+	// recursively so users can type `@main` and find `src/main.go`.
+	if dirPart == "" && needle != "" && len(matches) < 12 {
+		seen := make(map[string]bool, len(matches))
+		for _, m := range matches {
+			seen[m.item.value] = true
+		}
+		visited := 0
+		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			relPath, err := filepath.Rel(root, p)
+			if err != nil || relPath == "." {
+				return nil
+			}
+			slash := filepath.ToSlash(relPath)
+			depth := strings.Count(slash, "/")
+			name := d.Name()
+			if !showHidden && strings.HasPrefix(name, ".") {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if d.IsDir() {
+				if skippedDirs[name] || depth >= 4 {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			visited++
+			if visited > 1000 {
+				return fs.SkipAll
+			}
+			if depth == 0 || seen[slash] {
+				return nil
+			}
+			lowerName := strings.ToLower(name)
+			lowerPath := strings.ToLower(slash)
+			score := -1
+			switch {
+			case strings.HasPrefix(lowerName, needle):
+				score = 2
+			case strings.Contains(lowerName, needle):
+				score = 3
+			case strings.Contains(lowerPath, needle):
+				score = 4
+			}
+			if score < 0 {
+				return nil
+			}
+			seen[slash] = true
+			matches = append(matches, match{
+				item:  menuItem{label: slash, value: slash, desc: "file", fullPath: true},
+				score: score,
+			})
+			return nil
+		})
+	}
+
 	sort.SliceStable(matches, func(i, j int) bool {
 		if matches[i].score != matches[j].score {
 			return matches[i].score < matches[j].score
@@ -203,8 +281,8 @@ func completeFiles(root, partial string) []menuItem {
 		}
 		return strings.ToLower(matches[i].item.label) < strings.ToLower(matches[j].item.label)
 	})
-	if len(matches) > 8 {
-		matches = matches[:8]
+	if len(matches) > 12 {
+		matches = matches[:12]
 	}
 	items := make([]menuItem, 0, len(matches))
 	for _, m := range matches {

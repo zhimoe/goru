@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -245,7 +247,11 @@ func (e *Engine) Running(sessionID string) bool {
 func (e *Engine) EnsureSession(ctx context.Context, sessionID, title, parentSession, agentProfile string) (protocol.Session, error) {
 	if sessionID != "" {
 		if s, err := e.store.GetSession(ctx, sessionID); err == nil {
-			if s.Workspace != e.cfg.Workspace {
+			sameWS := s.Workspace == e.cfg.Workspace
+			if runtime.GOOS == "windows" {
+				sameWS = strings.EqualFold(s.Workspace, e.cfg.Workspace)
+			}
+			if !sameWS {
 				return protocol.Session{}, store.ErrNotFound
 			}
 			if s.PermissionMode != "" {
