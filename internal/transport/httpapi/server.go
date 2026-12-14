@@ -18,6 +18,7 @@ import (
 	"github.com/zhimoe/goru/internal/core/sessionbus"
 	"github.com/zhimoe/goru/internal/protocol"
 	"github.com/zhimoe/goru/internal/store"
+	"github.com/zhimoe/goru/internal/version"
 )
 
 //go:embed webui.html
@@ -138,7 +139,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "version": "2.0.0"})
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "version": version.Version})
 	})
 
 	if s.enableWebUI {

@@ -16,6 +16,7 @@ import (
 	"github.com/zhimoe/goru/internal/core/engine"
 	"github.com/zhimoe/goru/internal/core/runtime"
 	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/goru/internal/version"
 )
 
 type rpcFrame struct {
@@ -154,7 +155,7 @@ func (s *Server) handle(ctx context.Context, req rpcFrame) {
 			"protocolVersion": protoVer,
 			"agentInfo": map[string]any{
 				"name":    "goru",
-				"version": "2.0.0",
+				"version": version.Version,
 			},
 			"agentCapabilities": map[string]any{
 				"loadSession": true,

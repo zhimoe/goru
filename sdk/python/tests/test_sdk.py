@@ -10,7 +10,7 @@ class TestGoruSubprocessSDK(unittest.TestCase):
         with GoruSubprocessClient(binary=binary, extra_args=["--no-session", "--no-mcp"]) as client:
             info = client.initialize()
             self.assertEqual(info["name"], "goru")
-            self.assertEqual(info["version"], "2.0.0")
+            self.assertEqual(info["version"], "2.0.2")
 
             sess = client.create_session("python-sdk-test")
             self.assertTrue(sess["id"])

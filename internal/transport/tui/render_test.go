@@ -68,7 +68,7 @@ func TestModelViewFitsAndShowsBanner(t *testing.T) {
 	lines := assertFrameWidth(t, m)
 	plain := xansi.Strip(strings.Join(lines, "\n"))
 	for _, want := range []string{
-		"◈ goru", "v2.0.0", "Model", "deepseek/deepseek-flash", "Resources", "Shortcuts",
+		"◈ goru", "v2.0.2", "Model", "deepseek/deepseek-flash", "Resources", "Shortcuts",
 		"/help · /login", "Ask anything", "fixture-key",
 	} {
 		if want == "fixture-key" {
