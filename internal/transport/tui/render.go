@@ -211,11 +211,19 @@ func lastRunes(s string, n int) string {
 // ---------------------------------------------------------------------------
 // Banner
 
+const (
+	bannerLabelWidth = 10
+	bannerShortcuts  = "/help · /login · /model · Tab complete · Ctrl+O expand · Esc stop"
+)
+
 func buildBanner(rt *runtime.Runtime, sessionID string, width int) []string {
 	if rt == nil {
 		return nil
 	}
-	bw := min(max(8, width), 76)
+	// Keep the shortcuts row on a single line (like niya) instead of wrapping
+	// it under the label column. The banner grows to fit that row when the
+	// terminal is wide enough, and never exceeds the terminal width.
+	bw := min(max(8, width), max(76, 4+bannerLabelWidth+lipgloss.Width(bannerShortcuts)))
 	rule := bannerRuleStyle.Render(strings.Repeat("─", bw))
 	title := brandStyle.Render("◈ goru") + textStyle.Render(" · v"+versionString())
 	const slogan = "Go-native agent kernel"
@@ -283,7 +291,7 @@ func buildBanner(rt *runtime.Runtime, sessionID string, width int) []string {
 	}
 	out = append(out, bannerRow("Model", modelText, bw, modelStyle)...)
 	out = append(out, bannerRow("Resources", strings.Join(resources, " · "), bw, mutedStyle)...)
-	out = append(out, bannerRow("Shortcuts", "/help · /login · /model · Tab complete · Ctrl+O expand · Esc stop", bw, mutedStyle)...)
+	out = append(out, bannerRowNoWrap("Shortcuts", bannerShortcuts, bw, mutedStyle)...)
 	out = append(out, rule)
 	out = append(out, "")
 
@@ -296,15 +304,14 @@ func buildBanner(rt *runtime.Runtime, sessionID string, width int) []string {
 }
 
 func bannerRow(label, value string, width int, style lipgloss.Style) []string {
-	const labelWidth = 11
-	if width-labelWidth-4 >= 20 {
-		lines := wrapCells(value, width-labelWidth-4)
+	if width-bannerLabelWidth-4 >= 20 {
+		lines := wrapCells(value, width-bannerLabelWidth-4)
 		out := make([]string, 0, len(lines))
 		for i, line := range lines {
 			if i == 0 {
-				out = append(out, "    "+dimStyle.Render(padCells(label, labelWidth))+style.Render(line))
+				out = append(out, "    "+dimStyle.Render(padCells(label, bannerLabelWidth))+style.Render(line))
 			} else {
-				out = append(out, spaces(4+labelWidth)+style.Render(line))
+				out = append(out, spaces(4+bannerLabelWidth)+style.Render(line))
 			}
 		}
 		return out
@@ -314,6 +321,18 @@ func bannerRow(label, value string, width int, style lipgloss.Style) []string {
 		out = append(out, "      "+style.Render(line))
 	}
 	return out
+}
+
+// bannerRowNoWrap renders a banner row on exactly one line. Narrow terminals
+// truncate the value instead of wrapping it, so labels and their values stay
+// associated on the same terminal row.
+func bannerRowNoWrap(label, value string, width int, style lipgloss.Style) []string {
+	if width-bannerLabelWidth-4 >= 20 {
+		value = truncateCells(value, width-bannerLabelWidth-4)
+		return []string{"    " + dimStyle.Render(padCells(label, bannerLabelWidth)) + style.Render(value)}
+	}
+	value = truncateCells(value, max(6, width-lipgloss.Width(label)-6))
+	return []string{"    " + dimStyle.Render(label) + " " + style.Render(value)}
 }
 
 func bannerDiagnostics(rt *runtime.Runtime) []string {

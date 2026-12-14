@@ -41,6 +41,37 @@ func TestHighlightCellsPreservesANSI(t *testing.T) {
 	}
 }
 
+func TestCopyToastIsTransientAndNotTranscript(t *testing.T) {
+	m, _ := newTestModel(t, "fixture-key")
+	before := len(m.entries)
+	m.Update(copiedMsg{chars: 12})
+	if len(m.entries) != before {
+		t.Fatalf("copy notice entered the transcript: %+v", m.entries[before:])
+	}
+	if m.toast != "Copied 12 chars to clipboard" {
+		t.Fatalf("toast = %q", m.toast)
+	}
+	view := xansi.Strip(m.View().Content)
+	if !strings.Contains(view, "Copied 12 chars to clipboard") {
+		t.Fatalf("toast missing from view:\n%s", view)
+	}
+
+	stale := m.toastID
+	m.showToast("second toast", false)
+	m.Update(toastExpiredMsg{id: stale})
+	if m.toast != "second toast" {
+		t.Fatalf("stale toast timer cleared a newer toast: %q", m.toast)
+	}
+
+	m.Update(toastExpiredMsg{id: m.toastID})
+	if m.toast != "" {
+		t.Fatalf("toast did not expire: %q", m.toast)
+	}
+	if view := xansi.Strip(m.View().Content); strings.Contains(view, "second toast") {
+		t.Fatalf("expired toast still rendered:\n%s", view)
+	}
+}
+
 func TestMouseDragSelectionCopy(t *testing.T) {
 	m, _ := newTestModel(t, "fixture-key")
 	m.width, m.height = 60, 20

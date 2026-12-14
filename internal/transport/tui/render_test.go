@@ -83,6 +83,32 @@ func TestModelViewFitsAndShowsBanner(t *testing.T) {
 	}
 }
 
+func TestBannerShortcutsStayOnOneLine(t *testing.T) {
+	m, rt := newTestModel(t, "fixture-key")
+	for _, width := range []int{99, 79, 76, 60, 40} {
+		lines := buildBanner(rt, m.sessionID, width)
+		shortcutRows := 0
+		for _, line := range lines {
+			plain := xansi.Strip(line)
+			if strings.Contains(plain, "Shortcuts") {
+				shortcutRows++
+				continue
+			}
+			trimmed := strings.TrimSpace(plain)
+			if strings.HasPrefix(trimmed, "expand") || strings.HasPrefix(trimmed, "Esc stop") {
+				t.Fatalf("width %d: shortcuts wrapped onto a second row: %q", width, trimmed)
+			}
+		}
+		if shortcutRows != 1 {
+			t.Fatalf("width %d: rendered %d Shortcuts rows, want 1", width, shortcutRows)
+		}
+	}
+	plain := xansi.Strip(strings.Join(buildBanner(rt, m.sessionID, 79), "\n"))
+	if !strings.Contains(plain, bannerShortcuts) {
+		t.Fatalf("width 79 did not render the full shortcuts row:\n%s", plain)
+	}
+}
+
 func TestModelViewNarrowTerminals(t *testing.T) {
 	m, _ := newTestModel(t, "fixture-key")
 	m.addUserMessage("a long prompt with 中文🙂 that wraps on small screens")

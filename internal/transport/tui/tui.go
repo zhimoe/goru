@@ -51,6 +51,7 @@ type asyncCmdDoneMsg struct {
 	refreshView bool
 }
 type tickMsg time.Time
+type toastExpiredMsg struct{ id int }
 type clipboardImageMsg struct {
 	img protocol.ImageAttachment
 	err error
@@ -115,6 +116,10 @@ type model struct {
 
 	bannerDirty bool
 	bannerWidth int
+
+	toast        string
+	toastWarning bool
+	toastID      int
 
 	streamBuf      strings.Builder
 	thinkBuf       strings.Builder
@@ -550,6 +555,26 @@ func (m *model) appendError(text string) {
 	m.appendEntry(entry{kind: entryError, text: sanitizeOutput(text)})
 }
 
+const toastDuration = 2 * time.Second
+
+// showToast displays a transient message in the status row above the input.
+// Unlike appendNotice it never becomes part of the transcript.
+func (m *model) showToast(text string, warning bool) tea.Cmd {
+	m.toast = sanitizeOutput(text)
+	m.toastWarning = warning
+	m.toastID++
+	id := m.toastID
+	return tea.Tick(toastDuration, func(time.Time) tea.Msg { return toastExpiredMsg{id: id} })
+}
+
+func (m *model) expireToast(id int) {
+	if id != m.toastID {
+		return
+	}
+	m.toast = ""
+	m.toastWarning = false
+}
+
 func (m *model) addUserMessage(text string) {
 	m.selection = nil
 	m.entries = append(m.entries, entry{kind: entryUser, text: text})
@@ -677,9 +702,12 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.tick()
 
-	case copiedMsg:
-		m.appendNotice(copyNotice(msg))
+	case toastExpiredMsg:
+		m.expireToast(msg.id)
 		return m, nil
+
+	case copiedMsg:
+		return m, m.showToast(copyNotice(msg), msg.chars == 0)
 
 	case clipboardImageMsg:
 		m.clipboardReading = false
@@ -1951,6 +1979,27 @@ func (m *model) View() tea.View {
 }
 
 func (m *model) statusLine(width int) string {
+	base := m.baseStatusLine(width)
+	if m.toast == "" {
+		return base
+	}
+	badge := successStyle.Render("✓ " + m.toast)
+	if m.toastWarning {
+		badge = warningStyle.Render("! " + m.toast)
+	}
+	if base == "" {
+		return fitLine("  "+badge, width)
+	}
+	combined := base + mutedStyle.Render(" · ") + badge
+	if lipgloss.Width(combined) <= width {
+		return combined
+	}
+	// Keep the transient toast readable instead of letting a long running
+	// status swallow it; it disappears on its own shortly.
+	return fitLine("  "+badge, width)
+}
+
+func (m *model) baseStatusLine(width int) string {
 	if m.pendingApproval != nil {
 		if m.approvalFeedbacking {
 			return fitLine("  "+brandStyle.Render("? ")+textStyle.Render("Type denial feedback below")+mutedStyle.Render(" · Enter send · Esc back"), width)

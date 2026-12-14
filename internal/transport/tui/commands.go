@@ -270,7 +270,7 @@ func (m *model) cmdCopy(arg string) {
 	}
 	text = strings.TrimSpace(text)
 	if text == "" {
-		m.appendNotice("Nothing to copy")
+		m.nextCmd = m.showToast("Nothing to copy", true)
 		return
 	}
 	if len(text) > 1<<20 {

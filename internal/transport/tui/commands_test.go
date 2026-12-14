@@ -99,8 +99,14 @@ func TestCmdCopyCodeAndTools(t *testing.T) {
 	}
 	m.entries = nil
 	m.cmdCopy("")
-	if m.nextCmd != nil {
-		t.Fatal("empty copy scheduled a command")
+	if m.nextCmd == nil {
+		t.Fatal("empty copy should schedule a toast expiry command")
+	}
+	if len(m.entries) != 0 {
+		t.Fatalf("empty copy entered the transcript: %+v", m.entries)
+	}
+	if m.toast != "Nothing to copy" {
+		t.Fatalf("empty copy toast = %q", m.toast)
 	}
 
 	m.cmdTools("")
