@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -119,12 +120,32 @@ func TestCtrlCClearsDraftAndApprovalFeedback(t *testing.T) {
 	m, _ := newTestModel(t, "fixture-key")
 	m.input.SetValue("draft text")
 	_, cmd := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
-	if cmd != nil || m.input.Value() != "" {
-		t.Fatalf("first Ctrl+C should clear draft without quitting: cmd=%v val=%q", cmd, m.input.Value())
+	if m.input.Value() != "" {
+		t.Fatalf("first Ctrl+C should clear the draft: %q", m.input.Value())
+	}
+	if cmd == nil || m.toast == "" || m.quitArmedAt.IsZero() {
+		t.Fatalf("first Ctrl+C should arm quit with a toast: cmd=%v toast=%q", cmd, m.toast)
 	}
 	_, cmd = m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 	if cmd == nil {
 		t.Fatal("second Ctrl+C on empty input should quit")
+	}
+	if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Fatal("second Ctrl+C did not schedule tea.Quit")
+	}
+
+	// Even with an empty input the first Ctrl+C must only arm quitting.
+	empty, _ := newTestModel(t, "fixture-key")
+	_, cmd = empty.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	if cmd == nil || empty.quitArmedAt.IsZero() {
+		t.Fatalf("first Ctrl+C on empty input quit immediately: cmd=%v", cmd)
+	}
+	_, cmd = empty.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	if cmd == nil {
+		t.Fatal("second Ctrl+C on empty input did not schedule a command")
+	}
+	if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Fatal("second Ctrl+C on empty input did not quit")
 	}
 
 	// Approval modal renders reason and supports [f] deny with feedback.
@@ -196,5 +217,44 @@ func TestBackslashEnterInsertsNewline(t *testing.T) {
 	}
 	if got := m.input.Value(); got != "first\n" {
 		t.Fatalf("backslash continuation value = %q, want %q", got, "first\n")
+	}
+}
+
+func TestEnterBlockedDuringAsyncOp(t *testing.T) {
+	m, _ := newTestModel(t, "fixture-key")
+	m.asyncOp = "Compacting conversation"
+	m.input.SetValue("hello")
+	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("expected a wait toast while an async operation is active")
+	}
+	if m.busy {
+		t.Fatal("turn started while an async operation was active")
+	}
+	if got := m.input.Value(); got != "hello" {
+		t.Fatalf("input was cleared while the async operation was active: %q", got)
+	}
+	if !strings.Contains(m.toast, "Wait for") {
+		t.Fatalf("wait toast = %q", m.toast)
+	}
+}
+
+func TestEscCancelsAsyncOp(t *testing.T) {
+	m, _ := newTestModel(t, "fixture-key")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.asyncOp = "Reloading extensions"
+	m.asyncCancel = cancel
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	select {
+	case <-ctx.Done():
+	default:
+		t.Fatal("Esc did not cancel the async operation")
+	}
+	if !m.asyncCancelled {
+		t.Fatal("async cancellation was not recorded")
+	}
+	if !strings.Contains(m.toast, "Cancelling") {
+		t.Fatalf("cancel toast = %q", m.toast)
 	}
 }

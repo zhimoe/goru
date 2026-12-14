@@ -20,8 +20,8 @@ func (m *model) cmdSearch(arg string) {
 		m.appendError("Usage: /search <query>")
 		return
 	}
-	if m.busy {
-		m.appendError("Finish or cancel the current turn before searching")
+	if m.busy || m.asyncOp != "" {
+		m.appendError("Finish or cancel the current operation before searching")
 		return
 	}
 	msgs, err := m.rt.Store.ListBranch(m.ctx, m.sessionID, "")

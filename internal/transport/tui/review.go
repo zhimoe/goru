@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -38,11 +39,8 @@ func (m *model) cmdReview(arg string) {
 		m.appendError("git_diff tool is not available")
 		return
 	}
-	m.asyncOp = "Loading diff for " + label
-	m.turnStarted = time.Now()
-	baseCtx := m.ctx
-	m.nextCmd = tea.Batch(m.tick(), func() tea.Msg {
-		ctx, cancel := context.WithTimeout(baseCtx, 10*time.Second)
+	m.nextCmd = m.startAsync("Loading diff for "+label, func(parent context.Context) tea.Msg {
+		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 		defer cancel()
 		out, err := tool.Execute(ctx, args)
 		return reviewDiffDoneMsg{label: label, diff: out, err: err}
@@ -50,15 +48,19 @@ func (m *model) cmdReview(arg string) {
 }
 
 func (m *model) handleReviewDiffDone(msg reviewDiffDoneMsg) tea.Cmd {
-	m.asyncOp = ""
+	label, cancelled := m.asyncOp, m.asyncCancelled
+	m.finishAsync()
+	m.asyncCancelled = false
 	if msg.err != nil {
+		if cancelled || errors.Is(msg.err, context.Canceled) {
+			return m.showToast("Cancelled "+label, true)
+		}
 		m.appendError(msg.err.Error())
 		return nil
 	}
 	out := boundOutput(sanitizeOutput(msg.diff), 50*1024)
 	if strings.TrimSpace(out) == "" {
-		m.appendNotice("No diff to review for " + msg.label)
-		return nil
+		return m.showToast("No diff to review for "+msg.label, true)
 	}
 	m.addUserMessage("Review: " + msg.label)
 	return m.startTurnWithOptions(reviewPrompt(out), turnOptions{

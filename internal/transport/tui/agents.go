@@ -46,7 +46,7 @@ func (m *model) cmdAgents(arg string) {
 			m.appendError(err.Error())
 			return
 		}
-		m.appendNotice("Started follow-up for " + id)
+		m.nextCmd = m.showToast("Started follow-up for "+id, false)
 	case "answer":
 		if len(fields) < 4 {
 			m.appendError("Usage: /agents answer <id> <question-id> <answer>")
@@ -56,7 +56,7 @@ func (m *model) cmdAgents(arg string) {
 			m.appendError(err.Error())
 			return
 		}
-		m.appendNotice("Answered " + id)
+		m.nextCmd = m.showToast("Answered "+id, false)
 	case "wait":
 		seconds := 30
 		if len(fields) == 3 {
@@ -87,7 +87,7 @@ func (m *model) cmdAgents(arg string) {
 			m.appendError("Usage: /agents stop <id>")
 			return
 		}
-		m.stopAgent(id)
+		m.nextCmd = m.stopAgent(id)
 	case "steer":
 		if id == "" || instruction == "" {
 			m.appendError("Usage: /agents steer <id> <instruction>")
@@ -97,7 +97,7 @@ func (m *model) cmdAgents(arg string) {
 			m.appendError(err.Error())
 			return
 		}
-		m.appendNotice("Steered agent " + shortID(id))
+		m.nextCmd = m.showToast("Steered agent "+shortID(id), false)
 	default:
 		m.appendError("Usage: /agents [list|report|wait|send|answer|stop|steer]")
 	}
@@ -135,7 +135,7 @@ func (m *model) pickAgents() {
 		case "report":
 			m.showAgentReport(action.id)
 		case "stop":
-			m.stopAgent(action.id)
+			return m.stopAgent(action.id)
 		}
 		return nil
 	})
@@ -192,17 +192,16 @@ func (m *model) showAgentResult(info runtime.AgentSnapshot, err error) {
 	m.appendEntry(entry{kind: entryRaw, lines: lines})
 }
 
-func (m *model) stopAgent(id string) {
+func (m *model) stopAgent(id string) tea.Cmd {
 	stopped, err := m.rt.StopAgent(m.ctx, m.sessionID, id)
 	if err != nil {
 		m.appendError(err.Error())
-		return
+		return nil
 	}
 	if !stopped {
-		m.appendNotice("Agent " + shortID(id) + " is not running")
-		return
+		return m.showToast("Agent "+shortID(id)+" is not running", true)
 	}
-	m.appendNotice("Stopped agent " + shortID(id))
+	return m.showToast("Stopped agent "+shortID(id), false)
 }
 
 func (m *model) agentInfo(sess protocol.Session) runtime.AgentSnapshot {

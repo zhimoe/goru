@@ -14,8 +14,8 @@ import (
 )
 
 func (m *model) cmdExport(arg string) {
-	if m.busy {
-		m.appendError("Finish or cancel the current turn before exporting")
+	if m.busy || m.asyncOp != "" {
+		m.appendError("Finish or cancel the current operation before exporting")
 		return
 	}
 	sess, err := m.rt.Store.GetSession(m.ctx, m.sessionID)
@@ -76,7 +76,7 @@ func (m *model) cmdExport(arg string) {
 		m.appendError(err.Error())
 		return
 	}
-	m.appendNotice(fmt.Sprintf("Exported %d bytes to %s (may contain sensitive session data)", len(data), rel))
+	m.nextCmd = m.showToast(fmt.Sprintf("Exported %d bytes to %s · may contain sensitive data", len(data), rel), false)
 }
 
 func exportMarkdown(sess protocol.Session, msgs []protocol.Message) string {

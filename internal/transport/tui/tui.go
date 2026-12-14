@@ -3,6 +3,7 @@ package tui
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	goruntime "runtime"
@@ -51,7 +52,6 @@ type asyncCmdDoneMsg struct {
 	refreshView bool
 }
 type tickMsg time.Time
-type toastExpiredMsg struct{ id int }
 type clipboardImageMsg struct {
 	img protocol.ImageAttachment
 	err error
@@ -119,7 +119,11 @@ type model struct {
 
 	toast        string
 	toastWarning bool
-	toastID      int
+	toastUntil   time.Time
+	quitArmedAt  time.Time
+
+	asyncCancel    context.CancelFunc
+	asyncCancelled bool
 
 	streamBuf      strings.Builder
 	thinkBuf       strings.Builder
@@ -558,21 +562,51 @@ func (m *model) appendError(text string) {
 const toastDuration = 2 * time.Second
 
 // showToast displays a transient message in the status row above the input.
-// Unlike appendNotice it never becomes part of the transcript.
+// Unlike appendNotice it never becomes part of the transcript. Expiry is
+// driven by the shared tick loop so a dropped command cannot leave it stuck.
 func (m *model) showToast(text string, warning bool) tea.Cmd {
-	m.toast = sanitizeOutput(text)
+	m.toast = oneLine(sanitizeOutput(text))
 	m.toastWarning = warning
-	m.toastID++
-	id := m.toastID
-	return tea.Tick(toastDuration, func(time.Time) tea.Msg { return toastExpiredMsg{id: id} })
+	m.toastUntil = time.Now().Add(toastDuration)
+	return m.tick()
 }
 
-func (m *model) expireToast(id int) {
-	if id != m.toastID {
+func (m *model) clearExpiredToast(now time.Time) {
+	if m.toast == "" || now.Before(m.toastUntil) {
 		return
 	}
 	m.toast = ""
 	m.toastWarning = false
+}
+
+func (m *model) startAsync(label string, run func(context.Context) tea.Msg) tea.Cmd {
+	ctx, cancel := context.WithCancel(m.ctx)
+	m.asyncCancel = cancel
+	m.asyncCancelled = false
+	m.asyncOp = label
+	m.turnStarted = time.Now()
+	return tea.Batch(m.tick(), func() tea.Msg { return run(ctx) })
+}
+
+func (m *model) finishAsync() {
+	if m.asyncCancel != nil {
+		m.asyncCancel()
+		m.asyncCancel = nil
+	}
+	m.asyncOp = ""
+}
+
+func (m *model) cancelAsync() tea.Cmd {
+	label := m.asyncOp
+	if label == "" {
+		return nil
+	}
+	if m.asyncCancel != nil {
+		m.asyncCancel()
+		m.asyncCancel = nil
+	}
+	m.asyncCancelled = true
+	return m.showToast("Cancelling "+label, true)
 }
 
 func (m *model) addUserMessage(text string) {
@@ -595,18 +629,23 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case asyncCmdDoneMsg:
-		m.asyncOp = ""
+		label, cancelled := m.asyncOp, m.asyncCancelled
+		m.finishAsync()
+		m.asyncCancelled = false
 		if msg.err != nil {
+			if cancelled || errors.Is(msg.err, context.Canceled) {
+				return m, m.showToast("Cancelled "+label, true)
+			}
 			m.appendError(msg.err.Error())
-		} else {
-			if msg.refreshView {
-				m.refreshBanner()
-				m.invalidateEntries()
-				m.refreshGitBranch(true)
-			}
-			if msg.notice != "" {
-				m.appendNotice(msg.notice)
-			}
+			return m, nil
+		}
+		if msg.refreshView {
+			m.refreshBanner()
+			m.invalidateEntries()
+			m.refreshGitBranch(true)
+		}
+		if msg.notice != "" {
+			return m, m.showToast(msg.notice, false)
 		}
 		return m, nil
 
@@ -692,7 +731,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, waitEvent(m.ctx, m.evCh)
 
 	case tickMsg:
-		if !m.busy && m.shellCancel == nil && m.asyncOp == "" {
+		m.clearExpiredToast(time.Now())
+		if !m.busy && m.shellCancel == nil && m.asyncOp == "" && m.toast == "" {
 			return m, nil
 		}
 		if m.streamPending && time.Since(m.lastStreamDraw) >= 80*time.Millisecond {
@@ -702,24 +742,26 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.tick()
 
-	case toastExpiredMsg:
-		m.expireToast(msg.id)
-		return m, nil
-
 	case copiedMsg:
-		return m, m.showToast(copyNotice(msg), msg.chars == 0)
+		if msg.chars == 0 {
+			return m, m.showToast(copyNotice(msg), true)
+		}
+		if msg.err != nil {
+			// OSC52 is the fallback when the native clipboard is unavailable
+			// (for example over SSH or with GORU_NO_NATIVE_CLIPBOARD).
+			return m, tea.Batch(tea.SetClipboard(msg.text), m.showToast(fmt.Sprintf("Copied %d chars via OSC52", msg.chars), false))
+		}
+		return m, m.showToast(copyNotice(msg), false)
 
 	case clipboardImageMsg:
 		m.clipboardReading = false
 		if msg.err != nil {
-			m.appendNotice("Image paste: " + msg.err.Error())
-			return m, nil
+			return m, m.showToast("Image paste: "+msg.err.Error(), true)
 		}
 		m.draftImages = append(m.draftImages, msg.img)
 		m.layout()
 		m.refreshViewport(false)
-		m.appendNotice(fmt.Sprintf("Attached image (%d KiB). Use /paste clear to remove.", len(msg.img.Data)*3/4/1024))
-		return m, nil
+		return m, m.showToast(fmt.Sprintf("Attached image (%d KiB) · /paste clear removes it", len(msg.img.Data)*3/4/1024), false)
 	}
 
 	if m.login != nil {
@@ -850,7 +892,7 @@ func (m *model) handleEvent(ev protocol.Event) tea.Cmd {
 		}
 	case protocol.EventCompaction:
 		count, _ := ev.Payload["messages"].(int)
-		m.appendNotice(fmt.Sprintf("Conversation compacted (%d messages summarized)", count))
+		return tea.Batch(m.showToast(fmt.Sprintf("Conversation compacted (%d messages summarized)", count), false), waitEvent(m.ctx, m.evCh))
 	case protocol.EventPlanUpdated:
 		if items, ok := ev.Payload["items"].([]protocol.PlanItem); ok {
 			m.handlePlanUpdate(items)
@@ -861,12 +903,18 @@ func (m *model) handleEvent(ev protocol.Event) tea.Cmd {
 
 func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
+	if key != "ctrl+c" {
+		m.quitArmedAt = time.Time{}
+	}
 
 	if m.shellCancel != nil {
 		if key == "ctrl+c" || key == "esc" {
 			m.shellCancel()
 		}
 		return m, nil
+	}
+	if m.asyncOp != "" && (key == "ctrl+c" || key == "esc") {
+		return m, m.cancelAsync()
 	}
 	if m.pendingApproval != nil && key != "ctrl+c" {
 		if m.approvalFeedbacking {
@@ -941,23 +989,29 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+c":
 		if m.busy {
 			m.rt.Engine.Cancel(m.sessionID)
-			m.appendNotice("Cancelled active turn")
-			return m, nil
+			return m, m.showToast("Cancelled active turn", true)
 		}
+		cleared := false
 		if strings.TrimSpace(m.input.Value()) != "" || len(m.draftImages) > 0 {
 			m.input.SetValue("")
 			m.draftImages = nil
 			m.historyIdx = len(m.history)
 			m.updateAutocomplete()
-			m.appendNotice("Cleared input (press Ctrl+C again to exit)")
-			return m, nil
+			cleared = true
 		}
-		return m, tea.Quit
+		if !m.quitArmedAt.IsZero() && time.Since(m.quitArmedAt) <= toastDuration {
+			return m, tea.Quit
+		}
+		m.quitArmedAt = time.Now()
+		msg := "Press Ctrl+C again to quit"
+		if cleared {
+			msg = "Input cleared · Ctrl+C again to quit"
+		}
+		return m, m.showToast(msg, true)
 	case "esc":
 		if m.busy {
 			m.rt.Engine.Cancel(m.sessionID)
-			m.appendNotice("Cancelled active turn")
-			return m, nil
+			return m, m.showToast("Cancelled active turn", true)
 		}
 		if _, items := m.menuItems(); len(items) > 0 {
 			m.autoClosed = true
@@ -975,22 +1029,20 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "alt+v":
 		return m, m.pasteImage()
 	case "ctrl+o":
-		m.toggleLatestCollapse()
-		return m, nil
+		return m, m.toggleLatestCollapse()
 	case "ctrl+t":
 		if m.rt != nil {
 			m.rt.Config.ShowThoughts = !m.rt.Config.ShowThoughts
 			m.refreshViewport(false)
 			if m.rt.Config.ShowThoughts {
-				m.appendNotice("Showing thinking blocks")
-			} else {
-				m.appendNotice("Hiding thinking blocks")
+				return m, m.showToast("Showing thinking blocks", false)
 			}
+			return m, m.showToast("Hiding thinking blocks", false)
 		}
 		return m, nil
 	case "shift+tab":
-		if !m.busy && m.rt != nil {
-			m.cyclePermissionMode()
+		if !m.busy && m.asyncOp == "" && m.rt != nil {
+			return m, m.cyclePermissionMode()
 		}
 		return m, nil
 	case "pgup":
@@ -1049,8 +1101,7 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.busy && (strings.TrimSpace(m.input.Value()) != "" || len(m.draftImages) > 0) {
-			m.enqueueFollowUpFromInput()
-			return m, nil
+			return m, m.enqueueFollowUpFromInput()
 		}
 	case "enter":
 		// Trailing backslash continuation (`\` + Enter inserts a newline, matching niya).
@@ -1077,6 +1128,9 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 		}
+		if m.asyncOp != "" {
+			return m, m.showToast("Wait for "+m.asyncOp+" to finish · Esc cancels", true)
+		}
 		text := strings.TrimSpace(m.input.Value())
 		images := m.draftImages
 		m.input.SetValue("")
@@ -1097,11 +1151,13 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				if qText != "" || len(images) > 0 {
 					m.queueFollowUp(qText, images)
 				}
-				return m, nil
+				cmd := m.nextCmd
+				m.nextCmd = nil
+				return m, cmd
 			}
 			if text != "" {
 				m.rt.Engine.Steer(m.sessionID, text)
-				m.appendNotice("Queued steer: " + text)
+				return m, m.showToast("Queued steer: "+text, false)
 			}
 			return m, nil
 		}
@@ -1139,10 +1195,11 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.draftImages = nil
 		m.layout()
 		m.addUserMessage(text)
+		turn := m.startTurnWithOptions(text, turnOptions{Images: images, ExpandMentions: true})
 		if len(images) > 0 {
-			m.appendNotice(fmt.Sprintf("%d image(s) attached", len(images)))
+			return m, tea.Batch(m.showToast(fmt.Sprintf("%d image(s) attached", len(images)), false), turn)
 		}
-		return m, m.startTurnWithOptions(text, turnOptions{Images: images, ExpandMentions: true})
+		return m, turn
 	}
 
 	before := m.input.Value()
@@ -1203,17 +1260,17 @@ func canCollapse(e *entry) bool {
 	return e.kind == entryThinking || e.kind == entryTool
 }
 
-func (m *model) toggleLatestCollapse() {
+func (m *model) toggleLatestCollapse() tea.Cmd {
 	m.selection = nil
 	for i := len(m.entries) - 1; i >= 0; i-- {
 		if canCollapse(&m.entries[i]) {
 			m.entries[i].expanded = !m.entries[i].expanded
 			m.entries[i].invalidate()
 			m.refreshViewport(false)
-			return
+			return nil
 		}
 	}
-	m.appendNotice("Nothing to expand yet")
+	return m.showToast("Nothing to expand yet", true)
 }
 
 func (m *model) setCollapseAll(expanded bool) {
@@ -1342,8 +1399,7 @@ func (m *model) nextPrompt() {
 func (m *model) runShellEscape(command string) tea.Cmd {
 	tool, ok := m.rt.Registry.Get("run_command")
 	if !ok {
-		m.appendNotice("Shell disabled")
-		return nil
+		return m.showToast("Shell disabled", true)
 	}
 	m.entries = append(m.entries, entry{kind: entryTool, title: "shell", detail: command, running: true})
 	idx := len(m.entries) - 1
@@ -1363,10 +1419,9 @@ func (m *model) runShellEscape(command string) tea.Cmd {
 	return m.tick()
 }
 
-func (m *model) cyclePermissionMode() {
+func (m *model) cyclePermissionMode() tea.Cmd {
 	if m.inPlanMode() {
-		m.appendError("Plan mode is read-only; run /plan off before changing modes")
-		return
+		return m.showToast("Plan mode is read-only; run /plan off first", true)
 	}
 	order := config.PermissionModeNames()
 	cur := m.rt.Policy.SessionMode(m.sessionID)
@@ -1379,13 +1434,12 @@ func (m *model) cyclePermissionMode() {
 	}
 	mode, err := m.rt.SetSessionMode(m.ctx, m.sessionID, order[nextIdx])
 	if err != nil {
-		m.appendError("Invalid mode: " + err.Error())
-		return
+		return m.showToast("Invalid mode: "+err.Error(), true)
 	}
 	if mode == "plan" {
 		m.restorePlanMode()
 	}
-	m.appendNotice("Mode set to " + mode)
+	return m.showToast("Mode set to "+mode, false)
 }
 
 func (m *model) queueFollowUp(text string, images []protocol.ImageAttachment) {
@@ -1403,19 +1457,22 @@ func (m *model) queueFollowUp(text string, images []protocol.ImageAttachment) {
 	if label == "" && len(images) > 0 {
 		label = fmt.Sprintf("[%d image(s)]", len(images))
 	}
-	m.appendNotice(fmt.Sprintf("Queued follow-up (%d pending): %s", m.queuedFollowUps, label))
+	m.nextCmd = m.showToast(fmt.Sprintf("Queued follow-up (%d pending): %s", m.queuedFollowUps, label), false)
 }
 
-func (m *model) enqueueFollowUpFromInput() {
+func (m *model) enqueueFollowUpFromInput() tea.Cmd {
 	text := strings.TrimSpace(m.input.Value())
 	images := m.draftImages
 	if text == "" && len(images) == 0 {
-		return
+		return nil
 	}
 	m.input.SetValue("")
 	m.historyIdx = len(m.history)
 	m.updateAutocomplete()
 	m.queueFollowUp(text, images)
+	cmd := m.nextCmd
+	m.nextCmd = nil
+	return cmd
 }
 
 func (m *model) syncQueuedCount() {
@@ -1479,8 +1536,7 @@ func (m *model) openModelPicker() {
 			return nil
 		}
 		m.refreshBanner()
-		m.appendNotice("Switched to " + choice.provider + " / " + choice.model)
-		return nil
+		return m.showToast("Switched to "+choice.provider+" / "+choice.model, false)
 	})
 }
 
@@ -1501,8 +1557,7 @@ func (m *model) openThinkingPicker(levels []string, current string) {
 			return nil
 		}
 		m.refreshBanner()
-		m.appendNotice("Thinking level set to " + level)
-		return nil
+		return m.showToast("Thinking level set to "+level, false)
 	})
 }
 
@@ -1609,8 +1664,8 @@ func (m *model) handleSlash(line string) (quit bool) {
 			m.nextCmd = m.startTurn(arg)
 		}
 	case "/login":
-		if m.busy || m.shellCancel != nil || m.pendingApproval != nil || m.pendingAsk != nil {
-			m.appendError("Finish or cancel the current turn before logging in")
+		if m.busy || m.asyncOp != "" || m.shellCancel != nil || m.pendingApproval != nil || m.pendingAsk != nil {
+			m.appendError("Finish or cancel the current operation before logging in")
 			return false
 		}
 		m.selection = nil
@@ -1637,7 +1692,7 @@ func (m *model) handleSlash(line string) (quit bool) {
 			return false
 		}
 		m.refreshBanner()
-		m.appendNotice("Thinking level set to " + level)
+		m.nextCmd = m.showToast("Thinking level set to "+level, false)
 	case "/model":
 		if len(fields) == 1 {
 			p, mod := m.rt.Engine.SessionModel(m.sessionID)
@@ -1648,14 +1703,14 @@ func (m *model) handleSlash(line string) (quit bool) {
 				m.appendError(err.Error())
 			} else {
 				m.refreshBanner()
-				m.appendNotice("Switched model to " + fields[1])
+				m.nextCmd = m.showToast("Switched model to "+fields[1], false)
 			}
 		} else {
 			if err := m.rt.SwitchSessionModel(m.sessionID, fields[1], fields[2]); err != nil {
 				m.appendError(err.Error())
 			} else {
 				m.refreshBanner()
-				m.appendNotice("Switched to " + fields[1] + " / " + fields[2])
+				m.nextCmd = m.showToast("Switched to "+fields[1]+" / "+fields[2], false)
 			}
 		}
 	case "/mode":
@@ -1669,18 +1724,18 @@ func (m *model) handleSlash(line string) (quit bool) {
 			if mode == "plan" {
 				m.restorePlanMode()
 			}
-			m.appendNotice("Mode set to " + mode)
+			m.nextCmd = m.showToast("Mode set to "+mode, false)
 		}
 	case "/expand":
 		switch strings.ToLower(arg) {
 		case "", "last":
-			m.toggleLatestCollapse()
+			m.nextCmd = m.toggleLatestCollapse()
 		case "all":
 			m.setCollapseAll(true)
-			m.appendNotice("Expanded thinking and tool output")
+			m.nextCmd = m.showToast("Expanded thinking and tool output", false)
 		case "collapse", "none":
 			m.setCollapseAll(false)
-			m.appendNotice("Collapsed thinking and tool output")
+			m.nextCmd = m.showToast("Collapsed thinking and tool output", false)
 		default:
 			m.appendError("Usage: /expand [last|all|collapse]")
 		}
@@ -1689,16 +1744,14 @@ func (m *model) handleSlash(line string) (quit bool) {
 			m.appendError("Finish or cancel the current operation before compacting")
 			return false
 		}
-		m.asyncOp = "Compacting conversation"
-		m.turnStarted = time.Now()
-		ctx, sid := m.ctx, m.sessionID
-		m.nextCmd = tea.Batch(m.tick(), func() tea.Msg {
+		sid := m.sessionID
+		m.nextCmd = m.startAsync("Compacting conversation", func(ctx context.Context) tea.Msg {
 			_, err := m.rt.Engine.Compact(ctx, sid, nil)
 			return asyncCmdDoneMsg{op: "compact", notice: "Conversation compacted", err: err}
 		})
 	case "/fork":
-		if m.busy {
-			m.appendError("Finish or cancel the current turn before forking")
+		if m.busy || m.asyncOp != "" {
+			m.appendError("Finish or cancel the current operation before forking")
 			return
 		}
 		if f, err := m.rt.Engine.Fork(m.ctx, m.sessionID, "", arg); err != nil {
@@ -1762,10 +1815,7 @@ func (m *model) handleSlash(line string) (quit bool) {
 			m.appendError("Finish or cancel the current operation before reloading")
 			return false
 		}
-		m.asyncOp = "Reloading extensions"
-		m.turnStarted = time.Now()
-		ctx := m.ctx
-		m.nextCmd = tea.Batch(m.tick(), func() tea.Msg {
+		m.nextCmd = m.startAsync("Reloading extensions", func(ctx context.Context) tea.Msg {
 			err := m.rt.Reload(ctx)
 			return asyncCmdDoneMsg{op: "reload", notice: "Reloaded skills, plugins, MCP, and instructions", err: err, refreshView: true}
 		})

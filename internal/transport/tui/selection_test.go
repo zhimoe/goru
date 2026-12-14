@@ -1,8 +1,10 @@
 package tui
 
 import (
+	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	xansi "github.com/charmbracelet/x/ansi"
@@ -56,19 +58,26 @@ func TestCopyToastIsTransientAndNotTranscript(t *testing.T) {
 		t.Fatalf("toast missing from view:\n%s", view)
 	}
 
-	stale := m.toastID
 	m.showToast("second toast", false)
-	m.Update(toastExpiredMsg{id: stale})
-	if m.toast != "second toast" {
-		t.Fatalf("stale toast timer cleared a newer toast: %q", m.toast)
-	}
-
-	m.Update(toastExpiredMsg{id: m.toastID})
+	m.toastUntil = time.Now().Add(-time.Millisecond)
+	m.Update(tickMsg(time.Now()))
 	if m.toast != "" {
 		t.Fatalf("toast did not expire: %q", m.toast)
 	}
 	if view := xansi.Strip(m.View().Content); strings.Contains(view, "second toast") {
 		t.Fatalf("expired toast still rendered:\n%s", view)
+	}
+}
+
+func TestCopyFallsBackToOSC52(t *testing.T) {
+	m, _ := newTestModel(t, "fixture-key")
+	before := len(m.entries)
+	m.Update(copiedMsg{chars: 5, text: "hello", err: errors.New("native clipboard unavailable")})
+	if len(m.entries) != before {
+		t.Fatalf("copy fallback entered the transcript: %+v", m.entries[before:])
+	}
+	if !strings.Contains(m.toast, "OSC52") {
+		t.Fatalf("fallback toast = %q", m.toast)
 	}
 }
 

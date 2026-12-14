@@ -64,8 +64,8 @@ func (m *model) exitPlanMode() {
 func (m *model) cmdPlan(arg string) {
 	arg = strings.TrimSpace(arg)
 	lower := strings.ToLower(arg)
-	if m.busy && lower != "status" {
-		m.appendError("Finish or cancel the current turn before changing plan mode")
+	if (m.busy || m.asyncOp != "") && lower != "status" {
+		m.appendError("Finish or cancel the current operation before changing plan mode")
 		return
 	}
 	switch lower {
@@ -82,8 +82,8 @@ func (m *model) cmdPlan(arg string) {
 	case "approve", "apply", "run":
 		m.approvePlan()
 	default:
-		if m.busy {
-			m.appendError("Finish or cancel the current turn before starting a plan")
+		if m.busy || m.asyncOp != "" {
+			m.appendError("Finish or cancel the current operation before starting a plan")
 			return
 		}
 		m.enterPlanMode()
@@ -107,8 +107,8 @@ func (m *model) approvePlan() {
 		m.appendError("Plan mode is not active")
 		return
 	}
-	if m.busy {
-		m.appendError("Finish or cancel the current plan turn first")
+	if m.busy || m.asyncOp != "" {
+		m.appendError("Finish or cancel the current operation first")
 		return
 	}
 	text := m.planText()

@@ -44,24 +44,24 @@ func (m *model) cmdTasks(arg string) {
 			m.appendError("Usage: /tasks stop <job-id>")
 			return
 		}
-		m.stopTask(id)
+		m.nextCmd = m.stopTask(id)
 	case "run":
 		if command == "" {
 			m.appendError("Usage: /tasks run <command>")
 			return
 		}
-		m.runTaskCommand(command)
+		m.nextCmd = m.runTaskCommand(command)
 	default:
 		m.appendError("Usage: /tasks [list|log <id>|stop <id>|run <command>]")
 	}
 }
 
-func (m *model) runTaskCommand(command string) {
+func (m *model) runTaskCommand(command string) tea.Cmd {
 	decision, reason := m.rt.Policy.Evaluate(m.sessionID, "run_command", protocol.RiskExec, map[string]any{"command": command})
 	switch decision {
 	case security.DecisionDeny:
 		m.appendError("Blocked: " + reason)
-		return
+		return nil
 	case security.DecisionAsk:
 		m.openPicker("Run background command?", []pickerItem{
 			{label: "Run", desc: reason + " · " + truncateCells(command, 60), value: true},
@@ -69,22 +69,22 @@ func (m *model) runTaskCommand(command string) {
 		}, func(item pickerItem) tea.Cmd {
 			ok, _ := item.value.(bool)
 			if ok {
-				m.executeTaskCommand(command)
+				return m.executeTaskCommand(command)
 			}
 			return nil
 		})
-		return
+		return nil
 	}
-	m.executeTaskCommand(command)
+	return m.executeTaskCommand(command)
 }
 
-func (m *model) executeTaskCommand(command string) {
+func (m *model) executeTaskCommand(command string) tea.Cmd {
 	out, err := m.rt.RunBackgroundCommand(m.ctx, m.sessionID, command, true)
 	if err != nil {
 		m.appendError(err.Error())
-		return
+		return nil
 	}
-	m.appendNotice(strings.TrimSpace(out))
+	return m.showToast(strings.TrimSpace(out), false)
 }
 
 func (m *model) taskJobs() []coding.JobInfo {
@@ -127,7 +127,7 @@ func (m *model) pickTasks() {
 		case "log":
 			m.showTaskLog(action.id)
 		case "stop":
-			m.stopTask(action.id)
+			return m.stopTask(action.id)
 		}
 		return nil
 	})
@@ -168,10 +168,10 @@ func (m *model) showTaskLog(id string) {
 	m.appendEntry(entry{kind: entryRaw, lines: lines})
 }
 
-func (m *model) stopTask(id string) {
+func (m *model) stopTask(id string) tea.Cmd {
 	if err := m.rt.Shells.KillJob(m.sessionID, id); err != nil {
 		m.appendError(err.Error())
-		return
+		return nil
 	}
-	m.appendNotice("Stopped task " + shortID(id))
+	return m.showToast("Stopped task "+shortID(id), false)
 }

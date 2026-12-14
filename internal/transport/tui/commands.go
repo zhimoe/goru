@@ -77,6 +77,10 @@ func (m *model) cmdSession() {
 }
 
 func (m *model) cmdName(arg string) {
+	if m.asyncOp != "" {
+		m.appendError("Finish or cancel the current operation before renaming the session")
+		return
+	}
 	title := strings.TrimSpace(arg)
 	if title == "" {
 		m.appendError("Usage: /name <title>")
@@ -87,12 +91,12 @@ func (m *model) cmdName(arg string) {
 		return
 	}
 	m.refreshBanner()
-	m.appendNotice("Session renamed to " + title)
+	m.nextCmd = m.showToast("Session renamed to "+title, false)
 }
 
 func (m *model) cmdNew() {
-	if m.busy {
-		m.appendError("Finish or cancel the current turn before starting a new session")
+	if m.busy || m.asyncOp != "" {
+		m.appendError("Finish or cancel the current operation before starting a new session")
 		return
 	}
 	sess, err := m.rt.NewSession(m.ctx, "New Session")
@@ -105,8 +109,8 @@ func (m *model) cmdNew() {
 }
 
 func (m *model) cmdResume(arg string) {
-	if m.busy {
-		m.appendError("Finish or cancel the current turn before resuming another session")
+	if m.busy || m.asyncOp != "" {
+		m.appendError("Finish or cancel the current operation before resuming another session")
 		return
 	}
 	if strings.TrimSpace(arg) != "" {
@@ -151,8 +155,8 @@ func (m *model) loadSessionByID(id string) {
 }
 
 func (m *model) cmdRewind(arg string) {
-	if m.busy {
-		m.appendError("Finish or cancel the current turn before rewinding")
+	if m.busy || m.asyncOp != "" {
+		m.appendError("Finish or cancel the current operation before rewinding")
 		return
 	}
 	if m.inPlanMode() {
@@ -276,7 +280,7 @@ func (m *model) cmdCopy(arg string) {
 	if len(text) > 1<<20 {
 		text = text[:1<<20]
 	}
-	m.nextCmd = tea.Batch(tea.SetClipboard(text), copyNative(text))
+	m.nextCmd = copyNative(text)
 }
 
 func (m *model) lastEntryText(match func(entry) bool) string {
@@ -336,7 +340,7 @@ func (m *model) cmdTools(arg string) {
 	case strings.EqualFold(arg, "reset"):
 		m.disabledTools = map[string]bool{}
 		m.showTools()
-		m.appendNotice("Enabled all tools for this session")
+		m.nextCmd = m.showToast("Enabled all tools for this session", false)
 	case strings.HasPrefix(arg, "+") || strings.HasPrefix(arg, "-"):
 		if err := m.toggleTools(arg); err != nil {
 			m.appendError(err.Error())
@@ -458,17 +462,15 @@ func (m *model) cmdTrust(arg string) {
 			return nil
 		}
 		if ok {
-			m.appendNotice("Workspace trusted. Restart goru to load project config, plugins, and MCP.")
-		} else {
-			m.appendNotice("Workspace trust removed")
+			return m.showToast("Workspace trusted · restart goru to load project config", false)
 		}
-		return nil
+		return m.showToast("Workspace trust removed", false)
 	})
 }
 
 func (m *model) cmdLogout(arg string) {
-	if m.busy {
-		m.appendError("Finish or cancel the current turn before logging out")
+	if m.busy || m.asyncOp != "" {
+		m.appendError("Finish or cancel the current operation before logging out")
 		return
 	}
 	provider := strings.ToLower(strings.TrimSpace(arg))
@@ -495,11 +497,9 @@ func (m *model) cmdLogout(arg string) {
 		}
 		if !res.Removed {
 			if res.EnvKeyStillSet {
-				m.appendNotice("No stored credential for " + provider + "; an environment key is still active")
-			} else {
-				m.appendNotice("No stored credential for " + provider)
+				return m.showToast("No stored credential for "+provider+"; environment key still active", true)
 			}
-			return nil
+			return m.showToast("No stored credential for "+provider, true)
 		}
 		msg := "Logged out " + provider
 		if res.SwitchedTo != "" {
@@ -509,7 +509,6 @@ func (m *model) cmdLogout(arg string) {
 			msg += "; environment key still active"
 		}
 		m.refreshBanner()
-		m.appendNotice(msg)
-		return nil
+		return m.showToast(msg, false)
 	})
 }

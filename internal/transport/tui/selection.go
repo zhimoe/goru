@@ -23,6 +23,7 @@ type selectionState struct {
 
 type copiedMsg struct {
 	chars int
+	text  string
 	err   error
 }
 
@@ -93,7 +94,7 @@ func (m *model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			m.selection = nil
 			return m, nil
 		}
-		return m, tea.Batch(tea.SetClipboard(text), copyNative(text))
+		return m, copyNative(text)
 	}
 	return m, nil
 }
@@ -161,20 +162,18 @@ func (m *model) selectedText() string {
 
 func copyNative(text string) tea.Cmd {
 	return func() tea.Msg {
+		chars := utf8.RuneCountInString(text)
 		if strings.TrimSpace(os.Getenv("GORU_NO_NATIVE_CLIPBOARD")) != "" {
-			return copiedMsg{chars: utf8.RuneCountInString(text), err: errors.New("native clipboard disabled")}
+			return copiedMsg{chars: chars, text: text, err: errors.New("native clipboard disabled")}
 		}
 		err := clipboard.WriteAll(text)
-		return copiedMsg{chars: utf8.RuneCountInString(text), err: err}
+		return copiedMsg{chars: chars, text: text, err: err}
 	}
 }
 
 func copyNotice(msg copiedMsg) string {
 	if msg.chars == 0 {
 		return "Nothing selected"
-	}
-	if msg.err != nil {
-		return fmt.Sprintf("Copied %d chars (OSC52; native clipboard unavailable)", msg.chars)
 	}
 	return fmt.Sprintf("Copied %d chars to clipboard", msg.chars)
 }

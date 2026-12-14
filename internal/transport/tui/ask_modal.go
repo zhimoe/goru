@@ -10,9 +10,9 @@ import (
 )
 
 type askUIState struct {
-	req       protocol.AskRequest
-	reply     chan protocol.AskResponse
-	questions []protocol.AskQuestion
+	req        protocol.AskRequest
+	reply      chan protocol.AskResponse
+	questions  []protocol.AskQuestion
 	structured bool
 
 	qIdx      int

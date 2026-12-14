@@ -38,7 +38,7 @@ func (m *model) cmdPaste(arg string) {
 		m.draftImages = nil
 		m.layout()
 		m.refreshViewport(false)
-		m.appendNotice("Cleared attached images")
+		m.nextCmd = m.showToast("Cleared attached images", false)
 	default:
 		m.nextCmd = m.pasteImage()
 	}

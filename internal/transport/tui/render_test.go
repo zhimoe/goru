@@ -343,13 +343,16 @@ func TestSlashThinkingUpdatesProfileAndNotice(t *testing.T) {
 	if last.kind != entryNotice || !strings.Contains(last.text, "Thinking level: default") {
 		t.Fatalf("thinking info = %+v", last)
 	}
+	before := len(m.entries)
 	m.handleSlash("/thinking high")
 	if got := rt.Config.Profiles["deepseek"].ReasoningEffort; got != "high" {
 		t.Fatalf("reasoning effort = %q", got)
 	}
-	last = m.entries[len(m.entries)-1]
-	if last.kind != entryNotice || !strings.Contains(last.text, "Thinking level set to high") {
-		t.Fatalf("thinking notice = %+v", last)
+	if len(m.entries) != before {
+		t.Fatalf("thinking setter entered the transcript: %+v", m.entries[before:])
+	}
+	if !strings.Contains(m.toast, "Thinking level set to high") {
+		t.Fatalf("thinking toast = %q", m.toast)
 	}
 	m.handleSlash("/thinking low")
 	if got := rt.Config.Profiles["deepseek"].ReasoningEffort; got != "low" {
