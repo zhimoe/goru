@@ -242,6 +242,9 @@ func runHeadless(ctx context.Context, args []string, stdin io.Reader, stdout, st
 		Stderr:       stderr,
 	})
 	if err != nil {
+		if ctx.Err() != nil {
+			return 130
+		}
 		fmt.Fprintf(stderr, "run error: %v\n", err)
 		return 1
 	}

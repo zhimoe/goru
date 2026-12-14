@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/zhimoe/goru/internal/diff"
 	"github.com/zhimoe/goru/internal/protocol"
@@ -43,7 +44,7 @@ func preview(ws, path string) (string, error) {
 		return "", err
 	}
 	img, err := workspace.Read(root, rel)
-	return string(img.Data), err
+	return strings.ToValidUTF8(string(img.Data), "\uFFFD"), err
 }
 
 func intArg(args map[string]any, key string, def int) int {
@@ -151,7 +152,12 @@ func RegisterFilesystem(reg *tools.Registry, opts Options) {
 				return "", fmt.Errorf("%s: %w", p, os.ErrNotExist)
 			}
 			data := img.Data
-			lines := strings.Split(string(data), "\n")
+			validUTF8 := utf8.Valid(data)
+			text := string(data)
+			if !validUTF8 {
+				text = strings.ToValidUTF8(text, "\uFFFD")
+			}
+			lines := strings.Split(text, "\n")
 			start := max(1, intArg(args, "start_line", 1))
 			end := intArg(args, "end_line", min(len(lines), start+499))
 			if end > len(lines) {
@@ -161,7 +167,13 @@ func RegisterFilesystem(reg *tools.Registry, opts Options) {
 				return fmt.Sprintf("(file has %d lines; start_line=%d is past EOF)", len(lines), start), nil
 			}
 			var b strings.Builder
-			fmt.Fprintf(&b, "File: %s (lines %d-%d of %d)\n", p, start, end, len(lines))
+			if validUTF8 {
+				fmt.Fprintf(&b, "File: %s (lines %d-%d of %d)\n", p, start, end, len(lines))
+			} else {
+				fmt.Fprintf(&b, "File: %s (%d bytes, invalid UTF-8; invalid bytes replaced with U+FFFD, lines %d-%d of %d)\n", p, len(data), start, end, len(lines))
+				previewBytes := data[:min(len(data), 128)]
+				fmt.Fprintf(&b, "Hex preview (first %d of %d bytes): % x\n", len(previewBytes), len(data), previewBytes)
+			}
 			for i := start - 1; i < end; i++ {
 				fmt.Fprintf(&b, "%4d | %s\n", i+1, lines[i])
 			}

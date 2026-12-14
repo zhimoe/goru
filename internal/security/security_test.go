@@ -219,5 +219,10 @@ func TestShellApprovalBoundaries(t *testing.T) {
 				t.Errorf("%s allowed %q", mode, cmd)
 			}
 		}
+		for _, cmd := range []string{"rm -r -f /", "rm -f -r /", "rm --recursive --force /", "echo ok && rm -r -f /"} {
+			if d, _ := p.Evaluate("s", "run_command", protocol.RiskExec, map[string]any{"command": cmd}); d != DecisionDeny {
+				t.Errorf("%s expected DecisionDeny for %q, got %s", mode, cmd, d)
+			}
+		}
 	}
 }

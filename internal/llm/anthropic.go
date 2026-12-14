@@ -194,7 +194,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req Request, onDelta fun
 		payload.Thinking = map[string]any{"type": "enabled", "budget_tokens": req.ThinkingBudget}
 		payload.Temperature = nil
 	}
-	bodyBytes, err := json.Marshal(payload)
+	bodyBytes, err := json.Marshal(payload, json.Deterministic(true))
 	if err != nil {
 		return Response{}, fmt.Errorf("marshal anthropic request: %w", err)
 	}
@@ -350,7 +350,14 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req Request, onDelta fun
 		parsed := make(map[string]any)
 		if raw != "" {
 			if err := json.Unmarshal([]byte(raw), &parsed); err != nil || parsed == nil {
-				return Response{}, fmt.Errorf("invalid tool arguments at index %d: expected JSON object", i)
+				usage.InputTokens += usage.CacheReadTokens + usage.CacheWriteTokens
+				usage.CostUSD = EstimateCost(req.Model, usage)
+				return Response{Usage: usage}, &InvalidToolArgsError{
+					Index:    i,
+					ToolName: b.name,
+					RawArgs:  raw,
+					Err:      err,
+				}
 			}
 		}
 		original = append(original, map[string]any{"type": "tool_use", "id": cmp.Or(b.id, fmt.Sprintf("toolu_%d", i)), "name": b.name, "input": parsed})

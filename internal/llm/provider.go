@@ -48,6 +48,24 @@ type Provider interface {
 	Stream(ctx context.Context, req Request, onDelta func(Delta)) (Response, error)
 }
 
+// InvalidToolArgsError indicates the model streamed tool call arguments that
+// could not be decoded as a JSON object.
+type InvalidToolArgsError struct {
+	Index    int
+	ToolName string
+	RawArgs  string
+	Err      error
+}
+
+func (e *InvalidToolArgsError) Error() string {
+	if e.ToolName != "" {
+		return fmt.Sprintf("invalid tool arguments for %s at index %d: expected JSON object", e.ToolName, e.Index)
+	}
+	return fmt.Sprintf("invalid tool arguments at index %d: expected JSON object", e.Index)
+}
+
+func (e *InvalidToolArgsError) Unwrap() error { return e.Err }
+
 // NewProvider builds a retry-wrapped streaming Provider for the given profile.
 func NewProvider(profile config.ProviderProfile, apiKey string, httpClient *http.Client) (Provider, error) {
 	if profile.Keyless() {

@@ -130,3 +130,60 @@ func TestNestedEventsAndProfile(t *testing.T) {
 		})
 	}
 }
+
+func TestDefaultDeferredToolsAndActivation(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GORU_CONFIG_DIR", dir)
+	provider := &capturingProvider{}
+	rt, err := New(t.Context(), Options{
+		Workspace: dir, InMemoryStore: true, DisableMCP: true,
+		ApprovalMode: "auto", CustomProvider: provider,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+
+	active, deferred := rt.Registry.ListNames()
+	if len(active) > 14 {
+		t.Fatalf("expected lean default active tool set (<=14), got %d: %v", len(active), active)
+	}
+	if len(deferred) == 0 {
+		t.Fatalf("expected low-frequency tools to be deferred by default")
+	}
+
+	// Headless-style turn (no AskHook, mode=auto) excludes ask_question and update_plan.
+	if _, err := rt.RunTurn(t.Context(), engine.TurnInput{SessionID: "s-auto", Prompt: "hi"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	hasTool := func(specs []protocol.ToolSpec, name string) bool {
+		for _, s := range specs {
+			if s.Name == name {
+				return true
+			}
+		}
+		return false
+	}
+	autoSpecs := provider.requests[len(provider.requests)-1].Tools
+	for _, hidden := range []string{"browser", "codemode", "web_search", "bash_output", "ask_question", "update_plan"} {
+		if hasTool(autoSpecs, hidden) {
+			t.Errorf("expected %q to be deferred in default auto turn", hidden)
+		}
+	}
+
+	// Plan mode activates update_plan; interactive AskHook activates ask_question.
+	if _, err := rt.RunTurn(t.Context(), engine.TurnInput{
+		SessionID:    "s-plan",
+		Prompt:       "plan it",
+		ApprovalMode: "plan",
+		AskHook: protocol.AskHookFunc(func(context.Context, protocol.AskRequest) (protocol.AskResponse, error) {
+			return protocol.AskResponse{}, nil
+		}),
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	planSpecs := provider.requests[len(provider.requests)-1].Tools
+	if !hasTool(planSpecs, "update_plan") || !hasTool(planSpecs, "ask_question") {
+		t.Fatalf("expected plan + interactive turn to activate update_plan and ask_question")
+	}
+}

@@ -136,6 +136,12 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 		state.budget = newTurnBudget(e.cfg.Agent.MaxCostUSD, cmp.Or(e.cfg.Agent.MaxParallelAgents, 4))
 	}
 	turnCtx = context.WithValue(turnCtx, stateKey{}, state)
+	if state.Mode == "plan" {
+		e.registry.Activate(turnCtx, "update_plan")
+	}
+	if in.AskHook != nil {
+		e.registry.Activate(turnCtx, "ask_question")
+	}
 	send(protocol.EventTurnStart, map[string]any{
 		"provider": provName,
 		"model":    model,
@@ -179,6 +185,8 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 	}
 	validOutput := schema == nil
 	var correction []protocol.Message
+	var toolCorrection []protocol.Message
+	invalidToolRetries := 0
 	maxTurns := cmp.Or(in.MaxTurns, e.cfg.Agent.MaxTurns, 50)
 	var recent [][32]byte
 	var previousInput int
@@ -247,11 +255,17 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 			trace.StopReason = "cost_limit"
 			break
 		}
+		msgs := history
+		if len(correction) > 0 {
+			msgs = append(msgs, correction...)
+		} else if len(toolCorrection) > 0 {
+			msgs = append(msgs, toolCorrection...)
+		}
 		req := llm.Request{
 			OutputSchema: in.OutputSchema,
 			Model:        model,
 			System:       sysPrompt,
-			Messages:     append(history, correction...),
+			Messages:     msgs,
 			Tools:        specs,
 		}
 		if correction != nil {
@@ -284,6 +298,16 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 		}
 		if err != nil {
 			trace.Usage.Add(resp.Usage)
+			// Recover from malformed/truncated streamed tool arguments without killing the turn.
+			if toolErr, ok := errors.AsType[*llm.InvalidToolArgsError](err); ok && invalidToolRetries < 2 && !state.Exhausted() {
+				invalidToolRetries++
+				toolCorrection = []protocol.Message{{
+					Role:    protocol.RoleUser,
+					Content: fmt.Sprintf("Your previous tool call failed JSON argument decoding (%s). Re-issue the tool call with a valid JSON object for arguments, or respond directly if you are done.", toolErr.Error()),
+				}}
+				step--
+				continue
+			}
 			// On context overflow, attempt emergency compaction once and retry step.
 			if apiErr, ok := errors.AsType[*llm.APIError](err); ok && !retriedOverflow && apiErr.Kind == llm.ErrKindContextOverflow {
 				retriedOverflow = true
@@ -296,6 +320,7 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 			}
 			return e.finishTurn(turnCtx, trace, send, err)
 		}
+		toolCorrection = nil
 
 		previousInput = resp.Usage.InputTokens
 		trace.Usage.Add(resp.Usage)
@@ -426,6 +451,11 @@ func (e *Engine) finishTurn(ctx context.Context, trace protocol.TurnTrace, send 
 			send(protocol.EventError, map[string]any{"error": err.Error()})
 		}
 	}
+	trace.UserInput = strings.ToValidUTF8(trace.UserInput, "\uFFFD")
+	trace.Error = strings.ToValidUTF8(trace.Error, "\uFFFD")
+	for i := range trace.Tools {
+		trace.Tools[i].Error = strings.ToValidUTF8(trace.Tools[i].Error, "\uFFFD")
+	}
 	if e.redactor != nil {
 		trace.UserInput, _ = e.redactor.RedactString(trace.UserInput)
 		trace.Error, _ = e.redactor.RedactString(trace.Error)
@@ -443,7 +473,7 @@ func (e *Engine) finishTurn(ctx context.Context, trace protocol.TurnTrace, send 
 	defer cancel()
 	if saveErr := e.store.SaveTrace(persistCtx, trace); saveErr != nil {
 		persisted = false
-		msg := saveErr.Error()
+		msg := strings.ToValidUTF8(saveErr.Error(), "\uFFFD")
 		if e.redactor != nil {
 			msg, _ = e.redactor.RedactString(msg)
 		}

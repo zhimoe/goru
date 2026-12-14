@@ -21,7 +21,7 @@ func Register(reg *tools.Registry, invoker ToolInvoker, memoryLimitMB int64) {
 	}
 	reg.MustRegister(&tools.FuncTool{
 		ToolName: "codemode",
-		ToolDesc: "Execute sandboxed JavaScript/TypeScript code in MoeJS to chain multiple tool calls (`callTool(name, args)`) in one step without bloating context. Use `print(...)` or return a value.",
+		ToolDesc: "Execute a sandboxed JavaScript/TypeScript function body in MoeJS to chain multiple tool calls in one step. callTool(name, args) is synchronous (do NOT use await, import, or require). Use print(...) or return a value.",
 		ToolParams: map[string]any{
 			"type": "object",
 			"properties": map[string]any{

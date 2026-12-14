@@ -132,6 +132,7 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, allowPrivate bool)
 				if strings.Contains(ct, "text/html") || strings.Contains(strings.ToLower(text[:min(256, len(text))]), "<html") {
 					text = htmlToText(body)
 				}
+				text = strings.ToValidUTF8(text, "\uFFFD")
 				return fmt.Sprintf("URL: %s (HTTP %d)\n\n%s", resp.Request.URL.String(), resp.StatusCode, text), nil
 			},
 		})

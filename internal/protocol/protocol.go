@@ -240,6 +240,7 @@ type ApprovalRequest struct {
 	ToolName  string         `json:"tool_name"`
 	RiskLevel string         `json:"risk_level"`
 	Summary   string         `json:"summary"`
+	Reason    string         `json:"reason,omitempty"`
 	Diff      string         `json:"diff,omitempty"`
 	Args      map[string]any `json:"args,omitempty"`
 }
@@ -317,9 +318,9 @@ type ToolSpec struct {
 	Parameters  map[string]any `json:"parameters"`
 }
 
-// MarshalJSONString marshals v to a compact JSON string, returning "{}" on error.
+// MarshalJSONString marshals v to a compact deterministic JSON string, returning "{}" on error.
 func MarshalJSONString(v any) string {
-	b, err := json.Marshal(v)
+	b, err := json.Marshal(v, json.Deterministic(true))
 	if err != nil {
 		return "{}"
 	}

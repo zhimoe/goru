@@ -3,18 +3,40 @@ package coding
 import (
 	"context"
 	"fmt"
-	"github.com/zhimoe/goru/internal/proc"
-	"github.com/zhimoe/goru/internal/workspace"
+	"os"
+	"path/filepath"
 	"strings"
 
+	"github.com/zhimoe/goru/internal/proc"
 	"github.com/zhimoe/goru/internal/protocol"
 	"github.com/zhimoe/goru/internal/tools"
+	"github.com/zhimoe/goru/internal/workspace"
 )
+
+func isGitRepo(dir string) bool {
+	cur, err := filepath.Abs(dir)
+	if err != nil {
+		return false
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(cur, ".git")); err == nil {
+			return true
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return false
+		}
+		cur = parent
+	}
+}
 
 // RegisterGitAndPlan registers git_status, git_diff, git_log, git_commit, and update_plan.
 func RegisterGitAndPlan(reg *tools.Registry, opts Options) {
 	ws := opts.Workspace
 	runGit := func(ctx context.Context, args ...string) (string, error) {
+		if !isGitRepo(ws) {
+			return "", fmt.Errorf("not a git repository: %s", ws)
+		}
 		cmd, err := opts.Sandbox.Command(ctx, "git", args...)
 		if err != nil {
 			return "", err
@@ -63,10 +85,12 @@ func RegisterGitAndPlan(reg *tools.Registry, opts Options) {
 			gArgs = append(gArgs, "--")
 			if p := stringArg(args, "path"); p != "" {
 				rel, err := workspace.Relative(ws, p)
-				if err != nil || rel == "." || strings.HasPrefix(rel, "-") {
+				if err != nil || strings.HasPrefix(rel, "-") {
 					return "", fmt.Errorf("invalid diff path %q", p)
 				}
-				gArgs = append(gArgs, rel)
+				if rel != "." {
+					gArgs = append(gArgs, rel)
+				}
 			}
 			return runGit(ctx, gArgs...)
 		},

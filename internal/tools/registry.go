@@ -124,6 +124,36 @@ func (r *Registry) Register(t Tool) error {
 	return nil
 }
 
+// Defer moves registered active tools into the deferred catalog so they do not
+// consume prompt tokens until activated for a turn via tool_search or Activate.
+func (r *Registry) Defer(names ...string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, name := range names {
+		if t, ok := r.active[name]; ok {
+			delete(r.active, name)
+			r.deferred[name] = t
+		}
+	}
+}
+
+// Activate exposes named deferred tools within the calling turn scope only.
+func (r *Registry) Activate(ctx context.Context, names ...string) {
+	v := current(ctx)
+	if v == nil || len(names) == 0 {
+		return
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	for _, name := range names {
+		if r.deferred[name] != nil && Allowed(ctx, name) {
+			v.activated[name] = true
+		}
+	}
+}
+
 type scopeKey struct{}
 type scope struct {
 	id        string
@@ -286,7 +316,7 @@ func (r *Registry) SearchAndActivate(ctx context.Context, query string, limit in
 func NewToolSearchTool(reg *Registry) Tool {
 	return &FuncTool{
 		ToolName: "tool_search",
-		ToolDesc: "Search and activate deferred tools (such as MCP tools) by keyword.",
+		ToolDesc: "Search and activate deferred tools (git_log, git_commit, update_plan, bash_output, kill_shell, web_search, web_fetch, browser, codemode, ask_question, spawn_agent, subagent tools, MCP) by keyword.",
 		ToolParams: map[string]any{
 			"type": "object",
 			"properties": map[string]any{

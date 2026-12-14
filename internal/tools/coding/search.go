@@ -2,6 +2,7 @@ package coding
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,12 +13,30 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/bmatcuk/doublestar/v4"
+	"github.com/dlclark/regexp2"
 	"github.com/zhimoe/goru/internal/protocol"
 	"github.com/zhimoe/goru/internal/tools"
 	"github.com/zhimoe/goru/internal/workspace"
 )
+
+const maxGrepFileBytes = 16 << 20
+
+func compileSearchMatcher(pat string) (func([]byte) bool, error) {
+	if re, err := regexp.Compile(pat); err == nil {
+		return re.Match, nil
+	} else if re2, err2 := regexp2.Compile(pat, regexp2.None); err2 == nil {
+		re2.MatchTimeout = 200 * time.Millisecond
+		return func(line []byte) bool {
+			matched, _ := re2.MatchString(string(line))
+			return matched
+		}, nil
+	} else {
+		return nil, err
+	}
+}
 
 // RegisterSearch registers glob and grep tools.
 func RegisterSearch(reg *tools.Registry, ws string) {
@@ -98,12 +117,13 @@ func RegisterSearch(reg *tools.Registry, ws string) {
 				return "", err
 			}
 			defer closeRoot(root)
-			re, err := regexp.Compile(pat)
+			matchLine, err := compileSearchMatcher(pat)
 			if err != nil {
 				return "", err
 			}
 			var b strings.Builder
 			hits := 0
+			explicitFile := false
 			visit := func(path string) error {
 				if err := ctx.Err(); err != nil {
 					return err
@@ -112,7 +132,13 @@ func RegisterSearch(reg *tools.Registry, ws string) {
 				if err != nil {
 					return err
 				}
-				if !info.Mode().IsRegular() || info.Size() > 1<<20 {
+				if !info.Mode().IsRegular() {
+					return nil
+				}
+				if info.Size() > maxGrepFileBytes {
+					if explicitFile {
+						return fmt.Errorf("%s exceeds grep size limit (%d bytes > %d)", path, info.Size(), maxGrepFileBytes)
+					}
 					return nil
 				}
 				f, err := root.Open(path)
@@ -120,11 +146,19 @@ func RegisterSearch(reg *tools.Registry, ws string) {
 					return err
 				}
 				defer f.Close()
-				sc := bufio.NewScanner(f)
-				sc.Buffer(nil, (1<<20)+1)
+				var probe [4096]byte
+				n, readErr := f.Read(probe[:])
+				if readErr != nil && readErr != io.EOF {
+					return readErr
+				}
+				if bytes.IndexByte(probe[:n], 0) >= 0 {
+					return nil
+				}
+				sc := bufio.NewScanner(io.MultiReader(bytes.NewReader(probe[:n]), f))
+				sc.Buffer(nil, (2<<20)+1)
 				for line := 1; sc.Scan(); line++ {
-					if re.Match(sc.Bytes()) {
-						fmt.Fprintf(&b, "%s:%d:%s\n", path, line, sc.Text())
+					if matchLine(sc.Bytes()) {
+						fmt.Fprintf(&b, "%s:%d:%s\n", path, line, strings.ToValidUTF8(sc.Text(), "\uFFFD"))
 						hits++
 						if hits >= 200 || b.Len() >= 1<<20 {
 							return fs.SkipAll
@@ -138,6 +172,7 @@ func RegisterSearch(reg *tools.Registry, ws string) {
 				return "", err
 			}
 			if !info.IsDir() {
+				explicitFile = true
 				err = visit(target)
 			} else {
 				err = walkSearch(ctx, root, target, visit)

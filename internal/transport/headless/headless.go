@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/zhimoe/goru/internal/config"
 	"github.com/zhimoe/goru/internal/core/engine"
 	"github.com/zhimoe/goru/internal/core/runtime"
 	"github.com/zhimoe/goru/internal/protocol"
@@ -65,11 +66,27 @@ func Run(ctx context.Context, rt *runtime.Runtime, opts Options) (protocol.TurnT
 		schema = string(data)
 	}
 
-	var approvalHook protocol.ApprovalHook
-	if f, ok := stdin.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+	effectiveMode := rt.Policy.SessionMode(opts.SessionID)
+	if opts.SessionID != "" {
+		if sess, err := rt.Store.GetSession(ctx, opts.SessionID); err == nil && sess.PermissionMode != "" {
+			effectiveMode = sess.PermissionMode
+		}
+	}
+	if opts.ApprovalMode != "" && !config.IsReadOnlyMode(effectiveMode) {
+		if parsedMode, err := config.ParsePermissionMode(opts.ApprovalMode); err == nil {
+			effectiveMode = parsedMode
+		}
+	}
+
+	isInteractive := isInteractiveTerminal(stdin, stderr)
+	var interactiveHook protocol.ApprovalHook
+	if isInteractive {
 		reader := bufio.NewReader(stdin)
-		approvalHook = protocol.ApprovalHookFunc(func(_ context.Context, req protocol.ApprovalRequest) (protocol.ApprovalDecision, error) {
+		interactiveHook = protocol.ApprovalHookFunc(func(_ context.Context, req protocol.ApprovalRequest) (protocol.ApprovalDecision, error) {
 			fmt.Fprintf(stderr, "\n[Approval Required] %s (%s)\n", req.ToolName, req.RiskLevel)
+			if req.Reason != "" {
+				fmt.Fprintf(stderr, "Reason: %s\n", req.Reason)
+			}
 			if req.Diff != "" {
 				fmt.Fprintln(stderr, req.Diff)
 			} else if len(req.Args) > 0 {
@@ -89,15 +106,56 @@ func Run(ctx context.Context, rt *runtime.Runtime, opts Options) (protocol.TurnT
 		})
 	}
 
-	var finalText strings.Builder
-	var emitMu sync.Mutex
-	var emitErr error
+	var approvalHook protocol.ApprovalHook
+	if effectiveMode == "yolo" {
+		// In headless yolo mode, auto-approve shell review prompts while preserving
+		// hard deny rules, explicit ask rules, protected paths, dangerous command
+		// blocklists, browser eval confirmation, and OS sandboxing.
+		approvalHook = protocol.ApprovalHookFunc(func(ctx context.Context, req protocol.ApprovalRequest) (protocol.ApprovalDecision, error) {
+			if req.Reason == "matched ask rule" {
+				if interactiveHook != nil {
+					return interactiveHook.RequestApproval(ctx, req)
+				}
+				return protocol.ApprovalDecision{Approved: false, Reason: "explicit ask rule requires interactive approval"}, nil
+			}
+			if req.ToolName == "browser" {
+				if interactiveHook != nil {
+					return interactiveHook.RequestApproval(ctx, req)
+				}
+				return protocol.ApprovalDecision{Approved: false, Reason: "browser eval requires interactive approval"}, nil
+			}
+			return protocol.ApprovalDecision{Approved: true, Reason: "auto-approved in headless yolo mode"}, nil
+		})
+	} else {
+		approvalHook = interactiveHook
+	}
+
+	var (
+		stepText     strings.Builder
+		lastStepText string
+		lastChar     byte
+		anyText      bool
+		emitMu       sync.Mutex
+		emitErr      error
+	)
 	emit := func(ev protocol.Event) {
 		emitMu.Lock()
 		defer emitMu.Unlock()
-		if ev.Type == protocol.EventTextDelta {
-			text, _ := ev.Payload["text"].(string)
-			finalText.WriteString(text)
+		switch ev.Type {
+		case protocol.EventTextDelta:
+			if ev.Payload["subagent_id"] == nil {
+				text, _ := ev.Payload["text"].(string)
+				if text != "" {
+					stepText.WriteString(text)
+					lastChar = text[len(text)-1]
+					anyText = true
+				}
+			}
+		case protocol.EventToolCallStart:
+			if ev.Payload["subagent_id"] == nil && stepText.Len() > 0 {
+				lastStepText = stepText.String()
+				stepText.Reset()
+			}
 		}
 		switch format {
 		case "stream-json":
@@ -138,9 +196,15 @@ func Run(ctx context.Context, rt *runtime.Runtime, opts Options) (protocol.TurnT
 		ApprovalHook:   approvalHook,
 	}, emit)
 
-	if format == "text" && finalText.Len() > 0 && !strings.HasSuffix(finalText.String(), "\n") {
+	if format == "text" && anyText && lastChar != '\n' {
 		fmt.Fprintln(stdout)
 	}
+
+	finalOut := stepText.String()
+	if finalOut == "" {
+		finalOut = lastStepText
+	}
+	finalOut = strings.ToValidUTF8(finalOut, "\uFFFD")
 
 	if err == nil && emitErr != nil {
 		return trace, fmt.Errorf("stream output: %w", emitErr)
@@ -149,11 +213,12 @@ func Run(ctx context.Context, rt *runtime.Runtime, opts Options) (protocol.TurnT
 		payload := map[string]any{
 			"session_id": trace.SessionID,
 			"turn_id":    trace.TurnID,
-			"output":     finalText.String(),
+			"output":     finalOut,
+			"final_text": finalOut,
 			"trace":      trace,
 		}
 		if err != nil {
-			payload["error"] = err.Error()
+			payload["error"] = strings.ToValidUTF8(err.Error(), "\uFFFD")
 		}
 		b, encodeErr := json.Marshal(payload)
 		if encodeErr != nil {
@@ -165,11 +230,20 @@ func Run(ctx context.Context, rt *runtime.Runtime, opts Options) (protocol.TurnT
 	}
 
 	if opts.OutputFile != "" && err == nil {
-		if wErr := atomicWriteFile(opts.OutputFile, []byte(finalText.String())); wErr != nil {
+		if wErr := atomicWriteFile(opts.OutputFile, []byte(finalOut)); wErr != nil {
 			return trace, wErr
 		}
 	}
 	return trace, err
+}
+
+func isInteractiveTerminal(stdin io.Reader, stderr io.Writer) bool {
+	if os.Getenv("CI") != "" {
+		return false
+	}
+	inFile, okIn := stdin.(*os.File)
+	errFile, okErr := stderr.(*os.File)
+	return okIn && okErr && term.IsTerminal(int(inFile.Fd())) && term.IsTerminal(int(errFile.Fd()))
 }
 
 func atomicWriteFile(path string, data []byte) error {

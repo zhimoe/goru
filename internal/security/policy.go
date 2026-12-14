@@ -177,11 +177,8 @@ func (p *PolicyEngine) EvaluateMode(mode, sessionID, toolName, riskLevel string,
 	// 2. Check dangerous shell commands.
 	if toolName == "run_command" {
 		if cmd, _ := args["command"].(string); cmd != "" {
-			lower := strings.ToLower(cmd)
-			for _, bad := range dangerousShellSubstrings {
-				if strings.Contains(lower, bad) {
-					return DecisionDeny, "command matches dangerous blocklist: " + bad
-				}
+			if bad, matched := isDangerousShellCommand(cmd); matched {
+				return DecisionDeny, "command matches dangerous blocklist: " + bad
 			}
 		}
 	}
@@ -437,6 +434,42 @@ func splitShellSegments(cmd string) []string {
 		}
 	}
 	return out
+}
+
+func isDangerousShellCommand(cmd string) (string, bool) {
+	lower := strings.ToLower(cmd)
+	for _, bad := range dangerousShellSubstrings {
+		if strings.Contains(lower, bad) {
+			return bad, true
+		}
+	}
+	for _, seg := range splitShellSegments(lower) {
+		fields := strings.Fields(seg)
+		if len(fields) >= 3 && (fields[0] == "rm" || strings.HasSuffix(fields[0], "/rm")) {
+			var recursive, force, rootTarget bool
+			for _, f := range fields[1:] {
+				switch {
+				case f == "--recursive":
+					recursive = true
+				case f == "--force":
+					force = true
+				case strings.HasPrefix(f, "-") && !strings.HasPrefix(f, "--"):
+					if strings.ContainsRune(f, 'r') {
+						recursive = true
+					}
+					if strings.ContainsRune(f, 'f') {
+						force = true
+					}
+				case f == "/" || f == "/*":
+					rootTarget = true
+				}
+			}
+			if recursive && force && rootTarget {
+				return "rm -rf /", true
+			}
+		}
+	}
+	return "", false
 }
 
 // Auto-approval accepts simple argv only. Shell expansion and command

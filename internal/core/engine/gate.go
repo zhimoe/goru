@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"strings"
 	"sync"
 	"time"
 	"uuid"
@@ -100,6 +101,7 @@ func (e *Engine) ExecuteToolGate(
 			ToolName:  tc.Name,
 			RiskLevel: tool.RiskLevel(),
 			Summary:   fmt.Sprintf("Allow %s (%s)?", tc.Name, tool.RiskLevel()),
+			Reason:    reason,
 			Diff:      diffStr,
 			Args:      tc.Arguments,
 		}
@@ -109,17 +111,21 @@ func (e *Engine) ExecuteToolGate(
 				"tool_name":   req.ToolName,
 				"risk_level":  req.RiskLevel,
 				"summary":     req.Summary,
+				"reason":      req.Reason,
 				"diff":        req.Diff,
 				"args":        req.Args,
 			})
 		}
 		if approvalHook == nil {
-			reason = "approval required but no interactive approval handler is attached"
-			e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "deny", tool.RiskLevel(), reason, tc.Arguments)
+			detail := "approval required but no interactive approval handler is attached"
+			if reason != "" {
+				detail = fmt.Sprintf("approval required (%s) but no interactive approval handler is attached; use built-in file/search tools or a simple single command instead of retrying similar commands", reason)
+			}
+			e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "deny", tool.RiskLevel(), detail, tc.Arguments)
 			tTrace.Status = "denied"
-			tTrace.Error = reason
+			tTrace.Error = detail
 			tTrace.DurationMS = time.Since(start).Milliseconds()
-			return protocol.ToolResult{ToolCallID: tc.ID, Name: tc.Name, Content: "Permission denied: " + reason, IsError: true, DurationMS: tTrace.DurationMS}, tTrace
+			return protocol.ToolResult{ToolCallID: tc.ID, Name: tc.Name, Content: "Permission denied: " + detail, IsError: true, DurationMS: tTrace.DurationMS}, tTrace
 		}
 		dec, err := approvalHook.RequestApproval(ctx, req)
 		if send != nil {
@@ -143,7 +149,7 @@ func (e *Engine) ExecuteToolGate(
 		if dec.AlwaysAllow {
 			e.policy.GrantSession(sessionID, tc.Name, tc.Arguments)
 		}
-		e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "prompt_allow", tool.RiskLevel(), "approved by user", tc.Arguments)
+		e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "prompt_allow", tool.RiskLevel(), cmp.Or(dec.Reason, "approved by user"), tc.Arguments)
 
 	case security.DecisionAllow:
 		e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "allow", tool.RiskLevel(), reason, tc.Arguments)
@@ -203,6 +209,8 @@ func (e *Engine) ExecuteToolGate(
 			tTrace.ExitCode = res.ExitCode
 		}
 	}
+	res.Content = strings.ToValidUTF8(res.Content, "\uFFFD")
+	tTrace.Error = strings.ToValidUTF8(tTrace.Error, "\uFFFD")
 	if e.redactor != nil {
 		var changed bool
 		res.Content, changed = e.redactor.RedactString(res.Content)

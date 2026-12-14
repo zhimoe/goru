@@ -1,7 +1,11 @@
 package llm
 
 import (
+	"bytes"
+	"encoding/json/v2"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -128,5 +132,119 @@ data: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}`},
 		if err == nil || len(res.ToolCalls) != 0 {
 			t.Fatalf("provider %s accepted partial stream: %+v", tc.provider, res)
 		}
+	}
+}
+
+func TestDeterministicRequestSerialization(t *testing.T) {
+	for _, typ := range []config.ProviderType{config.ProviderDeepSeek, config.ProviderAnthropic} {
+		t.Run(string(typ), func(t *testing.T) {
+			var bodies [][]byte
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				b, _ := io.ReadAll(r.Body)
+				bodies = append(bodies, b)
+				if typ == config.ProviderAnthropic {
+					_, _ = fmt.Fprintln(w, `data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}`)
+					return
+				}
+				_, _ = fmt.Fprintln(w, `data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}`)
+				_, _ = fmt.Fprintln(w, `data: [DONE]`)
+			}))
+			defer srv.Close()
+
+			p, err := NewProvider(config.ProviderProfile{Provider: typ, BaseURL: srv.URL}, "key", srv.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := Request{
+				Model:           "deepseek-flash",
+				ReasoningEffort: "high",
+				System:          "system prompt",
+				Messages:        []protocol.Message{{Role: protocol.RoleUser, Content: "hello"}},
+				Tools: []protocol.ToolSpec{{
+					Name:        "edit_file",
+					Description: "edit",
+					Parameters: map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"path":        map[string]any{"type": "string", "description": "a"},
+							"target":      map[string]any{"type": "string", "description": "b"},
+							"replacement": map[string]any{"type": "string", "description": "c"},
+							"replace_all": map[string]any{"type": "boolean", "description": "d"},
+						},
+						"required": []string{"path", "target", "replacement"},
+					},
+				}},
+			}
+			for range 12 {
+				if _, err := p.Stream(t.Context(), req, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i := 1; i < len(bodies); i++ {
+				if !bytes.Equal(bodies[0], bodies[i]) {
+					t.Fatalf("request %d serialized differently (breaks prompt cache):\nfirst: %s\ngot:   %s", i, bodies[0], bodies[i])
+				}
+			}
+		})
+	}
+}
+
+func TestOpenAIEmptyContentAlwaysPresent(t *testing.T) {
+	var body []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ = io.ReadAll(r.Body)
+		_, _ = fmt.Fprintln(w, `data: {"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}`)
+		_, _ = fmt.Fprintln(w, `data: [DONE]`)
+	}))
+	defer srv.Close()
+
+	p, err := NewProvider(config.ProviderProfile{Provider: config.ProviderDeepSeek, BaseURL: srv.URL}, "key", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = p.Stream(t.Context(), Request{
+		Model:  "deepseek-flash",
+		System: "sys",
+		Messages: []protocol.Message{
+			{Role: protocol.RoleUser, Content: "hi"},
+			{Role: protocol.RoleAssistant, Content: "", ToolCalls: []protocol.ToolCall{{ID: "c1", Name: "run_command", Arguments: map[string]any{"command": "true"}}}},
+			{Role: protocol.RoleTool, ToolRes: &protocol.ToolResult{ToolCallID: "c1", Name: "run_command", Content: ""}},
+		},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload struct {
+		Messages []map[string]any `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		t.Fatal(err)
+	}
+	for i, m := range payload.Messages {
+		if _, ok := m["content"]; !ok {
+			t.Fatalf("messages[%d] missing required content field: %+v", i, m)
+		}
+	}
+}
+
+func TestInvalidToolArgsTypedError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintln(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"read_file","arguments":"{broken"}}]},"finish_reason":"tool_calls"}]}`)
+		_, _ = fmt.Fprintln(w, `data: {"choices":[],"usage":{"prompt_tokens":42,"completion_tokens":7}}`)
+		_, _ = fmt.Fprintln(w, `data: [DONE]`)
+	}))
+	defer srv.Close()
+
+	p, err := NewProvider(config.ProviderProfile{Provider: config.ProviderDeepSeek, BaseURL: srv.URL}, "key", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := p.Stream(t.Context(), Request{Model: "deepseek-flash"}, nil)
+	toolErr, ok := errors.AsType[*InvalidToolArgsError](err)
+	if !ok {
+		t.Fatalf("expected *InvalidToolArgsError, got %T (%v)", err, err)
+	}
+	if toolErr.ToolName != "read_file" || len(resp.ToolCalls) != 0 || resp.Usage.InputTokens != 42 {
+		t.Fatalf("unexpected error/resp: err=%+v resp=%+v", toolErr, resp)
 	}
 }

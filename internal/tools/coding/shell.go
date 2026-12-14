@@ -215,6 +215,7 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 					mgr.pruneCompletedLocked()
 					mgr.mu.Unlock()
 				})
+				reg.Activate(ctx, "bash_output", "kill_shell")
 				return fmt.Sprintf("Started background job %s", job.id), nil
 			}
 

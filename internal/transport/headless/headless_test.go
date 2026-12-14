@@ -1,0 +1,170 @@
+package headless_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/v2"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/zhimoe/goru/internal/core/runtime"
+	"github.com/zhimoe/goru/internal/llm"
+	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/goru/internal/transport/headless"
+)
+
+type stepScriptProvider struct {
+	steps []func(req llm.Request, emit func(llm.Delta)) (llm.Response, error)
+	idx   int
+}
+
+func (*stepScriptProvider) Name() string { return "script" }
+func (p *stepScriptProvider) Stream(_ context.Context, req llm.Request, emit func(llm.Delta)) (llm.Response, error) {
+	if p.idx >= len(p.steps) {
+		return llm.Response{Text: "done", StopReason: "end_turn"}, nil
+	}
+	fn := p.steps[p.idx]
+	p.idx++
+	return fn(req, emit)
+}
+
+func TestHeadlessJSONFinalTextAndInvalidUTF8(t *testing.T) {
+	ws := t.TempDir()
+	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
+	if err := os.WriteFile(filepath.Join(ws, "bad.txt"), []byte("hello \xff\xfe world\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	prov := &stepScriptProvider{
+		steps: []func(llm.Request, func(llm.Delta)) (llm.Response, error){
+			func(_ llm.Request, emit func(llm.Delta)) (llm.Response, error) {
+				emit(llm.Delta{Text: "I will inspect bad.txt first."})
+				return llm.Response{
+					Text: "I will inspect bad.txt first.",
+					ToolCalls: []protocol.ToolCall{{
+						ID:        "c1",
+						Name:      "read_file",
+						Arguments: map[string]any{"path": "bad.txt"},
+					}},
+				}, nil
+			},
+			func(req llm.Request, emit func(llm.Delta)) (llm.Response, error) {
+				last := req.Messages[len(req.Messages)-1]
+				if last.ToolRes == nil || !strings.Contains(last.ToolRes.Content, "15 bytes") || !strings.Contains(last.ToolRes.Content, "invalid UTF-8") {
+					t.Errorf("unexpected read_file tool result: %+v", last.ToolRes)
+				}
+				emit(llm.Delta{Text: "bad.txt is 15 bytes and invalid UTF-8."})
+				return llm.Response{Text: "bad.txt is 15 bytes and invalid UTF-8.", StopReason: "end_turn"}, nil
+			},
+		},
+	}
+
+	rt, err := runtime.New(t.Context(), runtime.Options{
+		Workspace:      ws,
+		InMemoryStore:  true,
+		DisableMCP:     true,
+		ApprovalMode:   "auto",
+		CustomProvider: prov,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+
+	var stdout bytes.Buffer
+	_, err = headless.Run(t.Context(), rt, headless.Options{
+		Prompt:       "Read bad.txt",
+		OutputFormat: "json",
+		Stdin:        strings.NewReader(""),
+		Stdout:       &stdout,
+		Stderr:       io.Discard,
+	})
+	if err != nil {
+		t.Fatalf("headless.Run: %v", err)
+	}
+
+	var parsed struct {
+		Output    string `json:"output"`
+		FinalText string `json:"final_text"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &parsed); err != nil {
+		t.Fatalf("unmarshal json output: %v\n%s", err, stdout.String())
+	}
+	want := "bad.txt is 15 bytes and invalid UTF-8."
+	if parsed.Output != want || parsed.FinalText != want {
+		t.Fatalf("got output=%q final_text=%q, want %q", parsed.Output, parsed.FinalText, want)
+	}
+}
+
+func TestHeadlessYoloAutoApprovalAndHardBoundaries(t *testing.T) {
+	ws := t.TempDir()
+	cfgDir := t.TempDir()
+	t.Setenv("GORU_CONFIG_DIR", cfgDir)
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.json"), []byte(`{"permissions":{"ask":["run_command(echo askme)"]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var toolResults []protocol.ToolResult
+	prov := &stepScriptProvider{
+		steps: []func(llm.Request, func(llm.Delta)) (llm.Response, error){
+			func(_ llm.Request, _ func(llm.Delta)) (llm.Response, error) {
+				return llm.Response{
+					ToolCalls: []protocol.ToolCall{
+						{ID: "c1", Name: "run_command", Arguments: map[string]any{"command": "echo ok | cat"}},
+						{ID: "c2", Name: "run_command", Arguments: map[string]any{"command": "rm -r -f /"}},
+						{ID: "c3", Name: "run_command", Arguments: map[string]any{"command": "echo askme"}},
+					},
+				}, nil
+			},
+			func(req llm.Request, emit func(llm.Delta)) (llm.Response, error) {
+				for _, m := range req.Messages {
+					if m.Role == protocol.RoleTool && m.ToolRes != nil {
+						toolResults = append(toolResults, *m.ToolRes)
+					}
+				}
+				emit(llm.Delta{Text: "done"})
+				return llm.Response{Text: "done", StopReason: "end_turn"}, nil
+			},
+		},
+	}
+
+	rt, err := runtime.New(t.Context(), runtime.Options{
+		Workspace:      ws,
+		InMemoryStore:  true,
+		DisableMCP:     true,
+		ApprovalMode:   "yolo",
+		SandboxMode:    "off",
+		CustomProvider: prov,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+
+	_, err = headless.Run(t.Context(), rt, headless.Options{
+		Prompt:       "run checks",
+		ApprovalMode: "yolo",
+		OutputFormat: "json",
+		Stdin:        strings.NewReader(""),
+		Stdout:       io.Discard,
+		Stderr:       io.Discard,
+	})
+	if err != nil {
+		t.Fatalf("headless.Run: %v", err)
+	}
+	if len(toolResults) != 3 {
+		t.Fatalf("expected 3 tool results, got %d", len(toolResults))
+	}
+	if toolResults[0].IsError || !strings.Contains(toolResults[0].Content, "ok") {
+		t.Fatalf("expected compound command auto-approved in headless yolo, got %+v", toolResults[0])
+	}
+	if !toolResults[1].IsError || !strings.Contains(toolResults[1].Content, "dangerous blocklist") {
+		t.Fatalf("expected dangerous command hard-denied, got %+v", toolResults[1])
+	}
+	if !toolResults[2].IsError || !strings.Contains(toolResults[2].Content, "explicit ask rule") {
+		t.Fatalf("expected explicit ask rule still denied without interactive TTY, got %+v", toolResults[2])
+	}
+}

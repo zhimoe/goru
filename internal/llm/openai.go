@@ -79,7 +79,7 @@ type oaiStreamOptions struct {
 
 type oaiMessage struct {
 	Role       string        `json:"role"`
-	Content    any           `json:"content,omitempty"`
+	Content    any           `json:"content"`
 	ToolCalls  []oaiToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string        `json:"tool_call_id,omitempty"`
 	Name       string        `json:"name,omitempty"`
@@ -247,7 +247,7 @@ func (p *OpenAIProvider) Stream(ctx context.Context, req Request, onDelta func(D
 			payload.ResponseFormat = map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": "result", "schema": schema}}
 		}
 	}
-	bodyBytes, err := json.Marshal(payload)
+	bodyBytes, err := json.Marshal(payload, json.Deterministic(true))
 	if err != nil {
 		return Response{}, fmt.Errorf("marshal openai request: %w", err)
 	}
@@ -373,7 +373,13 @@ func (p *OpenAIProvider) Stream(ctx context.Context, req Request, onDelta func(D
 		parsed := make(map[string]any)
 		if rawArgs != "" {
 			if err := json.Unmarshal([]byte(rawArgs), &parsed); err != nil || parsed == nil {
-				return Response{}, fmt.Errorf("invalid tool arguments at index %d: expected JSON object", i)
+				usage.CostUSD = EstimateCost(req.Model, usage)
+				return Response{Usage: usage}, &InvalidToolArgsError{
+					Index:    i,
+					ToolName: ptc.name,
+					RawArgs:  rawArgs,
+					Err:      err,
+				}
 			}
 		}
 		toolCalls = append(toolCalls, protocol.ToolCall{

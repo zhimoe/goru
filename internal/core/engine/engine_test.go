@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"os"
@@ -771,5 +772,104 @@ func TestChildEarlyStopAndEmptyReport(t *testing.T) {
 		if err != nil || len(saved) != 1 || string(saved[0].StopReason) != id {
 			t.Fatal(saved, err)
 		}
+	}
+}
+
+type invalidArgsThenRecoverProvider struct {
+	calls int
+}
+
+func (*invalidArgsThenRecoverProvider) Name() string { return "recover-mock" }
+func (p *invalidArgsThenRecoverProvider) Stream(_ context.Context, req llm.Request, emit func(llm.Delta)) (llm.Response, error) {
+	p.calls++
+	if p.calls == 1 {
+		return llm.Response{Usage: protocol.Usage{InputTokens: 20, OutputTokens: 5}}, &llm.InvalidToolArgsError{
+			Index:    0,
+			ToolName: "read_file",
+			RawArgs:  "{broken",
+		}
+	}
+	if len(req.Tools) == 0 {
+		return llm.Response{}, errors.New("tools should remain available on invalid tool args recovery")
+	}
+	last := req.Messages[len(req.Messages)-1]
+	if !strings.Contains(last.Content, "invalid tool arguments") {
+		return llm.Response{}, errors.New("missing invalid tool args correction message")
+	}
+	if emit != nil {
+		emit(llm.Delta{Text: "recovered cleanly"})
+	}
+	return llm.Response{Text: "recovered cleanly", StopReason: "end_turn", Usage: protocol.Usage{InputTokens: 30, OutputTokens: 6}}, nil
+}
+
+func TestRecoverFromInvalidToolArgs(t *testing.T) {
+	eng, _ := newTestEngineWithSQLite(t, t.TempDir())
+	eng.registry.MustRegister(&tools.FuncTool{
+		ToolName: "read_file",
+		ToolDesc: "read",
+		Risk:     protocol.RiskRead,
+		ExecuteFn: func(context.Context, map[string]any) (string, error) {
+			return "ok", nil
+		},
+	})
+	prov := &invalidArgsThenRecoverProvider{}
+	eng.SetProvider("mock", "mock", prov)
+
+	trace, err := eng.RunTurn(t.Context(), TurnInput{SessionID: "s-recover", Prompt: "read file"}, nil)
+	if err != nil {
+		t.Fatalf("expected recovery from invalid tool args, got %v", err)
+	}
+	if prov.calls != 2 || trace.StopReason != "end_turn" || trace.Usage.InputTokens != 50 {
+		t.Fatalf("unexpected recovery trace: calls=%d trace=%+v", prov.calls, trace)
+	}
+}
+
+type badUTF8ToolProvider struct {
+	calls int
+}
+
+func (*badUTF8ToolProvider) Name() string { return "utf8-mock" }
+func (p *badUTF8ToolProvider) Stream(_ context.Context, _ llm.Request, emit func(llm.Delta)) (llm.Response, error) {
+	p.calls++
+	if p.calls == 1 {
+		return llm.Response{
+			ToolCalls: []protocol.ToolCall{{ID: "c1", Name: "bad_utf8", Arguments: map[string]any{}}},
+		}, nil
+	}
+	if emit != nil {
+		emit(llm.Delta{Text: "handled"})
+	}
+	return llm.Response{Text: "handled", StopReason: "end_turn"}, nil
+}
+
+func TestToolOutputInvalidUTF8Sanitized(t *testing.T) {
+	eng, _ := newTestEngineWithSQLite(t, t.TempDir())
+	eng.registry.MustRegister(&tools.FuncTool{
+		ToolName: "bad_utf8",
+		ToolDesc: "returns invalid utf8",
+		Risk:     protocol.RiskRead,
+		ExecuteFn: func(context.Context, map[string]any) (string, error) {
+			return "hello \xff\xfe world", nil
+		},
+	})
+	eng.SetProvider("mock", "mock", &badUTF8ToolProvider{})
+
+	var toolContent string
+	trace, err := eng.RunTurn(t.Context(), TurnInput{SessionID: "s-utf8", Prompt: "test"}, func(ev protocol.Event) {
+		if _, mErr := json.Marshal(ev); mErr != nil {
+			t.Errorf("event %s not JSON-marshalable: %v", ev.Type, mErr)
+		}
+		if ev.Type == protocol.EventToolCallResult {
+			toolContent, _ = ev.Payload["content"].(string)
+		}
+	})
+	if err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if _, err := json.Marshal(trace); err != nil {
+		t.Fatalf("trace not JSON-marshalable: %v", err)
+	}
+	if !strings.Contains(toolContent, "hello ") || !strings.Contains(toolContent, "\uFFFD") {
+		t.Fatalf("unexpected sanitized tool output: %q", toolContent)
 	}
 }

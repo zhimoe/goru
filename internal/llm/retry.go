@@ -138,17 +138,17 @@ func (r *RetryProvider) Stream(ctx context.Context, req Request, onDelta func(De
 		}
 		lastErr = err
 		if ctx.Err() != nil || emitted || attempt == attempts-1 {
-			return Response{}, err
+			return resp, err
 		}
 
 		var delay time.Duration
 		if apiErr, ok := errors.AsType[*APIError](err); ok {
 			if !apiErr.Retryable() {
-				return Response{}, err
+				return resp, err
 			}
 			delay = apiErr.RetryAfter
 		} else if !isTransientNetErr(err) {
-			return Response{}, err
+			return resp, err
 		}
 
 		if delay <= 0 {
