@@ -201,6 +201,7 @@ func newModel(ctx context.Context, rt *runtime.Runtime, sessionID string) *model
 	ta := textarea.New()
 	ta.Prompt = ""
 	ta.ShowLineNumbers = false
+	ta.EndOfBufferCharacter = ' '
 	ta.Placeholder = defaultInputPlaceholder
 	ta.CharLimit = 32768
 	ta.DynamicHeight = true
@@ -293,7 +294,8 @@ func (m *model) imageRows() int {
 }
 
 func (m *model) dockHeight() int {
-	return 2 + m.imageRows() + max(1, m.input.Height()) + m.autoRows() // status + attachment + input + footer, plus the completion menu
+	// status + attachment + input (top/bottom empty padding rows + textarea rows) + footer, plus autocomplete menu
+	return 2 + m.imageRows() + max(1, m.input.Height()) + 2 + m.autoRows()
 }
 
 func (m *model) layout() {
@@ -1023,6 +1025,16 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	case "enter":
+		// Trailing backslash continuation (`\` + Enter inserts a newline, matching niya).
+		if curLines := strings.Split(m.input.Value(), "\n"); m.input.Line() >= 0 && m.input.Line() < len(curLines) {
+			lineRunes := []rune(curLines[m.input.Line()])
+			if m.input.Column() == len(lineRunes) && len(lineRunes) > 0 && lineRunes[len(lineRunes)-1] == '\\' {
+				m.input, _ = m.input.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+				m.input.InsertString("\n")
+				m.updateAutocomplete()
+				return m, nil
+			}
+		}
 		if kind, items := m.menuItems(); len(items) > 0 {
 			m.autoIndex = min(max(m.autoIndex, 0), len(items)-1)
 			selected := items[m.autoIndex]
@@ -2059,26 +2071,24 @@ func (m *model) inputLines(width int) ([]string, int, int) {
 	if len(lines) > height {
 		lines = lines[:height]
 	}
-	inner := max(1, width-3)
-	out := make([]string, 0, height)
-	for i, line := range lines {
+	const leftPad = 2
+	inner := max(1, width-leftPad-1)
+	blankRow := inputFillStyle.Render(spaces(width))
+	out := make([]string, 0, height+2)
+	out = append(out, blankRow)
+	for _, line := range lines {
 		line = fitLine(line, inner)
-		prefix := "  "
-		prefixStyle := userTextStyle
-		if i == 0 {
-			prefix = "❯ "
-			prefixStyle = userPrefixStyle
-		}
-		pad := inputFillStyle.Render(spaces(max(0, width-3-lipgloss.Width(line))))
-		out = append(out, inputFillStyle.Render(" ")+prefixStyle.Render(prefix)+line+pad)
+		pad := inputFillStyle.Render(spaces(max(0, width-leftPad-lipgloss.Width(line))))
+		out = append(out, inputFillStyle.Render(spaces(leftPad))+line+pad)
 	}
-	cursorX, cursorY := 3, 0
+	out = append(out, blankRow)
+	cursorX, cursorY := leftPad, 1
 	if c := m.input.Cursor(); c != nil {
-		cursorX = 3 + c.Position.X
-		cursorY = c.Position.Y
+		cursorX = leftPad + c.Position.X
+		cursorY = 1 + c.Position.Y
 	}
 	cursorX = min(max(cursorX, 0), width-1)
-	cursorY = min(max(cursorY, 0), height-1)
+	cursorY = min(max(cursorY, 1), height)
 	return out, cursorX, cursorY
 }
 

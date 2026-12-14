@@ -69,7 +69,7 @@ func TestModelViewFitsAndShowsBanner(t *testing.T) {
 	plain := xansi.Strip(strings.Join(lines, "\n"))
 	for _, want := range []string{
 		"◈ goru", "v2.0.0", "Model", "deepseek/deepseek-flash", "Resources", "Shortcuts",
-		"/help · /login", "❯", "fixture-key",
+		"/help · /login", "Ask anything", "fixture-key",
 	} {
 		if want == "fixture-key" {
 			if strings.Contains(plain, want) {
@@ -384,22 +384,35 @@ func TestLoginWizardDeepSeekFlow(t *testing.T) {
 
 func TestMultilineInputRendersAndGrowsDock(t *testing.T) {
 	m, _ := newTestModel(t, "fixture-key")
+	// Empty input renders as 3 rows: blank top padding, middle input row, blank bottom padding.
+	lines, cursorX, cursorY := m.inputLines(m.contentWidth())
+	if len(lines) != 3 || cursorX != 2 || cursorY != 1 {
+		t.Fatalf("empty inputLines = %d rows, cursor=(%d,%d), want 3 rows cursor=(2,1)", len(lines), cursorX, cursorY)
+	}
+	if strings.TrimSpace(xansi.Strip(lines[0])) != "" || strings.TrimSpace(xansi.Strip(lines[2])) != "" {
+		t.Fatalf("top/bottom padding rows must be blank: top=%q bottom=%q", xansi.Strip(lines[0]), xansi.Strip(lines[2]))
+	}
+
 	m.input.SetValue("first line\nsecond line")
 	m.layout()
 	if m.input.Height() != 2 {
-		t.Fatalf("input height = %d, want 2", m.input.Height())
+		t.Fatalf("2-line input height = %d, want 2", m.input.Height())
 	}
 	view := m.View()
 	plain := xansi.Strip(view.Content)
-	if !strings.Contains(plain, "❯ first line") || !strings.Contains(plain, "second line") {
+	if !strings.Contains(plain, "  first line") || !strings.Contains(plain, "  second line") {
 		t.Fatalf("multiline input missing:\n%s", plain)
+	}
+	if strings.Contains(plain, "❯ first line") {
+		t.Fatalf("input box should not render leading prompt indicator:\n%s", plain)
 	}
 	if view.Cursor == nil {
 		t.Fatal("missing cursor")
 	}
-	// The cursor must stay on the input's second row, not the footer.
-	if view.Cursor.Y != m.height-2 {
-		t.Fatalf("cursor row = %d, want %d", view.Cursor.Y, m.height-2)
+	// Layout at bottom: [top pad][line 0][line 1][bottom pad][footer].
+	// Cursor on line 1 sits at m.height-3.
+	if view.Cursor.Y != m.height-3 {
+		t.Fatalf("cursor row = %d, want %d", view.Cursor.Y, m.height-3)
 	}
 
 	m.input.SetValue("")

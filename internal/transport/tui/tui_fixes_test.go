@@ -186,3 +186,15 @@ func TestCtrlTTogglesThoughtsAndModeCycleAndModelPicker(t *testing.T) {
 		t.Fatalf("expected /model to open model picker, got %+v", m.picker)
 	}
 }
+
+func TestBackslashEnterInsertsNewline(t *testing.T) {
+	m, _ := newTestModel(t, "fixture-key")
+	m.input.SetValue(`first\`)
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.busy {
+		t.Fatal("trailing backslash + Enter should insert newline, not submit")
+	}
+	if got := m.input.Value(); got != "first\n" {
+		t.Fatalf("backslash continuation value = %q, want %q", got, "first\n")
+	}
+}
