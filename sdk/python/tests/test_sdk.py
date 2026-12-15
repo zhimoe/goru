@@ -1,7 +1,7 @@
 import os
 import unittest
 
-from mote_sdk import MoteSubprocessClient
+from mote_sdk import MoteSubprocessClient, __version__
 
 
 class TestMoteSubprocessSDK(unittest.TestCase):
@@ -10,7 +10,7 @@ class TestMoteSubprocessSDK(unittest.TestCase):
         with MoteSubprocessClient(binary=binary, extra_args=["--no-session", "--no-mcp"]) as client:
             info = client.initialize()
             self.assertEqual(info["name"], "mote")
-            self.assertEqual(info["version"], "2.0.2")
+            self.assertEqual(info["version"], __version__)
 
             sess = client.create_session("python-sdk-test")
             self.assertTrue(sess["id"])

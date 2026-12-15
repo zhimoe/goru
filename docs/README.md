@@ -35,3 +35,5 @@ for doc in README.md docs/*.md docs/plans/*.md; do
 done
 go test ./internal/protocol
 ```
+
+发布版本运行 `./scripts/release.sh X.Y.Z`。脚本会更新版本号、运行 Go 与 Python SDK 测试、构建 macOS arm64、Linux amd64 与 Windows amd64 二进制及校验和，推送标签并创建 GitHub Release。支持 `--dry-run`、`--skip-tests` 和 `--notes-file`。

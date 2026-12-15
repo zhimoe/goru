@@ -12,6 +12,7 @@ import (
 	"github.com/zhimoe/mote/internal/config"
 	"github.com/zhimoe/mote/internal/core/runtime"
 	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/version"
 )
 
 func newTestModel(t *testing.T, envKey string) (*model, *runtime.Runtime) {
@@ -68,7 +69,7 @@ func TestModelViewFitsAndShowsBanner(t *testing.T) {
 	lines := assertFrameWidth(t, m)
 	plain := xansi.Strip(strings.Join(lines, "\n"))
 	for _, want := range []string{
-		"◈ mote", "v2.0.2", "Model", "deepseek/deepseek-flash", "Resources", "Shortcuts",
+		"◈ mote", "v" + version.Version, "Model", "deepseek/deepseek-flash", "Resources", "Shortcuts",
 		"/help · /login", "Ask anything", "fixture-key",
 	} {
 		if want == "fixture-key" {

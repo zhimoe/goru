@@ -51,4 +51,4 @@ Open [localhost](http://127.0.0.1:4096). To build the standalone server, run `go
 
 ## Development
 
-Review the [architecture](docs/architecture.md), [configuration example](config.example.json) and [evaluation kit](eval/README.md). Run `go test ./...` for the Go suite. The [documentation index](docs/README.md) links to verification steps, planned work and historical results.
+Review the [architecture](docs/architecture.md), [configuration example](config.example.json) and [evaluation kit](eval/README.md). Run `go test ./...` for the Go suite. The [documentation index](docs/README.md) links to verification steps, planned work and historical results. Cut a release with `./scripts/release.sh X.Y.Z`; it bumps the shared version, runs tests, builds macOS arm64, Linux amd64 and Windows amd64 binaries, pushes the tag and publishes the GitHub release.
