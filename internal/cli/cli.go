@@ -707,27 +707,56 @@ func runInspect(ctx context.Context, what string, args []string, stdout, stderr 
 }
 
 func printHelp(w io.Writer) {
-	fmt.Fprintf(w, `Mote v%s — Unified Go Agent Kernel & Terminal Coding CLI
+	fmt.Fprintf(w, `Mote v%s · Terminal coding agent
 
 Usage:
-  mote                          Launch interactive Terminal Coding TUI
-  mote login                    Provider setup (DeepSeek / OpenAI / Anthropic / custom)
-  mote -p "prompt" [flags]      Headless one-shot execution (text / json / stream-json)
-  mote --print "prompt" [flags] Headless one-shot execution
-  mote run [flags] "prompt"     Headless one-shot execution
-  mote serve [flags]            HTTP + SSE + WebSocket Agent Server + Embedded Web Terminal UI
-  mote rpc [flags]              Bidirectional JSON-RPC 2.0 over stdio (for Python SDK)
-  mote acp [flags]              Agent Client Protocol (ACP v1/v2) over stdio (Zed/editors)
-  mote doctor [--json]          Check providers, OS sandbox, agent-browser, tools, MCP, plugins
-  mote trust [path]             Trust project-local .mote config/plugins/MCP
-  mote sessions <subcommand>    list | fork | rewind | delete
-  mote audit [flags]            Inspect append-only security audit log
-  mote mcp | skills | plugins   Inspect configured MCP servers, Agent Skills, MoeJS plugins
+  mote [options]                 Start an interactive session
+  mote <command> [options]       Run a command
 
-Approval modes: ask | auto | plan | yolo  (override with --approval)
-Headless flags: -p/--print, --image FILE, --json, --output-format, --output-schema
+Examples:
+  mote login                     Connect a model provider
+  mote --model MODEL             Open the TUI with a model override
+  mote -p "Summarize @README.md" Print one answer and exit
+  mote run --json "Review this"  Return structured output
+  mote serve --port 4096         Start the local web terminal and API
 
-Providers (configure with `+"`mote login`"+`, the TUI /login wizard, or env vars):
-  deepseek (%s), openai (%s), anthropic (%s); any OpenAI-compatible base URL
+Workspace & sessions:
+  tui [--session ID]             Open the terminal or resume by ID
+  sessions                       list | fork | rewind | delete
+  trust [path]                   Trust project configuration and extensions
+  doctor [--json]                Check providers, sandbox and tools
+  audit                          Inspect the security log
+
+Extensions & integrations:
+  mcp | skills | plugins         Inspect configured extensions
+  serve                          HTTP, SSE, WebSocket and web terminal
+  rpc                            JSON-RPC over stdio
+  acp                            Agent Client Protocol for editors
+
+Common options:
+  --workspace DIR, --config FILE    Select workspace and configuration
+  --provider NAME, --model MODEL    Override configured provider or model
+  --session ID, --no-session        Resume by ID or use temporary storage
+  --approval MODE                   ask | auto | plan | yolo
+  --sandbox MODE                    read-only | workspace-write | off
+  --no-net, --no-mcp                Disable sandbox networking or MCP
+  --trust                           Trust project-local configuration
+
+One-shot options:
+  -p, --print, run, exec            Run once without opening the TUI
+  --image FILE                      Attach an image (repeatable)
+  --json, --output-format FORMAT    text | json | stream-json
+  --output-file FILE                Save the final answer
+  --output-schema SCHEMA            Validate against a JSON schema
+
+Providers:
+  DeepSeek (%s), OpenAI (%s), Anthropic (%s)
+  Use mote login for custom OpenAI-compatible endpoints.
+
+Help:
+  mote run --help                   Full one-shot usage
+  /help · /help coding · /help init Interactive commands and shortcuts
+  -h, --help                        Show this help
+  -v, --version                     Print version
 `, Version, config.BuiltinProviders[0].EnvVar, config.BuiltinProviders[1].EnvVar, config.BuiltinProviders[2].EnvVar)
 }

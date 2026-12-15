@@ -10,6 +10,7 @@ import (
 // applySession replaces the visible transcript with a persisted session branch.
 func (m *model) applySession(sess protocol.Session, msgs []protocol.Message) {
 	m.sessionTools[m.sessionID] = m.disabledTools
+	m.initDraft = nil
 	m.sessionID = sess.ID
 	m.entries = nil
 	m.selection = nil

@@ -224,7 +224,7 @@ func buildBanner(rt *runtime.Runtime, sessionID string, width int) []string {
 	// stay on a single line instead of wrapping under the label column.
 	bw := max(8, width)
 	rule := bannerRuleStyle.Render(strings.Repeat("─", bw))
-	title := brandStyle.Render("◈ mote") + textStyle.Render(" · v"+versionString())
+	title := brandStyle.Render("◆ mote") + textStyle.Render(" · v"+versionString())
 	const slogan = "Go-native agent kernel"
 	subtitle := "Terminal coding agent · workspace-scoped tools · approval-gated actions"
 

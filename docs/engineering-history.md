@@ -4,6 +4,7 @@
 
 ## 本地 Agent 交付（2026-12-15）
 
+- [x] S01、S02、S05、S06。分组帮助与补全共用命令表，补齐 [CLI 帮助检查](../internal/cli/headless_args_test.go)。[终端回归测试](../internal/transport/tui/project_test.go)覆盖上下文压缩、工具过滤、未知窗口、项目指令预览、拒绝过期写入和只读模式。
 - [x] P0-03 [多文件补丁](../internal/tools/coding/patch.go)、[批次预检与失败回滚](../internal/workspace/batch.go)。每轮沿用用户消息检查点。/changes 支持按文件或编号代码块撤销，/rewind 回退整个分支。已覆盖冲突、中途失败、外部改动、失效快照和连续回退。
 - [x] P0-04 [终端](../internal/tools/coding/terminal.go) 支持前台输出事件、交互管道、Unix PTY、输入与 EOF、任务日志分页、完成提醒和会话归属校验。Windows 原生 ConPTY 仍属平台扩展。
 - [x] A04 [Git 工作树隔离](../internal/core/runtime/worktree.go) 和父会话审查。已覆盖两代理同文件冲突、脏工作区、摘要变化、拒绝、清理失败和回退。

@@ -93,3 +93,15 @@ func TestHeadlessInputBoundaries(t *testing.T) {
 		t.Fatalf("oversize: %d %s", rc, fail.String())
 	}
 }
+
+func TestTopLevelHelp(t *testing.T) {
+	var out, fail strings.Builder
+	if rc := Run([]string{"--help"}, strings.NewReader(""), &out, &fail); rc != 0 || fail.Len() != 0 {
+		t.Fatalf("%d: %s", rc, fail.String())
+	}
+	for _, part := range []string{"Examples:", "--workspace", "--config", "--model", "--session", "--sandbox", "--approval", "--no-net", "--no-session", "--no-mcp", "--trust", "--output-file", "--output-schema", "/help coding", "mote run --help"} {
+		if !strings.Contains(out.String(), part) {
+			t.Errorf("missing %q", part)
+		}
+	}
+}

@@ -3,13 +3,14 @@ package engine
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"uuid"
 
 	"github.com/zhimoe/mote/internal/llm"
-
 	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/tools"
 )
 
 func (e *Engine) buildContextMessages(ctx context.Context, sessionID, headID string) ([]protocol.Message, error) {
@@ -17,6 +18,7 @@ func (e *Engine) buildContextMessages(ctx context.Context, sessionID, headID str
 	if err != nil {
 		return nil, err
 	}
+	branch = slices.DeleteFunc(branch, func(m protocol.Message) bool { return m.Kind == "local_init" })
 	for i := len(branch) - 1; i >= 0; i-- {
 		if branch[i].Kind == "compaction" {
 			// Keep the original task and most recent complete exchange addressable
@@ -172,19 +174,76 @@ func (e *Engine) compact(ctx context.Context, sessionID string, send func(protoc
 func estimateTokens(msgs []protocol.Message) int {
 	chars := 0
 	for _, m := range msgs {
-		for _, img := range m.Images {
-			chars += len(img.Data) + 512
-		}
-		chars += len(m.Content) + len(m.Thinking)
-		if len(m.ToolCalls) > 0 {
-			chars += len(protocol.MarshalJSONString(m.ToolCalls))
-		}
-		if m.ToolRes != nil {
-			chars += len(m.ToolRes.Content)
-			for _, img := range m.ToolRes.Images {
-				chars += len(img.Data) + 512
-			}
-		}
+		chars += messageBytes(m)
 	}
 	return chars / 4
+}
+
+func messageBytes(m protocol.Message) int {
+	chars := 0
+	for _, img := range m.Images {
+		chars += len(img.Data) + 512
+	}
+	chars += len(m.Content) + len(m.Thinking)
+	if len(m.ToolCalls) > 0 {
+		chars += len(protocol.MarshalJSONString(m.ToolCalls))
+	}
+	if m.ToolRes != nil {
+		chars += len(m.ToolRes.Content)
+		for _, img := range m.ToolRes.Images {
+			chars += len(img.Data) + 512
+		}
+	}
+	return chars
+}
+
+// ContextEstimate describes a normal next turn before the next user message.
+// It excludes cumulative usage and transient per-turn overrides.
+type ContextEstimate struct {
+	Model        string
+	Window       int
+	Instructions int
+	Definitions  int
+	Conversation int
+	Results      int
+}
+
+func (e *Engine) EstimateContext(ctx context.Context, sid string, allowed []string) (ContextEstimate, error) {
+	sess, err := e.store.GetSession(ctx, sid)
+	if err != nil {
+		return ContextEstimate{}, err
+	}
+	history, err := e.buildContextMessages(ctx, sid, sess.HeadEventID)
+	if err != nil {
+		return ContextEstimate{}, err
+	}
+	provider, model := e.SessionModel(sid)
+	e.mu.RLock()
+	window := e.cfg.Profiles[provider].ContextWindow
+	system := e.systemPrompt
+	e.mu.RUnlock()
+	mode := e.policy.SessionMode(sid)
+	system += "\n\n" + runtimePromptBlock(mode, e.cfg.Sandbox.Mode, false)
+	scope := tools.WithScope(ctx, sid, allowed)
+	if mode == "plan" {
+		e.registry.Activate(scope, "update_plan")
+	}
+	specs := e.registry.SpecsFor(scope)
+	var chat, results int
+	for _, msg := range history {
+		if msg.Role == protocol.RoleTool {
+			results += messageBytes(msg)
+		} else {
+			chat += messageBytes(msg)
+		}
+	}
+	// Round each pair as a unit, just like the auto-compaction threshold.
+	return ContextEstimate{
+		Model:        model,
+		Window:       window,
+		Instructions: len(system) / 4,
+		Definitions:  (len(system)+len(protocol.MarshalJSONString(specs)))/4 - len(system)/4,
+		Conversation: chat / 4,
+		Results:      (chat+results)/4 - chat/4,
+	}, nil
 }

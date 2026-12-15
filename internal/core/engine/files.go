@@ -369,3 +369,25 @@ func (e *Engine) ApplyReviewed(ctx context.Context, sid string, batch []workspac
 	}()
 	return e.Journal(ctx, sid, batch, func() error { return workspace.ApplyBatch(ctx, root, batch, nil) })
 }
+
+// ApplyInstructionDraft anchors a local edit even in a brand-new session.
+// The journal entry is visible to /changes but never sent to the model.
+func (e *Engine) ApplyInstructionDraft(ctx context.Context, sid string, change workspace.Change) error {
+	release, err := e.ReserveSession(sid)
+	if err != nil {
+		return err
+	}
+	defer release()
+	sess, err := e.store.GetSession(ctx, sid)
+	if err != nil {
+		return err
+	}
+	if sess.Workspace != e.cfg.Workspace || change.Path != "AGENTS.md" || config.IsReadOnlyMode(sess.PermissionMode) || config.IsReadOnlyMode(e.policy.SessionMode(sid)) {
+		return errors.New("cannot initialize instructions in this session")
+	}
+	msg := protocol.Message{ID: uuid.New().String(), SessionID: sid, ParentID: sess.HeadEventID, Role: protocol.RoleUser, Kind: "local_init", Content: "/init apply", CreatedAt: time.Now().UTC()}
+	if err := e.store.AppendMessage(ctx, msg); err != nil {
+		return err
+	}
+	return e.ApplyReviewed(context.WithValue(ctx, messageKey{}, msg.ID), sid, []workspace.Change{change})
+}

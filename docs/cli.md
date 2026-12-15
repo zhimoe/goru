@@ -2,6 +2,10 @@
 
 从仓库根目录构建 `go build -o bin/mote ./cmd/mote`。下列命令使用本地二进制，已安装时可替换为 `mote`。交互式操作见 [TUI 命令](tui-commands.md)。
 
+## 查找命令
+
+`mote --help` 按启动示例、工作区与会话、扩展与集成、通用选项和单次执行选项列出入口。`mote run --help` 查看脚本用法。进入终端后，输入 `/help` 浏览交互命令，或用 `/help coding` 和 `/help context` 查看分组与单项说明。
+
 ## 单次调用
 
 ```sh

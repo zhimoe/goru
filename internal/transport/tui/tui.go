@@ -63,51 +63,6 @@ type clipboardImageMsg struct {
 	err error
 }
 
-type slashCommand struct {
-	name string
-	args string
-	desc string
-}
-
-var slashCommands = []slashCommand{
-	{"login", "", "Connect DeepSeek, OpenAI, or an OpenAI-compatible provider"},
-	{"status", "", "Show workspace, session, model, mode, and usage"},
-	{"session", "", "Show the current session summary"},
-	{"name", "<title>", "Rename the current session"},
-	{"new", "", "Start a new session"},
-	{"resume", "[id]", "Resume a saved session"},
-	{"changes", "[reject] <id> [hunks]", "Review or reject file changes"},
-	{"rewind", "[message-id]", "Restore files and transcript to an earlier message"},
-	{"diff", "[staged|path]", "Show the workspace git diff"},
-	{"copy", "[last|user|tool|selection|code]", "Copy transcript text to the clipboard"},
-	{"tools", "[+name|-name|reset]", "List or toggle tools for this session"},
-	{"trust", "[status|allow|deny]", "Show or update workspace trust"},
-	{"logout", "[provider]", "Remove a provider credential"},
-	{"plan", "[task|approve|off]", "Enter read-only plan mode or approve a plan"},
-	{"review", "[staged|path]", "Review the current diff in a read-only turn"},
-	{"tasks", "[list|log <id> [page]|stop|run|tty|send|eof]", "Manage background shell jobs"},
-	{"agents", "[list|report|wait|send|answer|stop|steer|diff|merge|discard]", "Manage child subagent sessions"},
-	{"search", "<query>", "Search the current session transcript"},
-	{"export", "[path.md|.jsonl|.html]", "Export the transcript into the workspace"},
-	{"paste", "[clear]", "Attach a PNG image from the clipboard"},
-	{"queue", "<prompt>", "Queue a follow-up message to run after the active turn"},
-	{"model", "[provider] [model]", "Show or switch the active model"},
-	{"thinking", "[level]", "Set reasoning effort for this model"},
-	{"mode", "<ask|auto|plan|yolo>", "Switch the approval mode"},
-	{"expand", "[last|all|collapse]", "Expand or collapse thinking and tool output"},
-	{"compact", "", "Summarize older turns to free context"},
-	{"fork", "[title]", "Fork this session"},
-	{"clear", "", "Clear the transcript"},
-	{"skills", "", "List discovered Agent Skills"},
-	{"plugins", "", "List MoeJS plugins"},
-	{"mcp", "", "List MCP servers"},
-	{"audit", "", "Show recent security audit events"},
-	{"doctor", "", "Show provider, sandbox, tools, and MCP status"},
-	{"reload", "", "Reload skills, plugins, MCP, and instructions"},
-	{"help", "", "Show commands and shortcuts"},
-	{"quit", "", "Exit mote"},
-}
-
 type model struct {
 	ctx       context.Context
 	rt        *runtime.Runtime
@@ -144,6 +99,7 @@ type model struct {
 	turnStarted    time.Time
 	thoughtStarted time.Time
 	usage          protocol.Usage
+	initDraft      *runtime.InstructionDraft
 	contextTokens  int
 	toolEntries    map[string]int
 	watchedTasks   map[string]bool
@@ -348,46 +304,9 @@ func (m *model) computeMenu() (menuKind, []menuItem) {
 		if strings.HasPrefix(value, "/") && !strings.ContainsAny(value, " \t") {
 			query := strings.ToLower(strings.TrimPrefix(trimmed, "/"))
 			var out []menuItem
-			seen := map[string]bool{}
-			for _, cmd := range slashCommands {
-				seen[cmd.name] = true
-				if query == "" || strings.HasPrefix(cmd.name, query) {
-					out = append(out, menuItem{
-						label: commandLabel(cmd),
-						value: cmd.name,
-						desc:  cmd.desc,
-					})
-				}
-			}
-			if m.rt != nil {
-				var extras []slashCommand
-				for name, c := range m.rt.Commands {
-					if seen[name] {
-						continue
-					}
-					seen[name] = true
-					extras = append(extras, slashCommand{name: name, desc: cmp.Or(c.Description, "Custom command")})
-				}
-				if m.rt.Plugins != nil {
-					for _, p := range m.rt.Plugins.List() {
-						for _, name := range p.Commands {
-							if seen[name] {
-								continue
-							}
-							seen[name] = true
-							extras = append(extras, slashCommand{name: name, desc: "Plugin command (" + p.Name + ")"})
-						}
-					}
-				}
-				slices.SortFunc(extras, func(a, b slashCommand) int { return cmp.Compare(a.name, b.name) })
-				for _, cmd := range extras {
-					if query == "" || strings.HasPrefix(strings.ToLower(cmd.name), query) {
-						out = append(out, menuItem{
-							label: commandLabel(cmd),
-							value: cmd.name,
-							desc:  cmd.desc,
-						})
-					}
+			for _, cmd := range m.availableCommands() {
+				if strings.HasPrefix(strings.ToLower(cmd.name), query) {
+					out = append(out, menuItem{label: commandLabel(cmd), value: cmd.name, desc: cmd.desc})
 				}
 			}
 			if len(out) > 0 {
@@ -1163,6 +1082,13 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.busy {
+			if !strings.Contains(text, "\n") && strings.HasPrefix(text, "/") {
+				switch strings.ToLower(strings.Fields(text)[0]) {
+				case "/context", "/help", "/init":
+					m.handleSlash(text)
+					return m, nil
+				}
+			}
 			if !strings.Contains(text, "\n") && (text == "/agents" || strings.HasPrefix(text, "/agents ")) {
 				m.cmdAgents(strings.TrimSpace(strings.TrimPrefix(text, "/agents")))
 				cmd := m.nextCmd
@@ -1662,7 +1588,11 @@ func (m *model) handleSlash(line string) (quit bool) {
 		m.selection = nil
 		m.refreshViewport(true)
 	case "/help":
-		m.appendEntry(entry{kind: entryRaw, lines: helpLines(m.contentWidth())})
+		m.appendEntry(entry{kind: entryRaw, lines: helpLines(m.contentWidth(), arg, m.availableCommands())})
+	case "/context":
+		m.cmdContext()
+	case "/init":
+		m.cmdInit(arg)
 	case "/status":
 		m.cmdStatus()
 	case "/session":
@@ -1887,95 +1817,6 @@ func (m *model) handleSlash(line string) (quit bool) {
 		m.appendError("Unknown command: " + cmd + " (type /help)")
 	}
 	return false
-}
-
-func helpLines(width int) []string {
-	type section struct {
-		title string
-		rows  [][2]string
-	}
-	sections := []section{
-		{"Session", [][2]string{
-			{"/status · /session", "Show workspace and session status"},
-			{"/name <title>", "Rename the current session"},
-			{"/new", "Start a new session"},
-			{"/resume [id]", "Resume a saved session"},
-			{"/changes [reject] <id> [hunks]", "Review file changes"},
-			{"/rewind [message-id]", "Restore files and transcript"},
-			{"/clear", "Clear the transcript"},
-			{"/compact", "Summarize older turns to free context"},
-			{"/fork [title]", "Fork this session"},
-			{"/quit", "Exit mote"},
-		}},
-		{"Model", [][2]string{
-			{"/login", "Connect DeepSeek, OpenAI, or an OpenAI-compatible endpoint"},
-			{"/logout [provider]", "Remove a stored provider credential"},
-			{"/model [provider] [model]", "Show or switch the active model"},
-			{"/thinking [level]", "Set reasoning effort for this model"},
-		}},
-		{"Work", [][2]string{
-			{"/mode <ask|auto|plan|yolo>", "Switch approval mode"},
-			{"/diff [staged|path]", "Show the workspace git diff"},
-			{"/copy [last|user|tool|selection|code]", "Copy transcript text"},
-			{"/tools [+name|-name|reset]", "List or toggle tools for this session"},
-			{"/trust [status|allow|deny]", "Show or update workspace trust"},
-			{"/plan [task|approve|off]", "Read-only planning and approval"},
-			{"/review [staged|path]", "Read-only diff review"},
-			{"/tasks [list|log|stop|run|tty|send|eof]", "Manage background shell jobs"},
-			{"/agents [list|report|wait|send|answer|stop|steer|diff|merge|discard]", "Manage child subagent sessions"},
-			{"/search <query>", "Search the current transcript"},
-			{"/export [path]", "Export Markdown, JSONL, or HTML"},
-			{"/paste [clear]", "Attach or clear clipboard images"},
-			{"/expand [last|all|collapse]", "Expand or collapse thinking and tool output"},
-			{"/skills · /plugins · /mcp", "Inspect extensions"},
-			{"/audit · /doctor", "Inspect audit events and runtime health"},
-			{"/reload", "Reload skills, plugins, MCP, and instructions"},
-		}},
-		{"Input", [][2]string{
-			{"Enter", "Send, accept autocomplete, or steer while busy"},
-			{"Tab (while busy)", "Queue a follow-up prompt (/queue <prompt>)"},
-			{"Ctrl+J · Alt+Enter · Ctrl+Enter", "Insert a newline"},
-			{"Esc · Ctrl+C", "Interrupt turn; Ctrl+C clears draft, then exits"},
-			{"PgUp · PgDn · Home · End", "Scroll the transcript"},
-			{"Tab", "Complete a /command or @file"},
-			{"Shift+Tab", "Cycle approval mode (ask/auto/plan/yolo)"},
-			{"Ctrl+O · Ctrl+T", "Expand/collapse output · toggle thinking visibility"},
-			{"Ctrl+V · Alt+V", "Paste clipboard image (Alt+V on Windows)"},
-			{"↑ · ↓", "Move lines; history at first/last line"},
-			{"Ctrl+P · Ctrl+N", "Previous or next input history"},
-			{"Mouse drag", "Select transcript text and copy it"},
-			{"@path", "Attach a workspace file; Tab completes paths"},
-			{"!command", "Run a local shell command"},
-		}},
-	}
-	keyWidth := 0
-	for _, s := range sections {
-		for _, row := range s.rows {
-			keyWidth = max(keyWidth, lipgloss.Width(row[0]))
-		}
-	}
-	keyWidth = min(keyWidth, 30)
-	out := []string{"  " + brandStyle.Render("Commands")}
-	indent := "    " + spaces(keyWidth+2)
-	for _, s := range sections {
-		out = append(out, "")
-		out = append(out, "  "+dimStyle.Render(s.title))
-		for _, row := range s.rows {
-			key := textStyle.Render(row[0])
-			pad := spaces(keyWidth - lipgloss.Width(row[0]))
-			line := "    " + key + pad + "  " + mutedStyle.Render(row[1])
-			if lipgloss.Width(line) <= width-1 {
-				out = append(out, line)
-			} else {
-				out = append(out, "    "+key)
-				for _, wrapped := range wrapCells(row[1], max(10, width-len(indent))) {
-					out = append(out, indent+mutedStyle.Render(wrapped))
-				}
-			}
-		}
-	}
-	out = append(out, "")
-	return out
 }
 
 // ---------------------------------------------------------------------------
@@ -2244,7 +2085,7 @@ func (m *model) footerLine(width int) string {
 	prov, modelName := m.rt.Engine.SessionModel(m.sessionID)
 	prof := m.rt.Config.Profiles[prov]
 	branch := m.refreshGitBranch(false)
-	left := brandStyle.Render("◈ mote")
+	left := brandStyle.Render("◆ mote")
 	if ws := shortenPath(m.rt.Config.Workspace, max(12, width/4)); ws != "" {
 		left += mutedStyle.Render(" · " + ws)
 		if branch != "" {
