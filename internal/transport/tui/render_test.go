@@ -87,6 +87,9 @@ func TestBannerShortcutsStayOnOneLine(t *testing.T) {
 	m, rt := newTestModel(t, "fixture-key")
 	for _, width := range []int{99, 79, 76, 60, 40} {
 		lines := buildBanner(rt, m.sessionID, width)
+		if got := lipgloss.Width(xansi.Strip(lines[0])); got != width {
+			t.Fatalf("width %d: banner rule width = %d, want full width", width, got)
+		}
 		shortcutRows := 0
 		for _, line := range lines {
 			plain := xansi.Strip(line)

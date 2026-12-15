@@ -220,10 +220,9 @@ func buildBanner(rt *runtime.Runtime, sessionID string, width int) []string {
 	if rt == nil {
 		return nil
 	}
-	// Keep the shortcuts row on a single line (like niya) instead of wrapping
-	// it under the label column. The banner grows to fit that row when the
-	// terminal is wide enough, and never exceeds the terminal width.
-	bw := min(max(8, width), max(76, 4+bannerLabelWidth+lipgloss.Width(bannerShortcuts)))
+	// Span the full content width so the longest row (Shortcuts) has room to
+	// stay on a single line instead of wrapping under the label column.
+	bw := max(8, width)
 	rule := bannerRuleStyle.Render(strings.Repeat("─", bw))
 	title := brandStyle.Render("◈ goru") + textStyle.Render(" · v"+versionString())
 	const slogan = "Go-native agent kernel"
