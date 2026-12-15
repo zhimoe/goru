@@ -1,0 +1,105 @@
+# Web Terminal 与 HTTP API
+
+## 启动和认证
+
+默认在本机运行 `goru serve --port 4096`，浏览器打开 http://127.0.0.1:4096 。非回环地址未指定令牌时会生成临时令牌，日志不显示令牌值。通过 `GORU_SERVE_TOKEN`、`server.bearer_token` 或 `--token` 配置固定令牌。每个实例只服务一个受信任工作区，令牌持有者可操作全部会话。详见[部署边界](configuration.md#部署边界)。
+
+下面的命令假设服务端和当前终端已经设置同一个 `GORU_SERVE_TOKEN`。需要 `curl` 和 `jq`。先创建会话，再提交一轮异步请求并查状态。
+
+```sh
+api=http://127.0.0.1:4096/api/v1
+auth="Authorization: Bearer $GORU_SERVE_TOKEN"
+sid=$(curl -fsS -H "$auth" -H 'Content-Type: application/json' \
+  -d '{"title":"Demo"}' "$api/sessions" | jq -er .id)
+curl -fsS -H "$auth" -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: demo-1' -d '{"prompt":"请回复 OK","wait":false}' \
+  "$api/sessions/$sid/prompt"
+curl -fsS -H "$auth" "$api/sessions/$sid/state"
+```
+
+## 会话与轮次
+
+| 接口 | 契约 |
+|---|---|
+| `POST /api/v1/sessions`、`GET /api/v1/sessions` | 创建或列出会话。创建响应中的 `id` 用于后续路径。 |
+| `POST /api/v1/sessions/{id}/cancel` | 取消当前轮次。已排队的后续请求保留。 |
+| `POST /api/v1/approvals/{id}` | 使用审批 ID，提交 `{"approved":true,"always_allow":false}`。 |
+| `POST /api/v1/asks/{id}` | 使用提问 ID，提交 `{"answer":"答复内容"}`。 |
+| `POST /api/v1/sessions/{id}/prompt` | `wait: false` 返回 `202` 和 `trace.turn_id`。引擎工作与 HTTP 请求或 WebSocket 连接的结束解耦。运行记录写入成功后才接受任务，可以用现有 `/cancel` 取消。 |
+| `GET /api/v1/sessions/{id}/queue` | 返回 steering 和 followup。排队轮次的 item.id 即 trace.turn_id。 |
+| `DELETE /api/v1/sessions/{id}/queue/{itemID}` | 撤回待执行项，返回 removed。已开始的轮次使用 /cancel。 |
+| `POST /api/v1/sessions/{id}/queue/clear` | 清空待执行项。撤回的排队轮次记为 finished，stop_reason 为 cancelled。 |
+| `POST /api/v1/sessions/{id}/runs/{turnID}/retry` | SQLite 租约过期并归档后可显式重试，需新 Idempotency-Key。返回 202 和新的 trace.turn_id。 |
+| `GET /api/v1/sessions/{id}/runs/{turnID}` | 查询接受时间、运行状态和已记录的终止原因。正常关闭时取消活动轮次并等待写入终态。默认 SQLite 在进程重启后仍可查询。上一实例中未记录终态的轮次显示 `interrupted`，后续可以由用户发起新轮次。 |
+| `GET /api/v1/sessions/{id}/state` | 返回 `busy`、`active_turn_id`、`last_seq`、待审批、待回答，以及最新运行记录和已持久化的轮次摘要。 |
+| `GET /api/v1/sessions/{id}/events` | SSE 使用 `Last-Event-ID` 续传。服务端按实际发布顺序分配每个会话的游标，覆盖提问和计划等事件。 |
+| `GET /api/v1/sessions/{id}/ws` | 同源连接可以传入 `last_seq`。服务先重放缓冲内事件，再发送 `session_state` 和实时事件。游标失效时收到 `resync_required`。嵌入式 Web Terminal 通过 `POST /api/v1/sessions/{id}/ws-ticket` 取得 30 秒内有效的单次连接凭证。 |
+| `DELETE /api/v1/sessions/{id}` | 空闲会话删除成功返回 204，运行中返回 409。默认保留磁盘文件。托管上传清理见下文 `purge_files`。 |
+| `POST /api/v1/model` 和 `POST /api/v1/mode` | JSON 中指定已有 session_id，分别配置 provider/model 或 mode。已开始的轮次保留原设置。 |
+
+## 排队、重试与重连
+
+HTTP prompt 的 queue_mode 默认 reject，忙时返回 409。传 `{"prompt":"整理结论","queue_mode":"enqueue","wait":false}` 时，空闲立即启动，忙时返回 202 并保存 queued 轮次。按入队顺序执行，出队时采用当时的模型和权限设置。取消当前轮次不会取消后续显式排队项。queue_mode 为 steer 时只接受文本，不支持 wait=true、图片、Schema 和幂等键，语义同 /steer。旧版 /followup 仍在上一轮成功后消费。内嵌 Web 显式发送 enqueue。旧 WebSocket 客户端省略模式时保留忙时插话行为。
+
+中断重试会在当前会话新开一轮，使用原始提示词、图片和 Schema。请先核对已经生效的写操作。原轮次保留 interrupted，已领取的轮次不会自动重放。租约未过期、缺少原始请求或使用内存存储时返回 409。已中断请求在会话删除前保留于 SQLite，按敏感数据管理。
+
+prompt 可带 `Idempotency-Key`。同会话同键重试复用 turn_id，内容不同返回 409。每个会话同时只执行一个任务，可显式排队，服务内有 8 个执行槽。SQLite 写入任务后才受理，Worker 领取后每 15 秒续租，租约 60 秒。重启后恢复未领取任务。已领取任务中断后不重放工具副作用，租约过期后清除占用。单个 SQLite 工作区只运行一个服务实例。
+
+SSE 与 WebSocket 先查 512 条内存记录，较早游标从持久日志恢复，每会话约 8192 条。历史快照返回 last_seq 和 draft。待审批、提问以 session_state 为准，重复或过期回复返回 409。JSON 上限 1 MiB，prompt 为 2 MiB。单实例每秒最多 128 次请求或命令，其中 prompt、retry、reload 和 compact 合计 12 次。HTTP 超限返回 429。
+
+prompt、turn.run 和 session/prompt 可带 output_schema，Go SDK 提供 RunStructured，Python run_turn 支持 output_schema。CLI 仍支持内联 Schema 或文件。引擎在首次验证失败后带错误信息纠正一次，最终答案通过校验后才输出。
+
+## 文件与月结报告
+
+文件路由默认关闭。通过环境注入固定 GORU_SERVE_TOKEN，运行 `goru serve --files --workspace /srv/work`。HTTP 使用 Authorization Bearer，Web Terminal 可通过 URL 片段 #token=... 初始化，凭据留在该站点的浏览器本地存储。禁止将工作区给不同租户共用。持有服务令牌的用户能访问该实例下的所有会话和模式设置。
+
+| 接口 | 契约 |
+|---|---|
+| POST /api/v1/sessions/{id}/uploads/register | JSON 示例 `{"path":"inputs/sales.xlsx","sha256":"完整的64位十六进制摘要"}`。仅支持 inputs 直属普通文件。返回 201 和输入记录。下载使用快照，工具读取挂载路径，平台须维持源文件不变。 |
+| DELETE /api/v1/sessions/{id}?purge_files=true | 需启用认证文件服务。删除会话后仅清理内容未变的托管上传及其空目录。204 响应头 Goru-Retained-Uploads 记录跳过或清理失败的托管项数。保留挂载源文件和所有用户工作区输出。省略参数不清理磁盘。 |
+| POST /api/v1/sessions/{id}/uploads?name=sales.csv | 会话需已存在。请求体为原始字节，文件名用 URL 编码。201 返回输入记录和相对路径。只读模式拒绝上传。 |
+| GET /api/v1/sessions/{id}/artifacts | 返回 artifacts 数组。输入和输出默认每会话合计 32 个，单个默认最多 8 MiB。重复发布生成新 ID。 |
+| GET /api/v1/sessions/{id}/artifacts/{artifact} | 按记录读取快照字节，ETag 为带引号的 SHA-256。Web 面板以纯文本预览前 64 KiB 的 md、txt、csv、json、log 文件。 |
+
+上传文件在工作区的独立 goru-upload- 目录下。publish_artifact 是写风险工具，可将工作区内已有普通文件复制成输出快照。所有会话共享工作区，因此只在同一信任域内使用。CLI 的 `goru sessions delete` 会清除数据库内的产物；HTTP DELETE 提供相同的数据库清理。默认保留磁盘文件。显式 purge_files 只处理托管上传，生成目录由部署方管理。快照、日志和 SQLite 均应按敏感数据管理。文件回退仅跟踪内置编辑工具。
+
+### 可选 Office MCP
+
+运行 `python3.13 -m venv /usr/local/goru-office` 与 `/usr/local/goru-office/bin/python -m pip install -r examples/office/requirements.txt`。以下为用户配置片段，请将三个绝对路径替换为实际值。最后一个参数必须与服务工作区相同。只启用审核过的本地进程，MCP 子进程默认只继承基础变量，额外变量写在服务的 env 中。Linux 请将程序和依赖放在沙箱可见的系统目录或工作区内。
+
+```json
+{
+  "mcp_servers": {
+    "office": {
+      "enabled": true,
+      "command": "/usr/local/goru-office/bin/python",
+      "args": ["-I", "/usr/local/goru/examples/office/server.py", "/srv/work"],
+      "require_confirmation": true
+    }
+  }
+}
+```
+
+在 Web Terminal 上传 UTF-8 CSV，包含 team、amount、status 三列。要求 Agent 对上传路径调用 mcp__office__settlement，再分别对两个返回路径调用 publish_artifact。默认 ask 模式逐次审批。插件把 paid 退款合计到团队净额，排除 pending，拒绝未知状态、超过两位小数的金额以及不安全的团队名。输出为带公式和图表的 XLSX 与含来源路径和摘要的 DOCX。该样例不解析用户上传的二进制 Office 文件。
+
+## 文件容量与服务探针
+
+配置 files.max_upload_bytes 控制上传、挂载注册和发布，files.max_session_artifacts 控制会话内输入输出总数。0 使用默认值，负值无效，单文件配置最多 1 GiB。/api/v1/doctor 的 file_limits 返回生效值。文件在内存中读取并由存储层保存完整快照，按并发数预留内存及磁盘。编辑、回退和 TUI 导出的上限仍为 8 MiB。
+
+GET /healthz 检查 HTTP 存活。GET /readyz 检查服务未关闭、引擎已初始化、SQLite 可连接、工作区允许创建和删除临时文件，以及每个配置了 required=true 的 MCP 能列出工具。成功返回 200，未就绪返回 503。两个端点免认证且无正文，建议仅对内部探针开放。就绪检查不验证模型凭据或远端推理。原 /health 保留。
+
+## 运行指标与请求关联
+
+设置服务令牌后用 Bearer 访问 GET /metrics。未配置令牌时不注册此路由。每个实例独立统计，进程重启后计数器重新累计。队列深度直接读取当前工作区。
+
+| 指标 | 含义 |
+|---|---|
+| goru_active_turns | 进入执行阶段的 Web 轮次，含等待审批的轮次 |
+| goru_queue_depth | 等待执行的 followup 数量，不含 steer |
+| goru_llm_request_duration_seconds | Web 主轮次每步模型调用耗时，按 provider、model 输出 sum 和 count，含提供商内部重试 |
+| goru_llm_tokens_total | 按 provider、model 和 type 汇总模型上报用量，缓存和推理项可能与输入输出重叠 |
+| goru_tool_calls_total | 从结束轮次的工具记录按 tool、status 汇总 |
+
+服务在 stderr 写 JSON 轮次日志。通过 X-Request-ID 传入 1 到 128 位字母、数字、下划线、点、冒号或连字符。缺失、非法或命中脱敏规则时重新生成。HTTP 返回同名响应头。排队和执行日志可按 request_id、session_id、turn_id 关联。WS 同一连接复用握手请求 ID。
+
+异步队列、文件与 SSE 用法见 [Python SDK](sdk.md#python-异步接入)。

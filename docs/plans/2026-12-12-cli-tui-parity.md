@@ -1,10 +1,12 @@
 # Goru CLI/TUI Parity 里程碑计划
 
+> 本文保留立项时的缺口与拟议接口。当前行为见 [TUI 命令](../tui-commands.md) 和 [Web 接口](../web-api.md#会话与轮次)。
+
 - 日期：2026-12-12
-- 仓库：`/Users/zhimoe/code/goru`
+- 仓库：[Goru](../../README.md)
 - 分支：`feat/cli-niya-parity`
 - 基线：`87412a9`
-- 状态：归档。Phase 0–9 记录当时的交付范围。当前对照版本、修复与未完成项见 [工程 TODO](../../TODO.md)。
+- 状态：归档。Phase 0–9 记录当时的交付范围。当前对照版本、修复与未完成项见 [开发路线图](../runtime-roadmap.md)。
 - 阅读说明：第 0–6 节中的“当前”和将来时均相对于原基线。第 7 节记录复核结果。
 
 ---
@@ -94,15 +96,15 @@
 **CLI**
 
 - `internal/cli/cli.go:38-107` 顶层 dispatch；`run|exec` 和 `-p|--prompt` 都进入 `runHeadless`。
-- `runHeadless` 在 `cli.go:173-217`；`fs.String("p", ...)` 和 `fs.String("prompt", ...)`；prompt 解析是 `cmp.Or(promptFlag, promptLong, strings.Join(fs.Args(), " "))`，然后无界读 stdin。
-- `printHelp` 在 `cli.go:556-575`；README 示例在 `README.md:44-50`。
+- `runHeadless` 在 `internal/cli/cli.go:173-217`；`fs.String("p", ...)` 和 `fs.String("prompt", ...)`；prompt 解析是 `cmp.Or(promptFlag, promptLong, strings.Join(fs.Args(), " "))`，然后无界读 stdin。
+- `printHelp` 在 `internal/cli/cli.go:556-575`；原基线 README 第 44–50 行有示例。
 - 现有测试 `internal/cli/cli_test.go:87-121` 使用 `-p test --output-format ...`；改成布尔 `-p` 后，Go 标准 `flag` 会在第一个位置参数处停止解析，必须换 parser 或预归一化。
 
 **权限模式**
 
 - `internal/config/config.go:350-363` 的 `ParsePermissionMode` 接受 `""`→`ask`、`ask`、`auto-edit`、`read-only`、`full-auto`、`yolo`（5 个可接受字符串）。
 - `internal/security/policy.go:194-255` 的 `EvaluateMode` 用 `read-only`、`auto-edit`、`full-auto`/`yolo`、default ask。
-- TUI `/mode`/footer/help 在 `internal/transport/tui/tui.go:55`、`:1113-1120`、`:1217`、`:1471-1473`；ACP 在 `internal/transport/acp/acp.go:170-181`、`:213-222`；Web UI 在 `internal/transport/httpapi/webui.html:470-477`；README `README.md:19`；`config.example.json:38-39`。
+- TUI `/mode`/footer/help 在 `internal/transport/tui/tui.go:55`、`:1113-1120`、`:1217`、`:1471-1473`；ACP 在 `internal/transport/acp/acp.go:170-181`、`:213-222`；Web UI 在 `internal/transport/httpapi/webui.html:470-477`；原基线 README 第 19 行；`config.example.json:38-39`。
 - 当前没有共享的 mode catalog，新增/改名要改 7+ 处。
 
 **系统提示词**
@@ -118,16 +120,16 @@
   ```
 - 不包含 mode、sandbox、platform、date、tool policy、approval 规则。
 - `Engine.RunTurn` 在 `internal/core/engine/run.go:114-124` 解析 `state.Mode`；`:155-161` 追加 `SystemExtra` 和 schema 指令；这是注入 per-turn 状态的最佳位置。
-- 工具描述：`run_command` `internal/tools/coding/shell.go:132`，`bash_output` `:253`，`spawn_agent` `runtime.go:360`，`tool_search` `registry.go:289`，`update_plan` `git.go:135`，`git_diff` `git.go:48`。
+- 工具描述：`run_command` `internal/tools/coding/shell.go:132`，`bash_output` `:253`，`spawn_agent` `internal/core/runtime/runtime.go:360`，`tool_search` `internal/tools/registry.go:289`，`update_plan` `internal/tools/coding/git.go:135`，`git_diff` `internal/tools/coding/git.go:48`。
 
 **TUI**
 
 - `internal/transport/tui/tui.go:51-68` 的 `slashCommands` 只有 autocomplete；dispatch 是 `handleSlash` 的 switch（`:1051-1197`）；help 是第三个手工列表 `helpLines`（`:1199-1265`）。三处容易漂移。
-- `entry`/`entryKind` 在 `render.go:23-50`；`renderLines` `:424-498`；`entryTool` `:522-565`；`trimEntries` `tui.go:389-406`。
-- Modal 模式：approval modal（`tui.go:1300-1304`、`:1525-1553`）、login wizard（`login.go:33-106`）、ask 走 status line（`:1353-1357`）、completion menu（`:254-298`）。
-- `startTurn` 在 `tui.go:925-970`，只传 `SessionID/Prompt/ApprovalHook/AskHook`；`Images`、`SystemExtra`、`ReadOnly`、`AllowedTools`、`ApprovalMode` 都没传。这是所有 turn 选项的统一入口。
+- `entry`/`entryKind` 在 `internal/transport/tui/render.go:23-50`；`renderLines` `:424-498`；`entryTool` `:522-565`；`trimEntries` `internal/transport/tui/tui.go:389-406`。
+- Modal 模式：approval modal（`internal/transport/tui/tui.go:1300-1304`、`:1525-1553`）、login wizard（`internal/transport/tui/login.go:33-106`）、ask 走 status line（`:1353-1357`）、completion menu（`:254-298`）。
+- `startTurn` 在 `internal/transport/tui/tui.go:925-970`，只传 `SessionID/Prompt/ApprovalHook/AskHook`；`Images`、`SystemExtra`、`ReadOnly`、`AllowedTools`、`ApprovalMode` 都没传。这是所有 turn 选项的统一入口。
 - `TurnInput.Images`、`protocol.ImageAttachment`、`Message.Images`、provider 的图片适配已经存在；TUI 只差 attachment 状态和传递。
-- 鼠标复制在 `selection.go:82-97`；`copyNative` 在 `selection.go:162-170`；`tea.SetClipboard` 是 OSC52。
+- 鼠标复制在 `internal/transport/tui/selection.go:82-97`；`copyNative` 在 `internal/transport/tui/selection.go:162-170`；`tea.SetClipboard` 是 OSC52。
 
 **Store / Engine / Runtime**
 
@@ -138,10 +140,10 @@
 
 **Plan / Review / Tasks / Agents**
 
-- `update_plan` 注册在 `internal/tools/coding/git.go:133-177`；事件 `EventPlanUpdated` 在 `protocol.go:24`；TUI 只显示 “Plan updated · N steps” 并丢弃 items（`tui.go:659-662`）。
-- `git_diff` 在 `git.go:46-68`，没有 `--no-ext-diff/--no-textconv/--no-pager`；这是 `/review` 必须补的安全硬化。
-- `ShellManager` 的 `bgJob`/`jobs` 未导出，`shell.go:47-58`；没有 list/kill 公开 API；`bash_output`/`kill_shell` 有 owner 校验（`shell.go:263-310`）。
-- `spawn_agent` 是同步阻塞的（`runtime.go:358-447`）；子 session 有 `ParentSession` + `AgentProfile`；没有后台 manager/registry；`Engine.Running` 不存在；父 session 删除不会级联关闭子 session 的 shell/browser 资源。
+- `update_plan` 注册在 `internal/tools/coding/git.go:133-177`；事件 `EventPlanUpdated` 在 `internal/protocol/protocol.go:24`；TUI 只显示 “Plan updated · N steps” 并丢弃 items（`internal/transport/tui/tui.go:659-662`）。
+- `git_diff` 在 `internal/tools/coding/git.go:46-68`，没有 `--no-ext-diff/--no-textconv/--no-pager`；这是 `/review` 必须补的安全硬化。
+- `ShellManager` 的 `bgJob`/`jobs` 未导出，`internal/tools/coding/shell.go:47-58`；没有 list/kill 公开 API；`bash_output`/`kill_shell` 有 owner 校验（`internal/tools/coding/shell.go:263-310`）。
+- `spawn_agent` 是同步阻塞的（`internal/core/runtime/runtime.go:358-447`）；子 session 有 `ParentSession` + `AgentProfile`；没有后台 manager/registry；`Engine.Running` 不存在；父 session 删除不会级联关闭子 session 的 shell/browser 资源。
 
 **@file / images**
 
@@ -151,7 +153,7 @@
 
 **Windows**
 
-- `internal/transport/tui/console_windows.go:7-42` 设置/恢复 UTF-8 code page；`console_other.go` 是 no-op；`tui.Run` 调 `prepareConsole`（`tui.go:126-128`）。
+- `internal/transport/tui/console_windows.go:7-42` 设置/恢复 UTF-8 code page；`console_other.go` 是 no-op；`tui.Run` 调 `prepareConsole`（`internal/transport/tui/tui.go:126-128`）。
 - `.github/workflows/ci.yml:15` 有 `windows-latest`，`:47-70` 跑 `go test ./...`，`:115-134` 交叉编译 windows/amd64 和 windows/arm64。
 - 没有 Windows smoke 脚本；没有 `_windows_test.go`；TUI 全自动化没有。
 - `proc_other.go` 在 Windows 只 kill 单进程，不是进程树；不要声称 Windows 有进程树清理。
@@ -1110,7 +1112,7 @@ powershell -NoProfile -File scripts/test-windows.ps1
 
 ## 8. 后续维护
 
-开发前从 [工程 TODO](../../TODO.md) 选择待办并复现。完成后同步用户文档、运行回归并记录剩余限制。原 Phase 无需重新执行。
+开发前从 [开发路线图](../runtime-roadmap.md) 选择待办并复现。完成后同步用户文档、运行回归并记录剩余限制。原 Phase 无需重新执行。
 
 ---
 

@@ -1,5 +1,7 @@
 # Goru JS/TS 插件开发指南（MoeJS Runtime）
 
+> [独立工作树](tui-commands.md#后台代理协作)使用单独的工具列表。子代理无法调用父目录注册的插件工具或 MCP 工具。需要这些工具时，可在父会话审查合并后执行。
+
 Goru 内置纯 Go 的 **MoeJS**（`github.com/MoeForge/moejs`）沙箱运行时，无需 Node.js、无需 CGO，即可直接加载并执行第三方 **JavaScript (`.js`)** 与 **TypeScript (`.ts`)** 插件。
 
 通过插件，第三方开发者可以在不重新编译 Goru 二进制的前提下扩展：

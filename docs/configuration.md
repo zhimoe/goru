@@ -1,0 +1,53 @@
+# 配置、信任与沙箱
+
+## 工作区和配置来源
+
+默认使用当前目录。可用 `--workspace` 选择根目录。全局配置默认位于 `~/.config/goru/config.json`，可用 `GORU_CONFIG_DIR` 更换目录。参照 [配置样例](../config.example.json) 填写需要覆盖的字段。配置中的 `workspace` 留空或填 `.`，与选定根目录冲突或使用未知字段会导致启动失败。
+
+运行 `goru login` 选择 DeepSeek、OpenAI 或兼容端点。也可在配置中使用 Anthropic。通过 `goru doctor` 检查配置。登录凭据按 0600 权限原子写入。`/logout` 只删除已保存的凭据，环境变量仍然生效。
+
+用 `/trust status` 查看信任状态。先检查项目内的 `.goru/config.json`、插件、MCP、技能和指令，再用 `/trust allow` 授权并重启。项目指令可来自 `GORU.md`、`AGENTS.md`、`AGENTS.override.md` 或 `CLAUDE.md`。用 `load_skill` 加载技能，`read_skill_resource` 读取技能目录内最多 128 KiB 的 UTF-8 资源。
+
+## 工具权限
+
+`ask`、`auto`、`plan` 和 `yolo` 控制审批。规则优先级为 deny、ask、allow。plan 禁止写入和执行。复杂 Shell 表达式和未识别命令即使在 yolo 下也需要确认。会话中的持续授权只匹配相同工具和参数。`git_commit` 默认提交已有暂存区，传 `paths` 时仅暂存并提交指定路径。
+
+## 数据留存
+
+SQLite 会话按工作区绝对路径查询。无法确定归属的旧审计记录保留在数据库中，工作区查询不显示。使用 `goru audit` 或 `GET /api/v1/audit` 查询审计记录。
+
+事件文本、追踪参数、审计详情和溢出到磁盘的工具输出会尽力脱敏。文本流和思考流分别缓冲可能的凭据片段。待判定的凭据超过 16 KiB 时，该次模型响应的对应通道停止输出。原始会话历史、上传和发布的文件仍可能包含敏感数据。将密钥、配置和数据库放在工作区外。
+
+## 部署边界
+
+- 一个服务实例对应一个受信任工作区；所有会话共享工作目录、SQLite 和默认配置。模型和审批模式可按会话覆盖。
+- SQLite 保存近期事件、排队工作、插话、消息、trace 与终态。审批、提问的回复通道只在原轮次存活期间有效。
+- 单个静态 Bearer Token，持有者可访问该实例全部会话和模式设置；没有租户、RBAC 或按工作区的资源归属。
+- 浏览器、MCP 和 shell 仍是外部进程；沙箱是否生效取决于平台后端和配置。
+
+## 运行参数
+
+- `sandbox.mode` 默认为 `workspace-write`，`require` 默认为 true。Shell、Git、浏览器和 stdio MCP 共用执行层。Windows 没有 OS 后端。显式选择 off 会关闭隔离，require=false 只允许后端缺失时告警降级。no_network=true 时必须有后端。
+- Linux 需要 bwrap 和 prlimit。运行环境仅挂载系统运行目录、工作区和显式写目录，隔离 PID 与 IPC。单进程限制为 600 秒 CPU、512 MiB 文件、1024 个文件描述符。部署者另行设置容器内存和进程总量。
+- `web.browser_egress_isolated` 是部署者对外部网络隔离的声明。启用前应在浏览器所在网络阻断私网、回环和元数据访问，覆盖 DNS、重定向和页面脚本。未声明时默认仅允许关闭浏览器。显式设置 `permissions.allow_private_net=true` 会允许访问私网。截图仅写工作区内尚不存在的 PNG 文件。
+- profiles 中可用 `requires_api_key: false` 和显式 base_url 配置免密 OpenAI 兼容端点。Anthropic 的 `thinking_budget` 为零时不开启手动思考，启用时最少 1024 且小于 max_tokens。o 系列可设置 `reasoning_effort`。
+- `prices_per_million` 可覆盖 input、output、cache_read、cache_write 四项美元单价，配置时请完整填写。未配置的未知模型按 15、75、15、18.75 估算。内置估算沿用 c075e8b 价格表，不代表最新报价。
+- 子任务 front matter 可指定同一提供方的 `model`、`allowed_tools` 和 `max_turns`。省略白名单时继承父级，空数组禁用全部工具。默认 15 步，max_subagent_depth=0 禁用委派。
+- 后台委派继承有效模式、只读限制、工具交集和模型选择。可写后台任务从 Git 根目录的 HEAD 创建独立工作树，工作区根目录没有 `.git` 时默认降为只读。后台任务与父会话共享根轮次预算，分开记录用量，不能使用父轮次的审批或问答回调。Runtime 关闭时取消并等待后台代理退出。删除空闲父会话会递归取消并等待后台后代，关闭对应的浏览器与 shell。子会话历史和独立 fork 保留。若有单独恢复且正在使用的子会话，删除可能返回 busy。
+- `agent.max_parallel_agents` 为每个根轮次的活跃子代理上限，默认和零值均为 4。同步、后台和嵌套代理都占用名额，达到上限时立即返回工具错误。独立根轮次互不占用。
+- `agent.max_cost_usd` 为零时不限制费用。正值时，同一任务树一次只允许一个模型请求（含自动压缩），按返回的用量估算扣费后放行下一次。单次请求可能超额。同步用量已计入父 trace，后台用量查各自的 trace。汇总时不要重复累加同步子任务。
+
+## 执行环境与验收
+
+**默认策略**　保留 workspace-write 和 require=true。工作区写权限适用于受保护的子进程，不保证任意文件读取受限。macOS 已取消对系统临时目录的通用写入授权。需要临时文件的工具应使用工作区内专用目录。doctor 会尝试通过已启用的后端启动短命令。容器中即使安装了 bwrap，内核仍可能拒绝创建命名空间，应在目标环境复跑下列检查。
+
+~~~sh
+goru doctor
+GORU_REQUIRE_NATIVE=1 go test -count=1 -v ./internal/sandbox
+~~~
+
+**Windows**　缺少可验证的原生文件和网络隔离时，默认拒绝 Shell、Git、浏览器 CLI 和 stdio MCP 的受保护命令。进程树清理不能代替目录访问控制。需要执行这些命令时，可把服务部署在通过上述检查的 Linux 虚拟机中，并将工作目录和凭据保留在该虚拟机内。Windows CI 检查缺失后端时的拒绝行为，原生沙箱和完整进程树验收仍待实施。
+
+**Worker**　同一工作区的审批、取消和连接由当前服务持有，继续使用进程内 Worker。SQLite 模式下，serve 在数据库旁按工作区路径取得排他文件锁，再启动队列恢复。重复进程退出，进程结束后系统释放锁，无须删除锁文件。仅支持本地文件系统，不提供分布式协调。不同信任域分别使用独立虚拟机或容器、系统身份、工作区、配置与数据目录、凭据、令牌及网络策略。禁止把同一实例的不同会话分给互不信任的用户。
+
+**浏览器**　在 macOS 安装 Chrome 并将 agent-browser 0.45.0 加入 PATH 后，从仓库根目录运行 [scripts/test-chrome.sh](../scripts/test-chrome.sh)。脚本启动临时 Chrome 配置和随机本机调试端口，测试使用短路径 HOME，避免 Unix 套接字长度超限。Seatbelt 内的客户端通过 CDP 验证本地跳转、文本、截图和关闭。浏览器进程在沙箱外，测试显式允许回环访问。生产环境应将浏览器单独隔离并限制调试端口，另验收出口、下载和异常退出回收。

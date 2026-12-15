@@ -1,5 +1,7 @@
 # goru / niya / pi CLI Coding Agent 横向测评方案
 
+> 以下内容保留测评时的版本和范围。后续新增的[工作树合并、交互终端与补丁审查](../docs/tui-commands.md)未计入这次对照。
+
 > 版本：v1.0 · 日期：2026-12-13
 > 适用版本：goru 2.0.0 · niya 0.8.6 · pi 1.8.0
 > 统一模型：`deepseek/deepseek-flash`（DeepSeek V4.1 Flash，1M context，thinking=high）

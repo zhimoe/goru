@@ -1,7 +1,9 @@
 # Goru 面向桌面客户端（Desk）能力补齐方案
 
+> 本文保留立项时的缺口与拟议接口。当前行为见 [TUI 命令](../tui-commands.md) 和 [Web 接口](../web-api.md#会话与轮次)。
+
 - 日期：2026-12-13
-- 仓库：`/Users/zhimoe/code/goru`
+- 仓库：[Goru](../../README.md)
 - 基线：`5b177d8`
 - 状态：已实现（全部 P0 与 P1 能力已落地并通过 `go test -race ./...`、`go vet ./...` 与 Windows/Linux 交叉编译验收）
 - 范围边界：**本文只定义 Goru 仓库自身需要补齐的内核、协议与传输层能力**，不包含任何 GUI / WebView / 前端代码，也不依赖既有 GUI 实现。

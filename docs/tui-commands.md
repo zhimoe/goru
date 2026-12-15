@@ -45,7 +45,7 @@
 | `/plan approve` | 恢复原权限模式，并启动执行计划的普通 turn（仍走审批）。 |
 | `/plan off` | 退出 plan mode，恢复原权限模式。 |
 | `/review [staged\|path]` | 生成 diff 并启动只读 review turn；不修改文件。 |
-| `/tasks [list\|log <id>\|stop <id>\|run <cmd>]` | 管理当前 session 的 background shell jobs；`run` 先走 policy（deny/ask/allow），ask 会弹确认。 |
+| `/tasks [list\|log <id> [page]\|stop <id>\|run <cmd>]` | 管理当前 session 的 background shell jobs；`run` 先走 policy（deny/ask/allow），ask 会弹确认。 |
 | `/tasks tty <命令>` | 启动 Unix 交互终端。 |
 | `/tasks send <id> <内容>`、`/tasks eof <id>` | 向本会话进程发送一行或 EOF。 |
 | `/agents diff <id>` | 查看空闲子代理的独立改动。 |
@@ -62,7 +62,7 @@
 
 ## 本地修改与回退
 
-每次用户请求是一个可选的回退点。内置文件工具在落盘前保存修改意图和原始内容。模型可以通过 tool_search 加载 apply_patch，提交带行号的统一文本补丁。使用 `--- a/path` 和 `+++ b/path`，新建或删除的一侧用 `/dev/null`。上下文与原文必须准确匹配。单批最多 128 个文件，原文合计最多 64 MiB，补丁和单文件各限 8 MiB。重命名请用 move_file。
+等当前操作结束后再运行 `/changes`。每次用户请求是一个可选的回退点。内置文件工具在落盘前保存修改意图和原始内容。模型可以通过 tool_search 加载 apply_patch，提交带行号的统一文本补丁。使用 `--- a/path` 和 `+++ b/path`，新建或删除的一侧用 `/dev/null`。上下文与原文必须准确匹配。单批最多 128 个文件，原文合计最多 64 MiB，补丁和单文件各限 8 MiB。重命名请用 move_file。
 
 修改默认保留。例如先执行 `/changes`，再用 `/changes <id>` 看改动。输入 `/changes reject <id> 2 4` 撤销第 2 和第 4 块，保留其余内容。操作会创建新快照，旧编号随之失效。创建、删除和大文件只支持按文件撤销。用 `/rewind` 选择用户消息可回退多轮。Shell 和外部工具的副作用不在快照内。
 
@@ -74,16 +74,12 @@
 
 1. 输入 `/tasks tty sh -i`，通过审批后用 `/tasks list` 查看完整 ID。TUI 交互终端超时为 1 小时。
 2. 输入 `/tasks send <id> cd src`，再输入 `/tasks send <id> pwd`。两次命令运行在同一进程中。
-3. 用 `/tasks log <id>` 看最新输出，追加页码查看每页 16 KiB 的日志。只保留最新 256 KiB，窗口会随输出滚动。模型可用 bash_output 的 offset 和 limit。
+3. 用 `/tasks log <id>` 看最新输出，用 `/tasks log <id> 1` 查看第一页，每页 16 KiB。只保留最新 256 KiB，窗口会随输出滚动。模型可用 bash_output 的 offset 和 limit。
 4. 用 `/tasks eof <id>` 发送 EOF，或用 `/tasks stop <id>` 终止任务。取消按进程组处理，自行创建新会话的外部进程可能逃离原组。
 
 ## 后台代理协作
 
-Git 根目录中的可写后台任务自动使用独立的 detached HEAD 工作树。起点为最近提交，不包含父目录未提交修改。只读代理保留只读约束。非 Git 目录的后台任务降为只读。同步委派保持原工作区，传 `isolation="worktree"` 可以显式隔离。需要工作树但创建失败时直接报错。
-
-隔离代理使用独立的文件、搜索和协作工具。仅在系统支持强制只读沙箱时提供命令验证；不继承绑定到父目录的插件或 MCP。主代理用 agent_changes 获得预览和摘要，再用 merge_agent 传入同一摘要。也可在 TUI 用 /agents diff、merge、discard。合并按文件校验父目录原始内容，冲突则整批拒绝，两个代理修改同一文件时需人工协调。合并进入父会话的回退记录，不自动提交。
-
-退出时清理空工作树，保留未解决的修改并记录临时路径。重启后不会自动恢复子代理权限。可用 `git worktree list` 查找保留的目录，及时保存需要的修改。工作树隔离写入，不能用于分隔不可信租户。
+可写后台任务在 Git 根目录使用独立工作树，从已提交的 HEAD 开始。先用 `/agents diff <id>` 审查，确认后用 `/agents merge <id>` 合并或 `/agents discard <id>` 放弃。工作区根目录没有 `.git` 时默认降为只读。冲突处理和退出后找回未合并文件见[子代理与工作树](agents.md)。
 
 例如，父代理委派了一次目录审查。输入 `/agents list` 找到子代理 ID，再用 `/agents wait <id>`。当子代理调用 `ask_parent` 时，状态变为 `waiting`，界面显示问题和带有两个 ID 的答复命令。将末尾的 `<answer>` 换为实际答案，提交后再次等待。报告完成后，可用 `/agents send <id> 追加检查测试覆盖率` 延续原会话。父轮次忙时也能查看和回答问题，发送新任务需等父轮次结束。
 
@@ -120,5 +116,5 @@ Git 根目录中的可写后台任务自动使用独立的 detached HEAD 工作�
 
 - 启动时保存并设置 console code page 65001，退出时恢复。
 - 推荐 Windows Terminal；CMD 下使用 `goru --version`、`goru doctor` 等 smoke 检查。
-- 原生 OS sandbox 不可用；`sandbox.require=true` 需要改为 `off` 或允许 fallback。
+- 原生 OS sandbox 不可用；默认配置会拒绝依赖沙箱的命令。在可信环境中可用 `sandbox.require=false` 允许后端缺失时降级，或用 `sandbox.mode="off"` 关闭隔离。
 - CI 运行 `scripts/test-windows.ps1`，覆盖 `--help`、`run --help`、`doctor --json`、`cmd.exe` 启动和 `--prompt` 拒绝路径。

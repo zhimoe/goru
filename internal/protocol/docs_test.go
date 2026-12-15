@@ -9,7 +9,7 @@ import (
 )
 
 func TestDocumentedTextDelta(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "docs", "项目目标与架构.md"))
+	data, err := os.ReadFile(filepath.Join("..", "..", "docs", "architecture.md"))
 	if err != nil {
 		t.Fatal(err)
 	}

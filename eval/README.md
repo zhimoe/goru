@@ -1,5 +1,7 @@
 # Cross-agent evaluation kit
 
+> The dated reports describe the binaries used in each run. Record the revision and CLI version for new runs. The [interactive workflows](../docs/tui-commands.md) require separate checks because one-shot Goru commands support synchronous delegation only.
+
 Compare **goru**, **niya**, and **pi** as terminal coding agents under the same
 model (`deepseek/deepseek-flash`, thinking=high).
 

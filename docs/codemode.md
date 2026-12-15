@@ -11,7 +11,7 @@
 
 内置工具 `codemode` 借鉴了 `pi-codemode` 与 `oi` 的设计。 [Codemode 实现](../internal/tools/codemode/codemode.go)
 - 模型在**单次工具调用**中编写一小段 JavaScript / TypeScript 代码；
-- Goru 在全新隔离的 **MoeJS 沙箱**中执行该脚本，并通过 `callTool(name, args)` 串联调用任意内置工具、MCP 工具或插件工具；
+- Goru 在全新隔离的 **MoeJS 沙箱**中执行该脚本，并通过 `callTool(name, args)` 串联调用当前轮次可用的内置工具、MCP 工具或插件工具；
 - 中间数据全部在 JS 沙箱内存中过滤、聚合、计算，**只将精炼后的最终结果返回给 LLM 上下文**！
 
 ---
@@ -30,6 +30,8 @@
 
 ---
 
+[独立工作树](tui-commands.md#后台代理协作)的工具列表不包含 `codemode`。脚本中的多次工具调用分别执行。需要一起预检多个文件时，可在父会话使用 [`apply_patch`](tui-commands.md#本地修改与回退)。
+
 ## 3. Codemode 工具接口与脚本 API
 
 ### 工具入参（JSON Schema）
@@ -42,7 +44,7 @@
 ### 脚本内可用全局函数
 
 - `callTool(toolName: string, args?: Record<string, any>): string`
-  调用任意已注册工具（如 `glob`、`read_file`、`grep`、`git_status`、`mcp__*`、自定义插件工具等），返回该工具的字符串输出。
+  调用当前轮次允许的已注册工具（如 `glob`、`read_file`、`grep`、`git_status`、`mcp__*`、自定义插件工具等），返回该工具的字符串输出。
 - `print(...args: any[]): void`
   将日志输出收集到标准输出缓冲区，随结果一并返回给模型。
 - `return value`
