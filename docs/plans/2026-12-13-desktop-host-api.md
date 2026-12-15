@@ -1,36 +1,36 @@
-# Goru 面向桌面客户端（Desk）能力补齐方案
+# Mote 面向桌面客户端（Desk）能力补齐方案
 
 > 本文保留立项时的缺口与拟议接口。当前行为见 [TUI 命令](../tui-commands.md) 和 [Web 接口](../web-api.md#会话与轮次)。
 
 - 日期：2026-12-13
-- 仓库：[Goru](../../README.md)
+- 仓库：[Mote](../../README.md)
 - 基线：`5b177d8`
 - 状态：已实现（全部 P0 与 P1 能力已落地并通过 `go test -race ./...`、`go vet ./...` 与 Windows/Linux 交叉编译验收）
-- 范围边界：**本文只定义 Goru 仓库自身需要补齐的内核、协议与传输层能力**，不包含任何 GUI / WebView / 前端代码，也不依赖既有 GUI 实现。
+- 范围边界：**本文只定义 Mote 仓库自身需要补齐的内核、协议与传输层能力**，不包含任何 GUI / WebView / 前端代码，也不依赖既有 GUI 实现。
 
 ---
 
 ## 0. 结论与已定决策
 
-Goru 的 Agent 核心引擎能力已经很扎实（流式输出、审批、提问、Plan、Steer、Compact、Fork、Rewind、文件快照、子 Agent、费用预算、append-only 审计、macOS/Linux OS 沙箱），但面向桌面客户端（Desk）接入还缺少一份**完整、自洽、不依赖外部源码补丁**的宿主契约。
+Mote 的 Agent 核心引擎能力已经很扎实（流式输出、审批、提问、Plan、Steer、Compact、Fork、Rewind、文件快照、子 Agent、费用预算、append-only 审计、macOS/Linux OS 沙箱），但面向桌面客户端（Desk）接入还缺少一份**完整、自洽、不依赖外部源码补丁**的宿主契约。
 
 ### 已定决策
 
 1. **去掉 Windows 原生 OS 沙箱需求，与 Pi 对齐**
    - macOS（Seatbelt）与 Linux（bubblewrap）保持现有 OS 沙箱不变。
-   - **Windows 不实现原生 OS 沙箱**（不做 AppContainer / Restricted Token / NTFS ACL 改写 / WFP 防火墙规则）。原生 Windows 环境下与 Pi 对齐：默认由 Goru 应用层策略引擎（`ask` / `auto` / `plan` / `yolo`）、工具审批、工作区路径边界校验与敏感环境变量脱敏提供防护；需要 OS 级强隔离时，由用户在 **WSL2**（复用 Linux `bwrap`）或容器中运行。
+   - **Windows 不实现原生 OS 沙箱**（不做 AppContainer / Restricted Token / NTFS ACL 改写 / WFP 防火墙规则）。原生 Windows 环境下与 Pi 对齐：默认由 Mote 应用层策略引擎（`ask` / `auto` / `plan` / `yolo`）、工具审批、工作区路径边界校验与敏感环境变量脱敏提供防护；需要 OS 级强隔离时，由用户在 **WSL2**（复用 Linux `bwrap`）或容器中运行。
    - **Windows 仍需补齐 Job Object 进程树清理**（见 3.8）：它属于基础进程生命周期管理而非 OS 沙箱，用于防止取消或异常退出后残留子进程并锁死工作区文件。
 2. **忽略现有 GUI，纯做宿主协议与引擎补齐**
-   - Goru 不绑定任何特定桌面壳（MyGo / Electron / Tauri / WebView），只提供稳定的版本化宿主接口。
+   - Mote 不绑定任何特定桌面壳（MyGo / Electron / Tauri / WebView），只提供稳定的版本化宿主接口。
 3. **传输层共享核心状态机，避免 `rpc` 与 `httpapi` 能力分裂**
    - `internal/transport/httpapi` 已具备单调 `Seq`、持久化事件重放、`resync_required`、`draft` 快照与挂起交互追踪；`internal/transport/rpc` 目前仅是 12 个基础方法的薄壳。
-   - 应将事件序列化/重放、运行态快照、挂起交互管理、能力协商、Diff/Rewind 预检下沉为共享层，同时服务 **`goru rpc`**（本地 sidecar 首选）和 **`goru serve`**（HTTP+SSE，多客户端/远程预留），彻底消灭外部源码 patch 模式。
+   - 应将事件序列化/重放、运行态快照、挂起交互管理、能力协商、Diff/Rewind 预检下沉为共享层，同时服务 **`mote rpc`**（本地 sidecar 首选）和 **`mote serve`**（HTTP+SSE，多客户端/远程预留），彻底消灭外部源码 patch 模式。
 4. **保持既有安全红线不降级**
    - 所有工具调用仍经过 `Engine.ExecuteToolGate`；`plan` 模式保持硬只读；`always_allow` 严格限定为 `session` 级 + 精确参数；密钥与凭证不落盘日志和审计。
 
 ---
 
-## 1. Goru 现状盘点与差距总表
+## 1. Mote 现状盘点与差距总表
 
 ### 1.1 已有内核能力（直接复用，不要重造）
 
@@ -58,7 +58,7 @@ Goru 的 Agent 核心引擎能力已经很扎实（流式输出、审批、提�
 | G6 | **Windows 缺 Job Object 进程树清理 & 无 OS 沙箱时的默认策略不友好** | `internal/proc/proc_other.go:8-23` 仅杀单进程；`internal/sandbox/sandbox.go:123-133` 在 `require=true` 时于 Windows 直接拒绝所有受保护命令 | Windows 下取消/退出留孤儿进程并锁文件；且原生 Windows 本地默认无法执行命令 | **P0** | **低~中** |
 | G7 | **缺少同会话 Follow-up 排队机制** | 目前仅有 `QueueSteer`（运行中插话），无“当前回合结束后自动续跑”的队列查询/编辑/清空能力 | 忙时无法连续排队多条消息并在 UI 管理队列 | **P1** | **中** |
 | G8 | **扩展与子 Agent 控制面未暴露** | `skills.list`、`mcp.status/reload`、`plugins.list`、子 Agent `list/report/steer/stop`、`session.export` 均未暴露到 RPC/HTTP | 桌面端设置页、扩展面板与子 Agent 监控缺少官方接口 | **P1** | **低~中** |
-| G9 | **`goru serve` 缺桌面宿主握手与端点对齐** | `internal/cli/cli.go:321-410` 无 `--port 0` 动态端口回报、`--print-ready` JSON 握手、父进程退出感知；且缺 G1/G2/G5 对应端点 | 若桌面端选择 HTTP+SSE 接入，启动探测脆弱且能力不齐 | **P1** | **低~中** |
+| G9 | **`mote serve` 缺桌面宿主握手与端点对齐** | `internal/cli/cli.go:321-410` 无 `--port 0` 动态端口回报、`--print-ready` JSON 握手、父进程退出感知；且缺 G1/G2/G5 对应端点 | 若桌面端选择 HTTP+SSE 接入，启动探测脆弱且能力不齐 | **P1** | **低~中** |
 | G10 | **多传输层审计落库路径不统一** | `internal/core/engine/gate.go:21-312` 仅部分返回路径记录审计，且直接记录完整 `args` | 异常/未知工具/拒绝路径审计口径不一致，且存在参数敏感信息暴露风险 | **P0** | **低** |
 
 ---
@@ -79,21 +79,21 @@ Goru 的 Agent 核心引擎能力已经很扎实（流式输出、审批、提�
 
 - macOS Seatbelt 与 Linux `bwrap` 都是**非特权、绑定进程生命周期、不改宿主机磁盘权限**的内核原语，启动零副作用；
 - Windows 缺乏对等原语，强行落盘改写 ACL 或用 AppContainer 包装任意开发工具链（Git/Go/Node/Python/编译器）会引入极高维护成本与误伤风险；
-- 因此 Goru 明确**将 Windows 原生 OS 沙箱移出范围**，只补齐无副作用、确定性高的 **Job Object 进程树清理**，并在 `capabilities` / `doctor` 中如实声明平台隔离等级，避免给桌面端制造虚假安全感。
+- 因此 Mote 明确**将 Windows 原生 OS 沙箱移出范围**，只补齐无副作用、确定性高的 **Job Object 进程树清理**，并在 `capabilities` / `doctor` 中如实声明平台隔离等级，避免给桌面端制造虚假安全感。
 
 ### 2.3 Windows 沙箱默认配置调整
 
 在 `internal/sandbox/sandbox.go:114-133` 中：
 - 保留 `no_network=true` 时的硬拒绝（用户显式要求断网但平台不支持时必须 fail-closed）；
 - 在 Windows 且 `runtime.GOOS == "windows"` 时，默认将 `sandbox.require` 的生效语义调整为**允许无 OS 沙箱降级并记录告警**（或提供显式配置区分，默认不把 Windows 本地常用命令一刀切封死），同时保证：
-  - `goru doctor` 与 `capabilities` 明确返回 `sandbox.backend = "none"`, `sandbox.available = false`；
+  - `mote doctor` 与 `capabilities` 明确返回 `sandbox.backend = "none"`, `sandbox.available = false`；
   - 保留全部应用层防护：`PolicyEngine`（`ask`/`auto`/`plan`/`yolo`）、复杂 Shell 命令审查、工作区路径/符号链接逃逸拦截、`Environment()` 白名单与敏感信息脱敏。
 
 ---
 
 ## 3. P0 接口与能力规格（Desk MVP 必须）
 
-> 说明：以下契约以 `goru rpc`（JSON-RPC 2.0 over stdio）为主格式，同时要求在核心层沉淀共享数据结构与服务方法，方便 `goru serve` 复用。
+> 说明：以下契约以 `mote rpc`（JSON-RPC 2.0 over stdio）为主格式，同时要求在核心层沉淀共享数据结构与服务方法，方便 `mote serve` 复用。
 
 ### 3.1 能力协商与模型目录
 
@@ -104,7 +104,7 @@ Goru 的 Agent 核心引擎能力已经很扎实（流式输出、审批、提�
 ```json
 {
   "protocol_version": 1,
-  "name": "goru",
+  "name": "mote",
   "version": "2.0.2",
   "workspace": "/abs/path/to/repo",
   "trusted_workspace": true,
@@ -346,7 +346,7 @@ Goru 的 Agent 核心引擎能力已经很扎实（流式输出、审批、提�
 | P1-2 | **扩展与配置观测接口** | RPC/HTTP 暴露 `skills.list`（支持按工作区禁用列表过滤）、`mcp.status`、`mcp.reload`、`plugins.list` |
 | P1-3 | **子 Agent 观测与控制面** | 复用 `internal/core/runtime/agents.go` 暴露 `agents.list`、`agents.report`、`agents.steer`、`agents.stop`；确保校验 `ParentSession` 与 `Workspace` 归属 |
 | P1-4 | **会话导出** | 暴露 `session.export`（`format: "markdown" \| "json"`），经 `Redactor` 脱敏，默认只写工作区内或返回内容流 |
-| P1-5 | **`goru serve` 桌面宿主对齐** | 若桌面端采用 HTTP+SSE 接入：1) 支持 `--port 0 --print-ready`（监听成功后向 stdout 输出单行 JSON `{type:"ready", protocol_version, version, url, workspace, pid}` 且后续 stdout 静默）；2) 支持 `--parent-pid` / `--exit-on-stdin-close` 防孤儿进程；3) 暴露第 3 节所有新增能力的对应 `/api/v1/...` 路由 |
+| P1-5 | **`mote serve` 桌面宿主对齐** | 若桌面端采用 HTTP+SSE 接入：1) 支持 `--port 0 --print-ready`（监听成功后向 stdout 输出单行 JSON `{type:"ready", protocol_version, version, url, workspace, pid}` 且后续 stdout 静默）；2) 支持 `--parent-pid` / `--exit-on-stdin-close` 防孤儿进程；3) 暴露第 3 节所有新增能力的对应 `/api/v1/...` 路由 |
 
 ### 4.2 P2（暂不阻塞 Desk MVP）
 
@@ -358,7 +358,7 @@ Goru 的 Agent 核心引擎能力已经很扎实（流式输出、审批、提�
 
 ## 5. 核心技术难点与避坑清单
 
-去掉 GUI 建设与 Windows 原生 OS 沙箱后，Goru 仓库内真正需要重点把控的难点收敛为 4 个：
+去掉 GUI 建设与 Windows 原生 OS 沙箱后，Mote 仓库内真正需要重点把控的难点收敛为 4 个：
 
 1. **共享事件流与断线重连的一致性**
    - **风险**：把 `httpapi/broker.go` 下沉给 `rpc` 共用时，容易出现 `session.history`（DB 已落盘消息）+ `draft`（流式半截正文）+ `Seq` 事件流 + 挂起审批/提问四者边界错位，导致重复渲染或漏掉关键状态跃迁。
@@ -406,7 +406,7 @@ Goru 的 Agent 核心引擎能力已经很扎实（流式输出、审批、提�
 - **Phase 3（P1 进阶与 `serve` 对齐，按需推进）**
   1. 同会话 `follow_up` 队列与 `queue_update`。
   2. `skills.list` / `mcp.status/reload` / `plugins.list` / `agents.*` / `session.export`。
-  3. `goru serve` `--print-ready` 与端点对齐。
+  3. `mote serve` `--print-ready` 与端点对齐。
 
 ---
 

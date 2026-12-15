@@ -12,9 +12,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/zhimoe/goru/internal/config"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/tools"
+	"github.com/zhimoe/mote/internal/config"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/tools"
 	"gopkg.in/yaml.v3"
 )
 
@@ -53,7 +53,7 @@ func Discover(workspace string, extraDirs []string, trusted bool) *Manager {
 	if trusted && workspace != "" {
 		dirs = append(dirs,
 			location{filepath.Join(workspace, ".agents", "skills"), "workspace"},
-			location{filepath.Join(workspace, ".goru", "skills"), "workspace"},
+			location{filepath.Join(workspace, ".mote", "skills"), "workspace"},
 		)
 	}
 	for _, d := range extraDirs {

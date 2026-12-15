@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/mote/internal/protocol"
 )
 
 func TestApplySessionReconstructsTranscript(t *testing.T) {

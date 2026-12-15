@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/zhimoe/goru/internal/llm"
+	"github.com/zhimoe/mote/internal/llm"
 )
 
 type failedRequest struct{ costlyProvider }

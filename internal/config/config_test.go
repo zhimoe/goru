@@ -67,12 +67,12 @@ func TestPermissionModeCatalog(t *testing.T) {
 
 func TestConfigCannotRedirectWorkspace(t *testing.T) {
 	root, dir := t.TempDir(), t.TempDir()
-	t.Setenv("GORU_CONFIG_DIR", dir)
+	t.Setenv("MOTE_CONFIG_DIR", dir)
 	cfg, _, err := Load(root, filepath.Join("..", "..", "config.example.json"), false)
 	if err != nil || cfg.Workspace != root || cfg.Sandbox.Mode != "workspace-write" {
 		t.Fatalf("example: %q, %v", cfg.Workspace, err)
 	}
-	project := filepath.Join(root, ".goru")
+	project := filepath.Join(root, ".mote")
 	if err := os.Mkdir(project, 0700); err != nil {
 		t.Fatal(err)
 	}

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/mote/internal/protocol"
 )
 
 func TestPlanModeGuards(t *testing.T) {

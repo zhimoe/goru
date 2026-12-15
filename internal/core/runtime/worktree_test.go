@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zhimoe/goru/internal/core/engine"
-	"github.com/zhimoe/goru/internal/llm"
-	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/mote/internal/core/engine"
+	"github.com/zhimoe/mote/internal/llm"
+	"github.com/zhimoe/mote/internal/protocol"
 )
 
 type isolatedProvider struct{}
@@ -34,8 +34,8 @@ func TestIsolatedAgentReview(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git")
 	}
-	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
-	t.Setenv("GORU_DATA_DIR", t.TempDir())
+	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
+	t.Setenv("MOTE_DATA_DIR", t.TempDir())
 	ws := t.TempDir()
 	git := func(args ...string) string {
 		t.Helper()
@@ -137,8 +137,8 @@ func TestCleanupProtectsExternalWork(t *testing.T) {
 			t.Fatal(string(out), err)
 		}
 	}
-	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
-	t.Setenv("GORU_DATA_DIR", t.TempDir())
+	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
+	t.Setenv("MOTE_DATA_DIR", t.TempDir())
 	rt, err := New(t.Context(), Options{Workspace: dir, DisableMCP: true, CustomProvider: isolatedProvider{}})
 	if err != nil {
 		t.Fatal(err)

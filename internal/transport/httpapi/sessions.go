@@ -9,9 +9,9 @@ import (
 	"strings"
 	"uuid"
 
-	"github.com/zhimoe/goru/internal/core/engine"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/store"
+	"github.com/zhimoe/mote/internal/core/engine"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/store"
 )
 
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {

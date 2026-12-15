@@ -17,16 +17,16 @@ class ApprovalDecision:
     reason: str = ""
 
 
-class GoruSubprocessClient:
-    """Drives `goru rpc` over bidirectional JSON-RPC 2.0 stdio.
+class MoteSubprocessClient:
+    """Drives `mote rpc` over bidirectional JSON-RPC 2.0 stdio.
 
-    Ideal for embedding Goru directly inside Python business agents, scripts,
+    Ideal for embedding Mote directly inside Python business agents, scripts,
     or worker processes with custom Python `on_approval` and `on_ask` callbacks.
     """
 
     def __init__(
         self,
-        binary: str = "goru",
+        binary: str = "mote",
         extra_args: list[str] | None = None,
         cwd: str | None = None,
         on_approval: Callable[[dict[str, Any]], ApprovalDecision | bool] | None = None,
@@ -63,11 +63,11 @@ class GoruSubprocessClient:
             self._proc.stdin.flush()
 
     def _read_loop(self) -> None:
-        reason = "goru rpc process closed its output"
+        reason = "mote rpc process closed its output"
         try:
             self._read_messages()
         except Exception as exc:
-            reason = f"goru rpc reader stopped ({type(exc).__name__})"
+            reason = f"mote rpc reader stopped ({type(exc).__name__})"
             if self._proc.poll() is None:
                 self._proc.terminate()
         finally:
@@ -137,7 +137,7 @@ class GoruSubprocessClient:
     def call(self, method: str, params: dict[str, Any] | None = None, timeout: float = 600.0) -> Any:
         with self._lock:
             if self._stopped:
-                raise RuntimeError("goru rpc reader closed")
+                raise RuntimeError("mote rpc reader closed")
             self._next_id += 1
             req_id = f"py-{self._next_id}"
             ev = threading.Event()
@@ -146,7 +146,7 @@ class GoruSubprocessClient:
         try:
             self._send({"id": req_id, "method": method, "params": params or {}})
             if not ev.wait(timeout):
-                raise TimeoutError(f"goru rpc method {method} timed out")
+                raise TimeoutError(f"mote rpc method {method} timed out")
         finally:
             with self._lock:
                 self._pending.pop(req_id, None)
@@ -217,15 +217,15 @@ class GoruSubprocessClient:
         if self._proc.stderr:
             self._proc.stderr.close()
 
-    def __enter__(self) -> "GoruSubprocessClient":
+    def __enter__(self) -> "MoteSubprocessClient":
         return self
 
     def __exit__(self, *_: Any) -> None:
         self.close()
 
 
-class GoruHTTPClient:
-    """Connects Python web apps (FastAPI / Flask / Django) to `goru serve` over HTTP + SSE."""
+class MoteHTTPClient:
+    """Connects Python web apps (FastAPI / Flask / Django) to `mote serve` over HTTP + SSE."""
 
     def __init__(self, base_url: str = "http://127.0.0.1:4096", bearer_token: str = "") -> None:
         self.base_url = base_url.rstrip("/")

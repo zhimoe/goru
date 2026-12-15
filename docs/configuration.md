@@ -2,11 +2,11 @@
 
 ## 工作区和配置来源
 
-默认使用当前目录。可用 `--workspace` 选择根目录。全局配置默认位于 `~/.config/goru/config.json`，可用 `GORU_CONFIG_DIR` 更换目录。参照 [配置样例](../config.example.json) 填写需要覆盖的字段。配置中的 `workspace` 留空或填 `.`，与选定根目录冲突或使用未知字段会导致启动失败。
+默认使用当前目录。可用 `--workspace` 选择根目录。全局配置默认位于 `~/.config/mote/config.json`，可用 `MOTE_CONFIG_DIR` 更换目录。参照 [配置样例](../config.example.json) 填写需要覆盖的字段。配置中的 `workspace` 留空或填 `.`，与选定根目录冲突或使用未知字段会导致启动失败。
 
-运行 `goru login` 选择 DeepSeek、OpenAI 或兼容端点。也可在配置中使用 Anthropic。通过 `goru doctor` 检查配置。登录凭据按 0600 权限原子写入。`/logout` 只删除已保存的凭据，环境变量仍然生效。
+运行 `mote login` 选择 DeepSeek、OpenAI 或兼容端点。也可在配置中使用 Anthropic。通过 `mote doctor` 检查配置。登录凭据按 0600 权限原子写入。`/logout` 只删除已保存的凭据，环境变量仍然生效。
 
-用 `/trust status` 查看信任状态。先检查项目内的 `.goru/config.json`、插件、MCP、技能和指令，再用 `/trust allow` 授权并重启。项目指令可来自 `GORU.md`、`AGENTS.md`、`AGENTS.override.md` 或 `CLAUDE.md`。用 `load_skill` 加载技能，`read_skill_resource` 读取技能目录内最多 128 KiB 的 UTF-8 资源。
+用 `/trust status` 查看信任状态。先检查项目内的 `.mote/config.json`、插件、MCP、技能和指令，再用 `/trust allow` 授权并重启。项目指令可来自 `MOTE.md`、`AGENTS.md`、`AGENTS.override.md` 或 `CLAUDE.md`。用 `load_skill` 加载技能，`read_skill_resource` 读取技能目录内最多 128 KiB 的 UTF-8 资源。
 
 ## 工具权限
 
@@ -14,7 +14,7 @@
 
 ## 数据留存
 
-SQLite 会话按工作区绝对路径查询。无法确定归属的旧审计记录保留在数据库中，工作区查询不显示。使用 `goru audit` 或 `GET /api/v1/audit` 查询审计记录。
+SQLite 会话按工作区绝对路径查询。无法确定归属的旧审计记录保留在数据库中，工作区查询不显示。使用 `mote audit` 或 `GET /api/v1/audit` 查询审计记录。
 
 事件文本、追踪参数、审计详情和溢出到磁盘的工具输出会尽力脱敏。文本流和思考流分别缓冲可能的凭据片段。待判定的凭据超过 16 KiB 时，该次模型响应的对应通道停止输出。原始会话历史、上传和发布的文件仍可能包含敏感数据。将密钥、配置和数据库放在工作区外。
 
@@ -42,8 +42,8 @@ SQLite 会话按工作区绝对路径查询。无法确定归属的旧审计记�
 **默认策略**　保留 workspace-write 和 require=true。工作区写权限适用于受保护的子进程，不保证任意文件读取受限。macOS 已取消对系统临时目录的通用写入授权。需要临时文件的工具应使用工作区内专用目录。doctor 会尝试通过已启用的后端启动短命令。容器中即使安装了 bwrap，内核仍可能拒绝创建命名空间，应在目标环境复跑下列检查。
 
 ~~~sh
-goru doctor
-GORU_REQUIRE_NATIVE=1 go test -count=1 -v ./internal/sandbox
+mote doctor
+MOTE_REQUIRE_NATIVE=1 go test -count=1 -v ./internal/sandbox
 ~~~
 
 **Windows**　缺少可验证的原生文件和网络隔离时，默认拒绝 Shell、Git、浏览器 CLI 和 stdio MCP 的受保护命令。进程树清理不能代替目录访问控制。需要执行这些命令时，可把服务部署在通过上述检查的 Linux 虚拟机中，并将工作目录和凭据保留在该虚拟机内。Windows CI 检查缺失后端时的拒绝行为，原生沙箱和完整进程树验收仍待实施。

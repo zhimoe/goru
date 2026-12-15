@@ -11,7 +11,7 @@ import (
 
 var providerNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 
-// LoginSpec describes one provider credential saved by `goru login` or the TUI
+// LoginSpec describes one provider credential saved by `mote login` or the TUI
 // `/login` wizard. Provider is the profile/credential key, Kind selects the
 // wire adapter, and ReasoningEffort is normalized to a thinking level.
 type LoginSpec struct {

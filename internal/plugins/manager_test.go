@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/zhimoe/goru/internal/config"
-	"github.com/zhimoe/goru/internal/tools"
+	"github.com/zhimoe/mote/internal/config"
+	"github.com/zhimoe/mote/internal/tools"
 )
 
 func TestMoeJSPluginToolHookAndCommand(t *testing.T) {
@@ -14,7 +14,7 @@ func TestMoeJSPluginToolHookAndCommand(t *testing.T) {
 	mgr := NewManager(config.PluginsConfig{Enabled: true, MemoryLimitMB: 32, TimeoutSec: 5}, reg, "", false, nil)
 
 	src := `
-goru.registerTool({
+mote.registerTool({
   name: "hello_plugin",
   description: "Greets a user from MoeJS",
   riskLevel: "read",
@@ -24,14 +24,14 @@ goru.registerTool({
   }
 });
 
-goru.on("before_tool", function(ev) {
+mote.on("before_tool", function(ev) {
   if (ev.tool === "forbidden_tool") {
     return { block: true, reason: "blocked by policy plugin" };
   }
   return { block: false };
 });
 
-goru.registerCommand({
+mote.registerCommand({
   name: "ping",
   description: "Responds pong",
   handler: function(arg) {
@@ -51,8 +51,8 @@ goru.registerCommand({
 	if !ok {
 		t.Fatalf("hello_plugin not registered")
 	}
-	out, err := tool.Execute(t.Context(), map[string]any{"name": "Goru"})
-	if err != nil || out != "Hello, Goru!" {
+	out, err := tool.Execute(t.Context(), map[string]any{"name": "Mote"})
+	if err != nil || out != "Hello, Mote!" {
 		t.Fatalf("Execute: out=%q err=%v", out, err)
 	}
 
@@ -78,7 +78,7 @@ goru.registerCommand({
 
 func TestReloadPreservesGuardsAndBuiltinTools(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("GORU_CONFIG_DIR", dir)
+	t.Setenv("MOTE_CONFIG_DIR", dir)
 	reg := tools.NewRegistry()
 	builtin := &tools.FuncTool{ToolName: "write_file"}
 	reg.Register(builtin)
@@ -97,8 +97,8 @@ func TestReloadPreservesGuardsAndBuiltinTools(t *testing.T) {
 			t.Fatalf("reload: %+v", got)
 		}
 	}
-	load(`goru.on("before_tool",function(){throw new Error("broken")});`, true)
-	for _, source := range []string{`goru.on(`, `goru.registerTool({name:"extra"});goru.registerTool({name:"write_file"});`, `goru.registerTool({name:"test",riskLevel:"fake"});`} {
+	load(`mote.on("before_tool",function(){throw new Error("broken")});`, true)
+	for _, source := range []string{`mote.on(`, `mote.registerTool({name:"extra"});mote.registerTool({name:"write_file"});`, `mote.registerTool({name:"test",riskLevel:"fake"});`} {
 		load(source, false)
 		if blocked, _ := mgr.RunHooks(t.Context(), "before_tool", map[string]any{}); !blocked {
 			t.Fatal("guard lost")
@@ -110,7 +110,7 @@ func TestReloadPreservesGuardsAndBuiltinTools(t *testing.T) {
 			t.Fatal("partial registration")
 		}
 	}
-	load(`goru.registerTool({name:"extra",execute:function(){return "v2"}});`, true)
+	load(`mote.registerTool({name:"extra",execute:function(){return "v2"}});`, true)
 	if _, ok := reg.Get("extra"); !ok {
 		t.Fatal("fixed plugin unavailable")
 	}

@@ -7,9 +7,9 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/zhimoe/goru/internal/llm"
+	"github.com/zhimoe/mote/internal/llm"
 
-	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/mote/internal/protocol"
 )
 
 func (e *Engine) buildContextMessages(ctx context.Context, sessionID, headID string) ([]protocol.Message, error) {

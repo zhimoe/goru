@@ -9,10 +9,10 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/zhimoe/goru/internal/config"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/store"
-	"github.com/zhimoe/goru/internal/workspace"
+	"github.com/zhimoe/mote/internal/config"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/store"
+	"github.com/zhimoe/mote/internal/workspace"
 )
 
 type messageKey struct{}

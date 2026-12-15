@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zhimoe/goru/internal/config"
-	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/mote/internal/config"
+	"github.com/zhimoe/mote/internal/protocol"
 )
 
 func TestRedactor(t *testing.T) {

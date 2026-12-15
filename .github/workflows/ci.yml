@@ -93,7 +93,7 @@ jobs:
         with:
           go-version-file: go.mod
       - run: sudo apt-get update && sudo apt-get install -y bubblewrap util-linux
-      - run: GORU_REQUIRE_NATIVE=1 go test -count=1 -v ./internal/sandbox
+      - run: MOTE_REQUIRE_NATIVE=1 go test -count=1 -v ./internal/sandbox
 
   sdk:
     runs-on: ubuntu-latest
@@ -104,8 +104,8 @@ jobs:
           go-version-file: go.mod
       - name: Run Python SDK tests
         run: |
-          go build -o "${RUNNER_TEMP}/goru" ./cmd/goru
-          GORU_TEST_BIN="${RUNNER_TEMP}/goru" PYTHONPATH=sdk/python python3 -m unittest discover -s sdk/python/tests -v
+          go build -o "${RUNNER_TEMP}/mote" ./cmd/mote
+          MOTE_TEST_BIN="${RUNNER_TEMP}/mote" PYTHONPATH=sdk/python python3 -m unittest discover -s sdk/python/tests -v
 
   office:
     runs-on: ubuntu-latest
@@ -115,7 +115,7 @@ jobs:
         with:
           python-version: "3.13"
       - run: python -m pip install -r examples/office/requirements.txt mypy
-      - run: python -m mypy --python-version 3.11 sdk/python/goru_sdk
+      - run: python -m mypy --python-version 3.11 sdk/python/mote_sdk
       - run: python -B -m unittest discover -s examples/office -v
 
   cross-build:

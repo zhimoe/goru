@@ -13,9 +13,9 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/tools"
-	"github.com/zhimoe/goru/internal/workspace"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/tools"
+	"github.com/zhimoe/mote/internal/workspace"
 )
 
 var hunkHeader = regexp.MustCompile(`^@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@.*$`)

@@ -20,7 +20,7 @@ const (
 	ProviderAnthropic ProviderType = "anthropic"
 )
 
-// BuiltinProviderInfo describes a first-class supported provider for `goru login`.
+// BuiltinProviderInfo describes a first-class supported provider for `mote login`.
 type BuiltinProviderInfo struct {
 	ID           ProviderType
 	DisplayName  string
@@ -158,7 +158,7 @@ type PluginsConfig struct {
 	TimeoutSec    int      `json:"timeout_sec,omitzero"`
 }
 
-// ServerConfig configures `goru serve` HTTP/SSE/WS server.
+// ServerConfig configures `mote serve` HTTP/SSE/WS server.
 type ServerConfig struct {
 	Host        string `json:"host,omitempty"`
 	Port        int    `json:"port,omitzero"`
@@ -171,7 +171,7 @@ type FileLimits struct {
 	MaxSessionArtifacts int `json:"max_session_artifacts"`
 }
 
-// Config is the root configuration object for Goru.
+// Config is the root configuration object for Mote.
 type Config struct {
 	Files           FileLimits                 `json:"files"`
 	DefaultProvider ProviderType               `json:"default_provider"`
@@ -190,28 +190,28 @@ type Config struct {
 	ShowThoughts    bool                       `json:"show_thoughts"`
 }
 
-// ConfigDir returns ~/.config/goru (or $GORU_CONFIG_DIR).
+// ConfigDir returns ~/.config/mote (or $MOTE_CONFIG_DIR).
 func ConfigDir() string {
-	if v := strings.TrimSpace(os.Getenv("GORU_CONFIG_DIR")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("MOTE_CONFIG_DIR")); v != "" {
 		return v
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return ".goru"
+		return ".mote"
 	}
-	return filepath.Join(home, ".config", "goru")
+	return filepath.Join(home, ".config", "mote")
 }
 
-// DefaultDataDir returns ~/.local/share/goru (or $GORU_DATA_DIR).
+// DefaultDataDir returns ~/.local/share/mote (or $MOTE_DATA_DIR).
 func DefaultDataDir() string {
-	if v := strings.TrimSpace(os.Getenv("GORU_DATA_DIR")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("MOTE_DATA_DIR")); v != "" {
 		return v
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return ".goru-data"
+		return ".mote-data"
 	}
-	return filepath.Join(home, ".local", "share", "goru")
+	return filepath.Join(home, ".local", "share", "mote")
 }
 
 // Default returns a fully populated default Config.
@@ -239,7 +239,7 @@ func Default() Config {
 		DefaultProvider: ProviderDeepSeek,
 		Workspace:       ".",
 		DataDir:         dataDir,
-		SessionDB:       filepath.Join(dataDir, "goru.db"),
+		SessionDB:       filepath.Join(dataDir, "mote.db"),
 		Profiles:        profiles,
 		Agent: AgentConfig{
 			MaxTurns:          50,
@@ -255,7 +255,7 @@ func Default() Config {
 				"~/.ssh/**",
 				"~/.aws/**",
 				"~/.gnupg/**",
-				"~/.config/goru/credentials.json",
+				"~/.config/mote/credentials.json",
 				".git/hooks/**",
 			},
 		},
@@ -284,8 +284,8 @@ func Default() Config {
 	}
 }
 
-// Load reads global config (~/.config/goru/config.json), credentials, and optional
-// project config (.goru/config.json when trustProject is true).
+// Load reads global config (~/.config/mote/config.json), credentials, and optional
+// project config (.mote/config.json when trustProject is true).
 func Load(workspace string, configPath string, trustProject bool) (Config, *Credentials, error) {
 	cfg := Default()
 	root, err := filepath.Abs(workspace)
@@ -303,7 +303,7 @@ func Load(workspace string, configPath string, trustProject bool) (Config, *Cred
 	}
 	cfg.Workspace = root
 	if trustProject {
-		projPath := filepath.Join(cfg.Workspace, ".goru", "config.json")
+		projPath := filepath.Join(cfg.Workspace, ".mote", "config.json")
 		if err := mergeConfigFile(&cfg, projPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return cfg, nil, fmt.Errorf("load project config %s: %w", projPath, err)
 		}

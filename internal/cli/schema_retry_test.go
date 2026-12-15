@@ -15,7 +15,7 @@ import (
 
 func TestSchemaRetry(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("GORU_CONFIG_DIR", dir)
+	t.Setenv("MOTE_CONFIG_DIR", dir)
 	t.Setenv("DEEPSEEK_API_KEY", "fixture-key")
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -41,9 +41,9 @@ func TestSchemaRetry(t *testing.T) {
 }
 
 func TestHeadlessResumeApproval(t *testing.T) {
-	t.Setenv("GORU_DATA_DIR", t.TempDir())
+	t.Setenv("MOTE_DATA_DIR", t.TempDir())
 	dir := t.TempDir()
-	t.Setenv("GORU_CONFIG_DIR", dir)
+	t.Setenv("MOTE_CONFIG_DIR", dir)
 	t.Setenv("DEEPSEEK_API_KEY", "fixture-key")
 	modes := make(chan string, 3)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

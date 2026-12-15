@@ -2,8 +2,8 @@ package engine
 
 import (
 	"context"
-	"github.com/zhimoe/goru/internal/llm"
-	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/mote/internal/llm"
+	"github.com/zhimoe/mote/internal/protocol"
 )
 
 type ModelChoice struct {

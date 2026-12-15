@@ -12,11 +12,11 @@ import (
 	"sync/atomic"
 	"uuid"
 
-	"github.com/zhimoe/goru/internal/config"
-	"github.com/zhimoe/goru/internal/core/engine"
-	"github.com/zhimoe/goru/internal/core/runtime"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/version"
+	"github.com/zhimoe/mote/internal/config"
+	"github.com/zhimoe/mote/internal/core/engine"
+	"github.com/zhimoe/mote/internal/core/runtime"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/version"
 )
 
 type rpcFrame struct {
@@ -154,7 +154,7 @@ func (s *Server) handle(ctx context.Context, req rpcFrame) {
 		reply(map[string]any{
 			"protocolVersion": protoVer,
 			"agentInfo": map[string]any{
-				"name":    "goru",
+				"name":    "mote",
 				"version": version.Version,
 			},
 			"agentCapabilities": map[string]any{
@@ -334,15 +334,15 @@ func (s *Server) handle(ctx context.Context, req rpcFrame) {
 		}
 		reply(map[string]any{"stopReason": cmp.Or(trace.StopReason, "end_turn")}, nil)
 
-	case "_goru/audit":
+	case "_mote/audit":
 		audits, err := s.rt.Store.ListAudit(ctx, str("sessionId"), 100)
 		reply(map[string]any{"audit_events": audits}, err)
 
-	case "_goru/rewind":
+	case "_mote/rewind":
 		n, err := s.rt.Engine.Rewind(ctx, str("sessionId"), str("messageId"))
 		reply(map[string]any{"restored_files": n}, err)
 
-	case "_goru/doctor":
+	case "_mote/doctor":
 		reply(s.rt.Doctor(), nil)
 
 	default:

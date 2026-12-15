@@ -7,11 +7,11 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/zhimoe/goru/internal/config"
+	"github.com/zhimoe/mote/internal/config"
 	"gopkg.in/yaml.v3"
 )
 
-// CustomCommand is a Markdown-defined slash command (.goru/commands/*.md).
+// CustomCommand is a Markdown-defined slash command (.mote/commands/*.md).
 type CustomCommand struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
@@ -44,12 +44,12 @@ type SubagentProfile struct {
 	AllowedTools []string `yaml:"allowed_tools" json:"allowed_tools,omitempty"`
 }
 
-// LoadProjectInstructions reads GORU.md, AGENTS.md, AGENTS.override.md, and CLAUDE.md up to 32KB.
+// LoadProjectInstructions reads MOTE.md, AGENTS.md, AGENTS.override.md, and CLAUDE.md up to 32KB.
 func LoadProjectInstructions(workspace string) string {
 	if workspace == "" {
 		return ""
 	}
-	candidates := []string{"GORU.md", "AGENTS.md", "AGENTS.override.md", "CLAUDE.md"}
+	candidates := []string{"MOTE.md", "AGENTS.md", "AGENTS.override.md", "CLAUDE.md"}
 	var b strings.Builder
 	const maxBytes = 32 * 1024
 	for _, name := range candidates {
@@ -70,12 +70,12 @@ func LoadProjectInstructions(workspace string) string {
 	return strings.TrimSpace(b.String())
 }
 
-// LoadCustomCommands discovers Markdown commands from ~/.config/goru/commands and (when trusted) .goru/commands.
+// LoadCustomCommands discovers Markdown commands from ~/.config/mote/commands and (when trusted) .mote/commands.
 func LoadCustomCommands(workspace string, trusted bool) map[string]CustomCommand {
 	out := make(map[string]CustomCommand)
 	dirs := []string{filepath.Join(config.ConfigDir(), "commands")}
 	if trusted && workspace != "" {
-		dirs = append(dirs, filepath.Join(workspace, ".goru", "commands"))
+		dirs = append(dirs, filepath.Join(workspace, ".mote", "commands"))
 	}
 	for _, dir := range dirs {
 		entries, err := os.ReadDir(dir)
@@ -108,8 +108,8 @@ func LoadCustomCommands(workspace string, trusted bool) map[string]CustomCommand
 	return out
 }
 
-// LoadSubagentProfiles returns built-in profiles merged with ~/.config/goru/agents/*.md
-// and (when trusted) .goru/agents/*.md. Built-in read-only profiles cannot be downgraded to writable.
+// LoadSubagentProfiles returns built-in profiles merged with ~/.config/mote/agents/*.md
+// and (when trusted) .mote/agents/*.md. Built-in read-only profiles cannot be downgraded to writable.
 func LoadSubagentProfiles(workspace string, trusted bool) map[string]SubagentProfile {
 	profiles := map[string]SubagentProfile{
 		"general": {
@@ -134,7 +134,7 @@ func LoadSubagentProfiles(workspace string, trusted bool) map[string]SubagentPro
 
 	dirs := []string{filepath.Join(config.ConfigDir(), "agents")}
 	if trusted && workspace != "" {
-		dirs = append(dirs, filepath.Join(workspace, ".goru", "agents"))
+		dirs = append(dirs, filepath.Join(workspace, ".mote", "agents"))
 	}
 	for _, dir := range dirs {
 		entries, err := os.ReadDir(dir)

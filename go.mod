@@ -1,4 +1,4 @@
-module github.com/zhimoe/goru
+module github.com/zhimoe/mote
 
 go 1.27.0
 

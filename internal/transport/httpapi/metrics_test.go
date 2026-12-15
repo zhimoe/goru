@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zhimoe/goru/internal/llm"
-	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/mote/internal/llm"
+	"github.com/zhimoe/mote/internal/protocol"
 )
 
 type meteredProvider struct{ echoProvider }
@@ -47,7 +47,7 @@ func TestServerTelemetry(t *testing.T) {
 	if got := w.Header().Get("X-Request-ID"); got == "" || got == "private-token" {
 		t.Fatal(got)
 	}
-	for _, want := range []string{"goru_active_turns 0", "goru_queue_depth 0", "goru_llm_request_duration_seconds_count{", `type="input"} 9`, `type="output"} 3`, `goru_tool_calls_total{tool="read_file",status="ok"} 1`} {
+	for _, want := range []string{"mote_active_turns 0", "mote_queue_depth 0", "mote_llm_request_duration_seconds_count{", `type="input"} 9`, `type="output"} 3`, `mote_tool_calls_total{tool="read_file",status="ok"} 1`} {
 		if !strings.Contains(w.Body.String(), want) {
 			t.Fatalf("missing %s: %s", want, w.Body)
 		}

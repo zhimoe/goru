@@ -4,7 +4,7 @@ import (
 	"encoding/json/v2"
 	"net/http"
 
-	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/mote/internal/protocol"
 )
 
 func (s *Server) handleApproval(w http.ResponseWriter, r *http.Request) {

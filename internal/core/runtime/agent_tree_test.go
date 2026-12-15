@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zhimoe/goru/internal/core/engine"
-	"github.com/zhimoe/goru/internal/llm"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/store"
+	"github.com/zhimoe/mote/internal/core/engine"
+	"github.com/zhimoe/mote/internal/llm"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/store"
 )
 
 type nestedProvider struct{ started, stopped chan struct{} }
@@ -38,8 +38,8 @@ func (p *nestedProvider) Stream(ctx context.Context, req llm.Request, _ func(llm
 }
 
 func TestDeleteSessionDrainsAgentTree(t *testing.T) {
-	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
-	t.Setenv("GORU_DATA_DIR", t.TempDir())
+	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
+	t.Setenv("MOTE_DATA_DIR", t.TempDir())
 	p := &nestedProvider{started: make(chan struct{}), stopped: make(chan struct{})}
 	workspace := t.TempDir()
 	if runtime.GOOS != "windows" {
@@ -48,7 +48,7 @@ func TestDeleteSessionDrainsAgentTree(t *testing.T) {
 			t.Fatal(err)
 		}
 		cfg := fmt.Sprintf(`{"web":{"browser_enabled":true,"browser_egress_isolated":true,"browser_binary":%q}}`, bin)
-		if err := os.WriteFile(filepath.Join(os.Getenv("GORU_CONFIG_DIR"), "config.json"), []byte(cfg), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(os.Getenv("MOTE_CONFIG_DIR"), "config.json"), []byte(cfg), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}

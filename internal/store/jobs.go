@@ -7,7 +7,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/mote/internal/protocol"
 )
 
 // A workspace has one serving instance. Only jobs which have never started

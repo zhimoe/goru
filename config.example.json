@@ -45,7 +45,7 @@
       "~/.ssh/**",
       "~/.aws/**",
       "~/.gnupg/**",
-      "~/.config/goru/credentials.json",
+      "~/.config/mote/credentials.json",
       ".git/hooks/**"
     ]
   },

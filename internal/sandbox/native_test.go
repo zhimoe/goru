@@ -1,7 +1,7 @@
 package sandbox
 
 import (
-	"github.com/zhimoe/goru/internal/config"
+	"github.com/zhimoe/mote/internal/config"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -28,7 +28,7 @@ func TestNativeBoundary(t *testing.T) {
 		}
 		return
 	}
-	if !s.Detect().Available && os.Getenv("GORU_REQUIRE_NATIVE") == "" {
+	if !s.Detect().Available && os.Getenv("MOTE_REQUIRE_NATIVE") == "" {
 		t.Skip("backend unavailable")
 	}
 	if st := s.Probe(); !st.Available {

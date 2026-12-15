@@ -10,10 +10,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zhimoe/goru/internal/core/runtime"
-	"github.com/zhimoe/goru/internal/llm"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/transport/headless"
+	"github.com/zhimoe/mote/internal/core/runtime"
+	"github.com/zhimoe/mote/internal/llm"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/transport/headless"
 )
 
 type stepScriptProvider struct {
@@ -33,7 +33,7 @@ func (p *stepScriptProvider) Stream(_ context.Context, req llm.Request, emit fun
 
 func TestHeadlessJSONFinalTextAndInvalidUTF8(t *testing.T) {
 	ws := t.TempDir()
-	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
+	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
 	if err := os.WriteFile(filepath.Join(ws, "bad.txt"), []byte("hello \xff\xfe world\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestHeadlessJSONFinalTextAndInvalidUTF8(t *testing.T) {
 func TestHeadlessYoloAutoApprovalAndHardBoundaries(t *testing.T) {
 	ws := t.TempDir()
 	cfgDir := t.TempDir()
-	t.Setenv("GORU_CONFIG_DIR", cfgDir)
+	t.Setenv("MOTE_CONFIG_DIR", cfgDir)
 	if err := os.WriteFile(filepath.Join(cfgDir, "config.json"), []byte(`{"permissions":{"ask":["run_command(echo askme)"]}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -1,4 +1,4 @@
-package goru_test
+package mote_test
 
 import (
 	"go/ast"
@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-// TestExportedAPINoUnnameableInternalTypes inspects pkg/goru's exported declarations to ensure
+// TestExportedAPINoUnnameableInternalTypes inspects pkg/mote's exported declarations to ensure
 // no exported function, method, struct field, or interface signature leaks an internal/ package type
 // directly (outside of explicit public type aliases).
 func TestExportedAPINoUnnameableInternalTypes(t *testing.T) {
@@ -87,7 +87,7 @@ func TestExportedAPINoUnnameableInternalTypes(t *testing.T) {
 	}
 }
 
-// TestExternalModuleUsage verifies that a separate Go module importing ONLY github.com/zhimoe/goru/pkg/goru
+// TestExternalModuleUsage verifies that a separate Go module importing ONLY github.com/zhimoe/mote/pkg/mote
 // can implement Provider, register a custom Tool, and run a complete turn.
 func TestExternalModuleUsage(t *testing.T) {
 	repoRoot, err := filepath.Abs("../..")
@@ -96,7 +96,7 @@ func TestExternalModuleUsage(t *testing.T) {
 	}
 	extDir := t.TempDir()
 
-	goMod := "module example.com/extconsumer\n\ngo 1.27.0\n\nrequire github.com/zhimoe/goru v0.0.0\n\nreplace github.com/zhimoe/goru => " + filepath.ToSlash(repoRoot) + "\n"
+	goMod := "module example.com/extconsumer\n\ngo 1.27.0\n\nrequire github.com/zhimoe/mote v0.0.0\n\nreplace github.com/zhimoe/mote => " + filepath.ToSlash(repoRoot) + "\n"
 	if err := os.WriteFile(filepath.Join(extDir, "go.mod"), []byte(goMod), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -107,18 +107,18 @@ import (
 	"context"
 	"testing"
 
-	"github.com/zhimoe/goru/pkg/goru"
+	"github.com/zhimoe/mote/pkg/mote"
 )
 
 type extProvider struct{ step int }
 
 func (p *extProvider) Name() string { return "ext-mock" }
 
-func (p *extProvider) Stream(_ context.Context, _ goru.ModelRequest, onDelta func(goru.ModelDelta)) (goru.ModelResponse, error) {
+func (p *extProvider) Stream(_ context.Context, _ mote.ModelRequest, onDelta func(mote.ModelDelta)) (mote.ModelResponse, error) {
 	p.step++
 	if p.step == 1 {
-		return goru.ModelResponse{
-			ToolCalls: []goru.ToolCall{{
+		return mote.ModelResponse{
+			ToolCalls: []mote.ToolCall{{
 				ID:        "c1",
 				Name:      "ext_echo",
 				Arguments: map[string]any{"msg": "ping"},
@@ -126,13 +126,13 @@ func (p *extProvider) Stream(_ context.Context, _ goru.ModelRequest, onDelta fun
 		}, nil
 	}
 	if onDelta != nil {
-		onDelta(goru.ModelDelta{Text: "pong"})
+		onDelta(mote.ModelDelta{Text: "pong"})
 	}
-	return goru.ModelResponse{Text: "pong", StopReason: "end_turn"}, nil
+	return mote.ModelResponse{Text: "pong", StopReason: "end_turn"}, nil
 }
 
 func TestExternalSDKTurn(t *testing.T) {
-	ag, err := goru.New(t.Context(), goru.Options{
+	ag, err := mote.New(t.Context(), mote.Options{
 		Workspace:      t.TempDir(),
 		InMemoryStore:  true,
 		ApprovalMode:   "yolo",
@@ -141,18 +141,18 @@ func TestExternalSDKTurn(t *testing.T) {
 		CustomProvider: &extProvider{},
 	})
 	if err != nil {
-		t.Fatalf("goru.New: %v", err)
+		t.Fatalf("mote.New: %v", err)
 	}
 	defer ag.Close()
 
-	if err := ag.RegisterTool(&goru.FuncTool{ToolName: "invalid", Risk: "typo"}); err == nil {
+	if err := ag.RegisterTool(&mote.FuncTool{ToolName: "invalid", Risk: "typo"}); err == nil {
 		t.Fatal("invalid risk accepted")
 	}
 	called := false
-	ag.RegisterTool(&goru.FuncTool{
+	ag.RegisterTool(&mote.FuncTool{
 		ToolName: "ext_echo",
 		ToolDesc: "Echo tool",
-		Risk:     goru.RiskRead,
+		Risk:     mote.RiskRead,
 		ExecuteFn: func(_ context.Context, args map[string]any) (string, error) {
 			called = true
 			return "echo:" + args["msg"].(string), nil

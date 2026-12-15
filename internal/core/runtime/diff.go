@@ -6,9 +6,9 @@ import (
 	goruntime "runtime"
 	"strings"
 
-	"github.com/zhimoe/goru/internal/diff"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/store"
+	"github.com/zhimoe/mote/internal/diff"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/store"
 )
 
 const defaultMaxDiffPreviewBytes = 256 << 10

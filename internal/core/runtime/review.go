@@ -10,10 +10,10 @@ import (
 	"unicode/utf8"
 
 	"github.com/pmezard/go-difflib/difflib"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/security"
-	"github.com/zhimoe/goru/internal/store"
-	"github.com/zhimoe/goru/internal/workspace"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/security"
+	"github.com/zhimoe/mote/internal/store"
+	"github.com/zhimoe/mote/internal/workspace"
 )
 
 // ReviewChanges shows the latest journal entry for each path on the active branch.

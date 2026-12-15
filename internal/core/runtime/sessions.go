@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zhimoe/goru/internal/config"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/store"
+	"github.com/zhimoe/mote/internal/config"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/store"
 )
 
 // RenameSession updates a session title in the current workspace.

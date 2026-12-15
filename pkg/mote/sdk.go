@@ -1,4 +1,4 @@
-package goru
+package mote
 
 import (
 	"cmp"
@@ -7,12 +7,12 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/zhimoe/goru/internal/core/engine"
-	"github.com/zhimoe/goru/internal/core/runtime"
-	"github.com/zhimoe/goru/internal/llm"
-	"github.com/zhimoe/goru/internal/mcp"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/tools"
+	"github.com/zhimoe/mote/internal/core/engine"
+	"github.com/zhimoe/mote/internal/core/runtime"
+	"github.com/zhimoe/mote/internal/llm"
+	"github.com/zhimoe/mote/internal/mcp"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/tools"
 )
 
 type RiskLevel = protocol.RiskLevel
@@ -153,7 +153,7 @@ func (f *FuncTool) ExecuteOutput(ctx context.Context, args map[string]any) (Tool
 	return ToolOutput{Text: text}, err
 }
 
-// Options configures an embedded Goru Agent instance using only public SDK types.
+// Options configures an embedded Mote Agent instance using only public SDK types.
 type Options struct {
 	Workspace      string
 	ConfigPath     string
@@ -231,12 +231,12 @@ func (t toolAdapter) ExecuteOutput(ctx context.Context, args map[string]any) (To
 
 var _ tools.Tool = toolAdapter{}
 
-// Agent is the public Go SDK facade for embedding the Goru Agent kernel.
+// Agent is the public Go SDK facade for embedding the Mote Agent kernel.
 type Agent struct {
 	rt *runtime.Runtime
 }
 
-// New initializes a new embedded Goru Agent kernel.
+// New initializes a new embedded Mote Agent kernel.
 func New(ctx context.Context, opts Options) (*Agent, error) {
 	var custom llm.Provider
 	if opts.CustomProvider != nil {

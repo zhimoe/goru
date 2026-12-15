@@ -11,19 +11,19 @@ def _session(sid: str, action: str) -> str:
     return f"/api/v1/sessions/{quote(sid, safe='')}/{action}"
 
 
-class AsyncGoruHTTPClient:
+class AsyncMoteHTTPClient:
     """Reuse one client per worker, closing it with async with or aclose()."""
 
     def __init__(self, base_url: str = "http://127.0.0.1:4096", bearer_token: str = "") -> None:
         try:
             import httpx
         except ImportError as exc:
-            raise ImportError("Install goru-sdk[async] to use AsyncGoruHTTPClient") from exc
+            raise ImportError("Install mote-sdk[async] to use AsyncMoteHTTPClient") from exc
         headers = {"Authorization": f"Bearer {bearer_token}"} if bearer_token else {}
         self._client = httpx.AsyncClient(base_url=base_url.rstrip("/"), headers=headers,
                                         timeout=httpx.Timeout(600, connect=10), trust_env=False)
 
-    async def __aenter__(self) -> AsyncGoruHTTPClient:
+    async def __aenter__(self) -> AsyncMoteHTTPClient:
         return self
 
     async def __aexit__(self, *_: Any) -> None:

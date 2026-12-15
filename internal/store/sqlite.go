@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/mote/internal/protocol"
 	_ "modernc.org/sqlite"
 )
 

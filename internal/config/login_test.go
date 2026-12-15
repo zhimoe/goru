@@ -6,7 +6,7 @@ import (
 )
 
 func TestSaveProviderLoginCustomKeyless(t *testing.T) {
-	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
+	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
 	_, err := SaveProviderLogin(LoginSpec{
 		Provider:        "Local",
 		BaseURL:         "http://127.0.0.1:1234/v1",
@@ -42,7 +42,7 @@ func TestSaveProviderLoginCustomKeyless(t *testing.T) {
 }
 
 func TestSaveProviderLoginBuiltinKeyAndDefaults(t *testing.T) {
-	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
+	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
 	t.Setenv("DEEPSEEK_API_KEY", "env-key")
 	if _, err := SaveProviderLogin(LoginSpec{Provider: "deepseek", Model: "deepseek-flash"}); err != nil {
 		t.Fatal(err)
@@ -111,7 +111,7 @@ func TestClampThinkingLevel(t *testing.T) {
 }
 
 func TestProviderLoginRejectsBadInput(t *testing.T) {
-	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
+	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
 	cases := []LoginSpec{
 		{Provider: "bad name", BaseURL: "http://x", Model: "m"},
 		{Provider: "custom", BaseURL: "ftp://example.com", Model: "m"},

@@ -12,18 +12,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zhimoe/goru/internal/config"
-	"github.com/zhimoe/goru/internal/llm"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/security"
-	"github.com/zhimoe/goru/internal/store"
-	"github.com/zhimoe/goru/internal/tools"
-	"github.com/zhimoe/goru/internal/workspace"
+	"github.com/zhimoe/mote/internal/config"
+	"github.com/zhimoe/mote/internal/llm"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/security"
+	"github.com/zhimoe/mote/internal/store"
+	"github.com/zhimoe/mote/internal/tools"
+	"github.com/zhimoe/mote/internal/workspace"
 )
 
 func newTestEngineWithSQLite(t *testing.T, ws string) (*Engine, store.Store) {
 	t.Helper()
-	st, err := store.NewSQLite(filepath.Join(t.TempDir(), "goru.db"))
+	st, err := store.NewSQLite(filepath.Join(t.TempDir(), "mote.db"))
 	if err != nil {
 		t.Fatalf("NewSQLite: %v", err)
 	}

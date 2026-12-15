@@ -6,7 +6,7 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/zhimoe/goru/internal/config"
+	"github.com/zhimoe/mote/internal/config"
 )
 
 func TestSandboxDetectAndWorkspaceWrite(t *testing.T) {

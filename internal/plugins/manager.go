@@ -13,9 +13,9 @@ import (
 	"time"
 
 	"github.com/MoeForge/moejs"
-	"github.com/zhimoe/goru/internal/config"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/tools"
+	"github.com/zhimoe/mote/internal/config"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/tools"
 )
 
 // PluginInfo describes a loaded MoeJS plugin.
@@ -111,7 +111,7 @@ func (m *Manager) LoadAll() []PluginInfo {
 	}
 	dirs := []string{filepath.Join(config.ConfigDir(), "plugins")}
 	if m.trusted && m.workspace != "" {
-		dirs = append(dirs, filepath.Join(m.workspace, ".goru", "plugins"))
+		dirs = append(dirs, filepath.Join(m.workspace, ".mote", "plugins"))
 	}
 	for _, d := range m.cfg.Dirs {
 		dirs = append(dirs, config.ExpandHome(d))
@@ -186,7 +186,7 @@ func (m *Manager) LoadSource(name, path, source string) PluginInfo {
 		regCmds  []*SlashCommand
 	)
 
-	goruAPI := map[string]any{
+	moteAPI := map[string]any{
 		"log": moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 			parts := make([]string, 0, len(args))
 			for _, a := range args {
@@ -281,7 +281,7 @@ func (m *Manager) LoadSource(name, path, source string) PluginInfo {
 		}),
 		"on": moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 			if len(args) < 2 {
-				return moejs.Undefined(), fmt.Errorf("goru.on(event, handler) requires 2 arguments")
+				return moejs.Undefined(), fmt.Errorf("mote.on(event, handler) requires 2 arguments")
 			}
 			evGo, _ := rt.ToGo(args[0])
 			evName := fmt.Sprint(evGo)
@@ -322,7 +322,7 @@ func (m *Manager) LoadSource(name, path, source string) PluginInfo {
 		}),
 	}
 
-	if err := rt.SetGlobal("goru", goruAPI); err != nil {
+	if err := rt.SetGlobal("mote", moteAPI); err != nil {
 		lp.info.Error = err.Error()
 		return lp.info
 	}

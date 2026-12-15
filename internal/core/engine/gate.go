@@ -12,9 +12,9 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/security"
-	"github.com/zhimoe/goru/internal/tools"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/security"
+	"github.com/zhimoe/mote/internal/tools"
 )
 
 type registryKey struct{}

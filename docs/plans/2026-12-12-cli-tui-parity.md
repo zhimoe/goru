@@ -1,9 +1,9 @@
-# Goru CLI/TUI Parity 里程碑计划
+# Mote CLI/TUI Parity 里程碑计划
 
 > 本文保留立项时的缺口与拟议接口。当前行为见 [TUI 命令](../tui-commands.md) 和 [Web 接口](../web-api.md#会话与轮次)。
 
 - 日期：2026-12-12
-- 仓库：[Goru](../../README.md)
+- 仓库：[Mote](../../README.md)
 - 分支：`feat/cli-niya-parity`
 - 基线：`87412a9`
 - 状态：归档。Phase 0–9 记录当时的交付范围。当前对照版本、修复与未完成项见 [开发路线图](../runtime-roadmap.md)。
@@ -26,8 +26,8 @@
 4. **系统提示词需要优化**：当前只有 3 行，缺少编码工作流、验证要求、工具使用边界。增加一段精简的 “Working style” + 每轮注入 mode/sandbox/read-only 状态；不要把 Codex 的长 prompt 整段搬过来。
 5. **`/agents` 第一版是“常驻子会话管理”**：列出当前父会话下的子 agent 会话、查看报告、停止运行中的子 agent；不做后台 spawn。真正的后台常驻 agent 需要新的 subagent manager 和事件路由，放到 Phase 9。
 6. **`/tools` 第一版只做 list/details**，不做启用/禁用切换。切换会引入 session 级工具覆盖和 Plan Mode 绕过风险，放到 Phase 9。
-7. **`/search` 是 goru 扩展**：扫描当前 active branch 的消息，不新增全文索引；Claude/Codex/Pi 没有同名标准命令，但用户明确要求。
-8. **`/paste` 是 goru 扩展**：读系统剪贴板图片；Ctrl+V/Alt+V 也触发；Claude 在 Windows 上使用 Alt+V，CMD 的 Ctrl+V 是文本粘贴。
+7. **`/search` 是 mote 扩展**：扫描当前 active branch 的消息，不新增全文索引；Claude/Codex/Pi 没有同名标准命令，但用户明确要求。
+8. **`/paste` 是 mote 扩展**：读系统剪贴板图片；Ctrl+V/Alt+V 也触发；Claude 在 Windows 上使用 Alt+V，CMD 的 Ctrl+V 是文本粘贴。
 9. **`@file` 在 runtime 层展开**，TUI/headless 启用；workspace-only，单文件 64 KiB、总计 256 KiB、最多 20 个；二进制/目录/策略拒绝的文件跳过并提示。
 10. **Windows/CMD 测试**：跨平台单测 + Windows-only 单测 + PowerShell smoke + CI Windows job；TUI conhost 全自动化不作为首版阻塞项，保留手动验收清单。
 
@@ -63,10 +63,10 @@
 
 关键结论：
 
-- **`-p` 的主流语义是布尔 print 开关 + 位置 prompt**。Claude、Pi、niya 都是这样；Codex 用 `exec` 子命令，不冲突。goru 现在把 `-p` 当字符串值是少数派，应改。
-- **`auto` 和 `yolo` 在产品里都是两个不同层级**。Claude 的 `auto` 有分类器，`bypassPermissions` 才是完全跳过；Codex 的 `on-request` 和 `never` 也分开；niya 的 `auto` 仍会对敏感文件/危险 shell 提示，`yolo` 才跳过。goru 不应把 auto 改成 yolo。
-- **系统提示词不需要很长**。Codex 最程序化，Claude 是产品调优的预设，Pi 最精简。goru 应该取中间：精简但明确覆盖 inspect-before-edit、最小 diff、测试/验证、deferred tools、subagent 节制、untrusted data。
-- **`/search`、`/paste` 不是三家的统一标准**，但用户明确要求，作为 goru 扩展实现；`/plan`、`/review`、`/tasks`、`/agents` 在 Claude/Codex 有对应，Pi 多数没有。
+- **`-p` 的主流语义是布尔 print 开关 + 位置 prompt**。Claude、Pi、niya 都是这样；Codex 用 `exec` 子命令，不冲突。mote 现在把 `-p` 当字符串值是少数派，应改。
+- **`auto` 和 `yolo` 在产品里都是两个不同层级**。Claude 的 `auto` 有分类器，`bypassPermissions` 才是完全跳过；Codex 的 `on-request` 和 `never` 也分开；niya 的 `auto` 仍会对敏感文件/危险 shell 提示，`yolo` 才跳过。mote 不应把 auto 改成 yolo。
+- **系统提示词不需要很长**。Codex 最程序化，Claude 是产品调优的预设，Pi 最精简。mote 应该取中间：精简但明确覆盖 inspect-before-edit、最小 diff、测试/验证、deferred tools、subagent 节制、untrusted data。
+- **`/search`、`/paste` 不是三家的统一标准**，但用户明确要求，作为 mote 扩展实现；`/plan`、`/review`、`/tasks`、`/agents` 在 Claude/Codex 有对应，Pi 多数没有。
 - **Windows 上图片粘贴用 Alt+V 更稳**，因为 CMD/Windows Terminal 的 Ctrl+V 是文本粘贴；`/paste` 作为无歧义入口。
 
 ### 1.2 niya 可借鉴 / 不可照抄
@@ -82,16 +82,16 @@
 
 不可照抄：
 
-- niya 只有 `auto|yolo` 两种安全模式；goru 需要 `ask` 和 `plan`，不能直接照搬。
+- niya 只有 `auto|yolo` 两种安全模式；mote 需要 `ask` 和 `plan`，不能直接照搬。
 - niya 的 `@file` 解析不支持它自己 completion 生成的 `@"path with spaces"`，会错误 attach；必须修 parser。
-- niya 的 `@file` 没有二进制检测、没有 dedupe、sandbox off 时不限制 workspace 读；goru 必须加。
-- niya 的 yolo 会绕过危险 shell 分类（包括读凭据的命令）；goru 的 yolo 必须保留危险命令/deny/protected 边界。
-- niya 的 Plan Mode 不是真正硬边界：`/tools` 可以重新启用写工具，`/rewind` 可以恢复文件，`lastPlanText` 会被 review 覆盖；goru 不要复制这些洞。
-- niya 的 `/export` 可以写 workspace 外且没有权限检查；goru 默认 workspace-only。
-- niya 的 `--resume` 在非交互模式下会被静默忽略；goru 不要静默忽略。
-- niya 的 Windows bash 可能在无 Git Bash 时退化成 CMD；goru 不要声称 Windows shell 一定是 bash。
+- niya 的 `@file` 没有二进制检测、没有 dedupe、sandbox off 时不限制 workspace 读；mote 必须加。
+- niya 的 yolo 会绕过危险 shell 分类（包括读凭据的命令）；mote 的 yolo 必须保留危险命令/deny/protected 边界。
+- niya 的 Plan Mode 不是真正硬边界：`/tools` 可以重新启用写工具，`/rewind` 可以恢复文件，`lastPlanText` 会被 review 覆盖；mote 不要复制这些洞。
+- niya 的 `/export` 可以写 workspace 外且没有权限检查；mote 默认 workspace-only。
+- niya 的 `--resume` 在非交互模式下会被静默忽略；mote 不要静默忽略。
+- niya 的 Windows bash 可能在无 Git Bash 时退化成 CMD；mote 不要声称 Windows shell 一定是 bash。
 
-### 1.3 goru 现状（file:line 以基线 `87412a9` 为准）
+### 1.3 mote 现状（file:line 以基线 `87412a9` 为准）
 
 **CLI**
 
@@ -111,7 +111,7 @@
 
 - `internal/core/runtime/runtime.go:456-476`：
   ```text
-  You are Goru, a capable AI coding and business automation agent.
+  You are Mote, a capable AI coding and business automation agent.
   Workspace: <ws>
   Be concise, accurate, and verify changes with tools before concluding.
   [SystemPromptFile]
@@ -165,24 +165,24 @@
 
 ### 2.1 CLI：`-p` / `--print`
 
-**目标**：与 Claude/Pi/niya 对齐，同时保持现有 `goru -p "prompt"` 命令可用。
+**目标**：与 Claude/Pi/niya 对齐，同时保持现有 `mote -p "prompt"` 命令可用。
 
 **接受的调用形式**
 
 | 调用 | 语义 |
 |---|---|
-| `goru -p "prompt"` | print 模式，位置 prompt |
-| `goru --print "prompt"` | 同上 |
-| `goru -p` + 管道 stdin | print 模式，prompt 来自 stdin |
-| `goru -p` + TTY 无 prompt | 报错：`Input must be provided either through stdin or as a prompt argument when using --print` |
-| `goru run -p "prompt"` | 同上 |
-| `goru run "prompt"` | 隐式 print（保持现状） |
-| `goru --print "prompt"` | 同上 |
-| `goru -p "prompt" --output-format json` | flag 可以出现在位置 prompt 之后 |
-| `goru -- -p` | `--` 后全部是位置 prompt |
-| `goru -p=false` | **非法**：`-p`/`--print` 不接收值 |
-| `goru --prompt "prompt"` | **非法**：不再兼容，报错 |
-| `goru -p=prompt` | **非法**：不再兼容，报错 |
+| `mote -p "prompt"` | print 模式，位置 prompt |
+| `mote --print "prompt"` | 同上 |
+| `mote -p` + 管道 stdin | print 模式，prompt 来自 stdin |
+| `mote -p` + TTY 无 prompt | 报错：`Input must be provided either through stdin or as a prompt argument when using --print` |
+| `mote run -p "prompt"` | 同上 |
+| `mote run "prompt"` | 隐式 print（保持现状） |
+| `mote --print "prompt"` | 同上 |
+| `mote -p "prompt" --output-format json` | flag 可以出现在位置 prompt 之后 |
+| `mote -- -p` | `--` 后全部是位置 prompt |
+| `mote -p=false` | **非法**：`-p`/`--print` 不接收值 |
+| `mote --prompt "prompt"` | **非法**：不再兼容，报错 |
+| `mote -p=prompt` | **非法**：不再兼容，报错 |
 
 **实现方式**
 
@@ -222,17 +222,17 @@ func parseHeadlessArgs(args []string) (headlessArgs, error)
 - 默认分支扫描 flags 时加入 `-p`、`--print`、`-print`；不再识别 `--prompt`/`-prompt`/`-p=`。
 - `-p=false` 不触发 headless。
 - `-h/--help/help`、`version` 等优先级不变。
-- `goru --print` 无 prompt 且 stdin 是 TTY：报错退出 2。
+- `mote --print` 无 prompt 且 stdin 是 TTY：报错退出 2。
 
 **帮助/文档**
 
 - `printHelp` 改为：
   ```text
-  goru -p "prompt" [flags]
-  goru --print "prompt" [flags]
-  goru run [flags] "prompt"
+  mote -p "prompt" [flags]
+  mote --print "prompt" [flags]
+  mote run [flags] "prompt"
   ```
-- README 的示例改成 `goru -p "..."` / `goru --print "..."`；删除 `--prompt` 示例。
+- README 的示例改成 `mote -p "..."` / `mote --print "..."`；删除 `--prompt` 示例。
 - 说明 flags 可以放在 prompt 前后；prompt 也可以来自 stdin。
 
 **测试**
@@ -246,7 +246,7 @@ func parseHeadlessArgs(args []string) (headlessArgs, error)
 
 **验收**
 
-- `goru -p "prompt"`、`goru --print "prompt"`、`goru run -p "prompt"`、`goru run "prompt"` 都能工作。
+- `mote -p "prompt"`、`mote --print "prompt"`、`mote run -p "prompt"`、`mote run "prompt"` 都能工作。
 - flags 在 prompt 前后都正确。
 - `--prompt`/`-p=...` 明确报错，不静默兼容。
 - 非 TTY stdin 仍无 approval hook；`-p` 不改变安全行为。
@@ -470,7 +470,7 @@ func (r *Runtime) SessionUsage(ctx context.Context, id string) (protocol.Usage, 
 | `/resume [id]` | 无 arg 打开最近 session picker；有 id 直接加载 | 只列当前 workspace；busy 时拒绝 |
 | `/rewind [id]` | 无 arg 打开 user message picker；确认后 `Engine.Rewind`，重载 branch | plan mode 下拒绝 |
 | `/diff [staged\|path]` | 运行 hardened git diff，显示 `entryRaw` | 不调用模型；50 KiB 上限 |
-| `/copy [last\|user\|tool\|selection\|code]` | 复制到 OSC52 + native clipboard | 1 MiB 上限；`GORU_NO_NATIVE_CLIPBOARD` 测试 |
+| `/copy [last\|user\|tool\|selection\|code]` | 复制到 OSC52 + native clipboard | 1 MiB 上限；`MOTE_NO_NATIVE_CLIPBOARD` 测试 |
 | `/tools [name]` | 列 active/deferred；带 name 显示 spec | 第一版不做 toggle |
 | `/trust [status\|allow\|deny]` | 显式确认后持久化 trust；提示重启加载项目配置/插件/MCP | 不自动 reload 项目代码 |
 | `/logout [provider]` | 显式确认后删除凭据；当前 provider 切到另一个有凭据的 provider 或 invalidate | 不打印 key；提示 env key 仍可能生效 |
@@ -493,7 +493,7 @@ func (r *Runtime) SessionUsage(ctx context.Context, id string) (protocol.Usage, 
 - 复用 `selection.go` 的 `copyToClipboard` helper（`tea.SetClipboard` + `copyNative`）。
 - 从 `m.entries` 的 raw text 取，不用渲染后的 ANSI；`selection` 取当前选中文本。
 - 没有内容时提示；成功走 `copiedMsg` 的 notice；1 MiB cap。
-- 测试不写真实剪贴板：设置 `GORU_NO_NATIVE_CLIPBOARD=1`，断言 `copiedMsg`/notice。
+- 测试不写真实剪贴板：设置 `MOTE_NO_NATIVE_CLIPBOARD=1`，断言 `copiedMsg`/notice。
 
 **`/trust` / `/logout`**
 
@@ -503,7 +503,7 @@ func (r *Runtime) SessionUsage(ctx context.Context, id string) (protocol.Usage, 
   - `Runtime` 重新加载 credentials/redactor；如果当前 session 正用该 provider，切到另一个或 `Engine.SetProvider(..., nil)`。
   - 不删除 env key；notice 说明 `APIKeyEnv`/内置 env 仍可能生效。
 - 修 `Runtime.SetThinkingLevel`：不要为已删除的 provider 重新创建空 credential 记录。
-- 测试：`GORU_CONFIG_DIR` 临时目录；trust round-trip；remove default/非 default；env fallback 提示。
+- 测试：`MOTE_CONFIG_DIR` 临时目录；trust round-trip；remove default/非 default；env fallback 提示。
 
 ### 2.6 `/plan` 与 `/review`
 
@@ -633,7 +633,7 @@ func (r *Runtime) StopAgent(ctx context.Context, parentID, childID string) error
 
 **`/export [path]`**
 
-- 默认 `goru-session-<id8>.md`；扩展名决定格式：
+- 默认 `mote-session-<id8>.md`；扩展名决定格式：
   - `.md`/`.markdown` → Markdown
   - `.jsonl` → 每行一个 message JSON（含 session header）
   - `.html` → self-contained HTML（转义，简单样式）
@@ -798,10 +798,10 @@ func ReadImage(ctx context.Context) (Image, error)
    - `internal/clipboard/image_windows_test.go`：PowerShell 命令构造、PNG 校验、临时文件清理。
    - `internal/cli/windows_test.go`（可选）：复用 CLI 测试 fixture，在 Windows 上跑 `-p`/`--print`/`@file`；确保 CMD 路径/UTF-8 不炸。
 3. PowerShell smoke：`scripts/test-windows.ps1`
-   - 构建 `goru.exe` 到 temp。
-   - `goru --version`、`goru --help`、`goru run --help`、`goru doctor --json`。
-   - `cmd.exe /c "goru.exe --version"` 验证 CMD 启动。
-   - 设置 `GORU_CONFIG_DIR` 临时目录，跑无 key 的 `goru -p "hi"`，断言清晰错误而不是 panic。
+   - 构建 `mote.exe` 到 temp。
+   - `mote --version`、`mote --help`、`mote run --help`、`mote doctor --json`。
+   - `cmd.exe /c "mote.exe --version"` 验证 CMD 启动。
+   - 设置 `MOTE_CONFIG_DIR` 临时目录，跑无 key 的 `mote -p "hi"`，断言清晰错误而不是 panic。
    - 输出编码检查（UTF-8）。
 4. CI：`.github/workflows/ci.yml` Windows job 增加 `powershell -NoProfile -File scripts/test-windows.ps1`；保留 `go test ./...`、`go vet`、cross-build。
 5. 手动验收清单（Windows Terminal + CMD）：
@@ -1064,7 +1064,7 @@ powershell -NoProfile -File scripts/test-windows.ps1
 
 ### 功能
 
-- `goru -p "prompt"`、`goru --print "prompt"`、`goru run "prompt"` 全部工作；flags 可在 prompt 前后。
+- `mote -p "prompt"`、`mote --print "prompt"`、`mote run "prompt"` 全部工作；flags 可在 prompt 前后。
 - `--prompt`/`-p=...` 明确报错。
 - 4 个模式在 CLI/TUI/ACP/Web/README 一致；旧模式值被拒绝。
 - 系统提示词包含工作流、验证、测试保护、untrusted data、mode/sandbox。
@@ -1148,7 +1148,7 @@ powershell -NoProfile -File scripts/test-windows.ps1
 - `~/code/niya/tests/check_windows_console.py`（Windows conhost 自动化）
 - `~/code/niya/docs/lessons/windows-console.md`
 
-**goru 关键入口**
+**mote 关键入口**
 
 - `internal/cli/cli.go`
 - `internal/config/config.go`

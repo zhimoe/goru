@@ -14,11 +14,11 @@ import (
 	"sync/atomic"
 	"uuid"
 
-	"github.com/zhimoe/goru/internal/core/engine"
-	"github.com/zhimoe/goru/internal/core/runtime"
-	"github.com/zhimoe/goru/internal/core/sessionbus"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/store"
+	"github.com/zhimoe/mote/internal/core/engine"
+	"github.com/zhimoe/mote/internal/core/runtime"
+	"github.com/zhimoe/mote/internal/core/sessionbus"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/store"
 )
 
 type jsonRPCMessage struct {

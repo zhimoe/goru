@@ -18,13 +18,13 @@ $env:GOOS = "windows"
 $env:GOARCH = $Arch
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-$Output = Join-Path $OutDir "goru-windows-$Arch.exe"
+$Output = Join-Path $OutDir "mote-windows-$Arch.exe"
 
 $BuildArgs = @("build", "-trimpath")
 if ($Strip) {
     $BuildArgs += @("-ldflags", "-s -w")
 }
-$BuildArgs += @("-o", $Output, "./cmd/goru")
+$BuildArgs += @("-o", $Output, "./cmd/mote")
 
 Write-Host "Building $Output (GOOS=windows GOARCH=$Arch CGO_ENABLED=0)"
 & go @BuildArgs

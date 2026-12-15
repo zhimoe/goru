@@ -15,23 +15,23 @@ import (
 	"sync"
 	"uuid"
 
-	"github.com/zhimoe/goru/internal/config"
-	"github.com/zhimoe/goru/internal/core/engine"
-	"github.com/zhimoe/goru/internal/instructions"
-	"github.com/zhimoe/goru/internal/llm"
-	"github.com/zhimoe/goru/internal/mcp"
-	"github.com/zhimoe/goru/internal/plugins"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/sandbox"
-	"github.com/zhimoe/goru/internal/security"
-	"github.com/zhimoe/goru/internal/skills"
-	"github.com/zhimoe/goru/internal/store"
-	"github.com/zhimoe/goru/internal/tools"
-	"github.com/zhimoe/goru/internal/tools/browser"
-	"github.com/zhimoe/goru/internal/tools/codemode"
-	"github.com/zhimoe/goru/internal/tools/coding"
-	"github.com/zhimoe/goru/internal/tools/web"
-	"github.com/zhimoe/goru/internal/workspace"
+	"github.com/zhimoe/mote/internal/config"
+	"github.com/zhimoe/mote/internal/core/engine"
+	"github.com/zhimoe/mote/internal/instructions"
+	"github.com/zhimoe/mote/internal/llm"
+	"github.com/zhimoe/mote/internal/mcp"
+	"github.com/zhimoe/mote/internal/plugins"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/sandbox"
+	"github.com/zhimoe/mote/internal/security"
+	"github.com/zhimoe/mote/internal/skills"
+	"github.com/zhimoe/mote/internal/store"
+	"github.com/zhimoe/mote/internal/tools"
+	"github.com/zhimoe/mote/internal/tools/browser"
+	"github.com/zhimoe/mote/internal/tools/codemode"
+	"github.com/zhimoe/mote/internal/tools/coding"
+	"github.com/zhimoe/mote/internal/tools/web"
+	"github.com/zhimoe/mote/internal/workspace"
 )
 
 // Options configures Runtime creation.
@@ -73,7 +73,7 @@ type DoctorReport struct {
 	MCPServers       []mcp.ServerStatus   `json:"mcp_servers,omitempty"`
 }
 
-// Runtime owns all wired Goru subsystems for a workspace/process.
+// Runtime owns all wired Mote subsystems for a workspace/process.
 type Runtime struct {
 	skillTools   []*tools.FuncTool
 	mu           sync.RWMutex
@@ -185,7 +185,7 @@ func (r *Runtime) DeleteSession(ctx context.Context, id string) error {
 	return nil
 }
 
-// New constructs and initializes a complete Goru Runtime.
+// New constructs and initializes a complete Mote Runtime.
 func New(ctx context.Context, opts Options) (*Runtime, error) {
 	absWS, err := filepath.Abs(opts.Workspace)
 	if err != nil {
@@ -583,7 +583,7 @@ func (r *Runtime) buildSystemPrompt() string {
 
 func (r *Runtime) buildSystemPromptLocked() string {
 	var b strings.Builder
-	b.WriteString("You are Goru, a capable AI coding and business automation agent.\n")
+	b.WriteString("You are Mote, a capable AI coding and business automation agent.\n")
 	b.WriteString("Workspace: " + r.Config.Workspace + "\n")
 	if goruntime.GOOS == "windows" {
 		b.WriteString("Host OS: windows (shell: cmd.exe). Use Windows cmd.exe syntax in run_command.\n")
@@ -691,7 +691,7 @@ func (r *Runtime) switchModel(id, providerName, model string) error {
 	prof.ReasoningEffort = config.ClampThinkingLevel(prof.Provider, prof.Model, prof.ReasoningEffort)
 	apiKey := r.Config.ResolveAPIKey(r.Credentials, name)
 	if apiKey == "" && !prof.Keyless() {
-		return fmt.Errorf("no API key configured for provider %q (run `goru login`)", name)
+		return fmt.Errorf("no API key configured for provider %q (run `mote login`)", name)
 	}
 	prov, err := llm.NewProvider(prof, apiKey, r.httpClient)
 	if err != nil {

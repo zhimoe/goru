@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zhimoe/goru/internal/core/engine"
-	"github.com/zhimoe/goru/internal/llm"
-	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/mote/internal/core/engine"
+	"github.com/zhimoe/mote/internal/llm"
+	"github.com/zhimoe/mote/internal/protocol"
 )
 
 type backgroundProvider struct {
@@ -41,7 +41,7 @@ func (p *backgroundProvider) Stream(_ context.Context, req llm.Request, _ func(l
 }
 
 func TestBackgroundSubagentLifecycle(t *testing.T) {
-	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
+	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
 	provider := &backgroundProvider{calls: map[string]int{}}
 	rt, err := New(t.Context(), Options{
 		Workspace: t.TempDir(), InMemoryStore: true, DisableMCP: true,
@@ -102,7 +102,7 @@ func (p *blockingChild) Stream(ctx context.Context, req llm.Request, emit func(l
 }
 
 func TestCloseWaitsForBackgroundAgent(t *testing.T) {
-	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
+	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
 	provider := &blockingChild{started: make(chan struct{}), finished: make(chan struct{})}
 	rt, err := New(t.Context(), Options{Workspace: t.TempDir(), InMemoryStore: true, DisableMCP: true, ApprovalMode: "yolo", CustomProvider: provider})
 	if err != nil {

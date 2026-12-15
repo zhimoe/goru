@@ -7,7 +7,7 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/mote/internal/protocol"
 )
 
 // AgentSnapshot contains only the current question or final answer. In

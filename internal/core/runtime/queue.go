@@ -6,8 +6,8 @@ import (
 	"strings"
 	"uuid"
 
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/store"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/store"
 )
 
 // QueueSteer enqueues a mid-turn steering instruction for sessionID.

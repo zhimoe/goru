@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zhimoe/goru/internal/config"
-	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/mote/internal/config"
+	"github.com/zhimoe/mote/internal/protocol"
 )
 
 // Delta represents a single streaming increment from an LLM provider.
@@ -71,7 +71,7 @@ func NewProvider(profile config.ProviderProfile, apiKey string, httpClient *http
 	if profile.Keyless() {
 		apiKey = ""
 	} else if strings.TrimSpace(apiKey) == "" {
-		return nil, fmt.Errorf("missing API key for provider %q (run `goru login` or set %s)", profile.Provider, profile.APIKeyEnv)
+		return nil, fmt.Errorf("missing API key for provider %q (run `mote login` or set %s)", profile.Provider, profile.APIKeyEnv)
 	}
 	client := httpClient
 	if client == nil {

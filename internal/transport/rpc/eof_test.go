@@ -6,17 +6,17 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
-	"github.com/zhimoe/goru/internal/transport/headless"
+	"github.com/zhimoe/mote/internal/transport/headless"
 	"io"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/zhimoe/goru/internal/core/runtime"
-	"github.com/zhimoe/goru/internal/llm"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/transport/acp"
-	"github.com/zhimoe/goru/internal/transport/rpc"
+	"github.com/zhimoe/mote/internal/core/runtime"
+	"github.com/zhimoe/mote/internal/llm"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/transport/acp"
+	"github.com/zhimoe/mote/internal/transport/rpc"
 )
 
 type writerProvider struct{}

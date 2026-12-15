@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zhimoe/goru/internal/core/runtime"
-	"github.com/zhimoe/goru/internal/llm"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/workspace"
+	"github.com/zhimoe/mote/internal/core/runtime"
+	"github.com/zhimoe/mote/internal/llm"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/workspace"
 )
 
 type publisher struct{ called bool }
@@ -30,8 +30,8 @@ func TestArtifactLifecycle(t *testing.T) {
 	for _, backend := range []string{"sqlite", "memory", "plan"} {
 		t.Run(backend, func(t *testing.T) {
 			home := t.TempDir()
-			t.Setenv("GORU_CONFIG_DIR", home)
-			t.Setenv("GORU_DATA_DIR", home)
+			t.Setenv("MOTE_CONFIG_DIR", home)
+			t.Setenv("MOTE_DATA_DIR", home)
 			dir := t.TempDir()
 			mode := "auto"
 			if backend == "plan" {

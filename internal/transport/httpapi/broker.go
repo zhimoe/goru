@@ -1,8 +1,8 @@
 package httpapi
 
 import (
-	"github.com/zhimoe/goru/internal/core/sessionbus"
-	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/mote/internal/core/sessionbus"
+	"github.com/zhimoe/mote/internal/protocol"
 )
 
 type sessionState = sessionbus.State

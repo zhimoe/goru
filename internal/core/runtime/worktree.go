@@ -15,17 +15,17 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zhimoe/goru/internal/config"
-	"github.com/zhimoe/goru/internal/core/engine"
-	"github.com/zhimoe/goru/internal/diff"
-	"github.com/zhimoe/goru/internal/proc"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/sandbox"
-	"github.com/zhimoe/goru/internal/security"
-	"github.com/zhimoe/goru/internal/store"
-	"github.com/zhimoe/goru/internal/tools"
-	"github.com/zhimoe/goru/internal/tools/coding"
-	"github.com/zhimoe/goru/internal/workspace"
+	"github.com/zhimoe/mote/internal/config"
+	"github.com/zhimoe/mote/internal/core/engine"
+	"github.com/zhimoe/mote/internal/diff"
+	"github.com/zhimoe/mote/internal/proc"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/sandbox"
+	"github.com/zhimoe/mote/internal/security"
+	"github.com/zhimoe/mote/internal/store"
+	"github.com/zhimoe/mote/internal/tools"
+	"github.com/zhimoe/mote/internal/tools/coding"
+	"github.com/zhimoe/mote/internal/workspace"
 )
 
 // A detached tree has a private tool catalog. Never fall back to extensions
@@ -56,7 +56,7 @@ func (r *Runtime) newAgentTree(ctx context.Context) (*agentTree, error) {
 	if _, err := os.Lstat(filepath.Join(r.Config.Workspace, ".git")); err != nil {
 		return nil, errors.New("isolation requires a Git workspace root with a commit")
 	}
-	base, err := os.MkdirTemp("", "goru-agent-*")
+	base, err := os.MkdirTemp("", "mote-agent-*")
 	if err != nil {
 		return nil, err
 	}

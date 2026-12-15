@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/MoeForge/moejs"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/tools"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/tools"
 )
 
 // ToolInvoker executes an inner tool call through the engine's policy/approval/audit gate.

@@ -12,12 +12,12 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/zhimoe/goru/internal/config"
-	"github.com/zhimoe/goru/internal/llm"
+	"github.com/zhimoe/mote/internal/config"
+	"github.com/zhimoe/mote/internal/llm"
 
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/store"
-	"github.com/zhimoe/goru/internal/tools"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/store"
+	"github.com/zhimoe/mote/internal/tools"
 )
 
 // RunTurn executes a full streaming agent turn (LLM calls + tool execution + compaction + tracing).
@@ -41,7 +41,7 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 		return protocol.TurnTrace{}, fmt.Errorf("queued provider is no longer active")
 	}
 	if prov == nil {
-		return protocol.TurnTrace{}, fmt.Errorf("no LLM provider configured (run `goru login` or set API key)")
+		return protocol.TurnTrace{}, fmt.Errorf("no LLM provider configured (run `mote login` or set API key)")
 	}
 
 	// Atomically claim the session before reading branch state or appending messages.

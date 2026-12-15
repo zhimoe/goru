@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zhimoe/goru/internal/tools"
+	"github.com/zhimoe/mote/internal/tools"
 )
 
 func TestTerminalRoundTrip(t *testing.T) {

@@ -16,12 +16,12 @@ import (
 	"time"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/zhimoe/goru/internal/config"
-	"github.com/zhimoe/goru/internal/proc"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/sandbox"
-	"github.com/zhimoe/goru/internal/tools"
-	"github.com/zhimoe/goru/internal/version"
+	"github.com/zhimoe/mote/internal/config"
+	"github.com/zhimoe/mote/internal/proc"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/sandbox"
+	"github.com/zhimoe/mote/internal/tools"
+	"github.com/zhimoe/mote/internal/version"
 )
 
 // ServerStatus reports the connection status of one configured MCP server.
@@ -88,7 +88,7 @@ func (m *Manager) connectOne(ctx context.Context, name string, cfg config.MCPSer
 	connCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "goru", Version: version.Version}, nil)
+	client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "mote", Version: version.Version}, nil)
 	var transport mcpsdk.Transport
 	var stdioCmd *exec.Cmd
 	switch strings.ToLower(cmp.Or(cfg.Transport, "stdio")) {

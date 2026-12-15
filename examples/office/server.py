@@ -46,7 +46,7 @@ def aggregate(data: bytes) -> dict[str, Decimal]:
 def render(root: Path, source: str) -> str:
     path = Path(source)
     if (path.is_absolute() or path.suffix.lower() != ".csv" or path.name.startswith(".")
-            or (path.parent != Path(".") and not re.fullmatch(r"goru-upload-[0-9a-f-]{36}", path.parent.as_posix()))):
+            or (path.parent != Path(".") and not re.fullmatch(r"mote-upload-[0-9a-f-]{36}", path.parent.as_posix()))):
         raise ValueError("expected a workspace CSV or uploaded CSV")
     src = root / path
     if src.parent.is_symlink() or src.is_symlink() or not src.is_file() or not src.resolve().is_relative_to(root):

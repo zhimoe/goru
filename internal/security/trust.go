@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/zhimoe/goru/internal/config"
+	"github.com/zhimoe/mote/internal/config"
 )
 
 func sameWorkspacePath(a, b string) bool {
@@ -101,7 +101,7 @@ func saveTrustFile(tf trustFile) error {
 	return nil
 }
 
-// TrustWorkspace persists workspace as trusted in ~/.config/goru/trust.json.
+// TrustWorkspace persists workspace as trusted in ~/.config/mote/trust.json.
 func TrustWorkspace(workspace string) error {
 	abs, err := filepath.Abs(workspace)
 	if err != nil {

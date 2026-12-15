@@ -163,7 +163,7 @@ func (m *model) selectedText() string {
 func copyNative(text string) tea.Cmd {
 	return func() tea.Msg {
 		chars := utf8.RuneCountInString(text)
-		if strings.TrimSpace(os.Getenv("GORU_NO_NATIVE_CLIPBOARD")) != "" {
+		if strings.TrimSpace(os.Getenv("MOTE_NO_NATIVE_CLIPBOARD")) != "" {
 			return copiedMsg{chars: chars, text: text, err: errors.New("native clipboard disabled")}
 		}
 		err := clipboard.WriteAll(text)

@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/security"
-	"github.com/zhimoe/goru/internal/tools"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/security"
+	"github.com/zhimoe/mote/internal/tools"
 )
 
 // ErrApprovalRequired is returned when a user-initiated command needs an

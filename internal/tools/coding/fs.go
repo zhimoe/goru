@@ -13,11 +13,11 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"github.com/zhimoe/goru/internal/diff"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/sandbox"
-	"github.com/zhimoe/goru/internal/tools"
-	"github.com/zhimoe/goru/internal/workspace"
+	"github.com/zhimoe/mote/internal/diff"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/sandbox"
+	"github.com/zhimoe/mote/internal/tools"
+	"github.com/zhimoe/mote/internal/workspace"
 )
 
 type Options struct {

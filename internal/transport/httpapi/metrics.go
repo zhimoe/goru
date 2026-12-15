@@ -13,8 +13,8 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/store"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/store"
 )
 
 var requestIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_.:-]{1,128}$`)
@@ -101,26 +101,26 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	requests, tools := maps.Clone(m.requests), maps.Clone(m.tools)
 	m.mu.Unlock()
 	var b strings.Builder
-	fmt.Fprintf(&b, "# TYPE goru_active_turns gauge\ngoru_active_turns %d\n# TYPE goru_queue_depth gauge\ngoru_queue_depth %d\n", m.active.Load(), depth)
+	fmt.Fprintf(&b, "# TYPE mote_active_turns gauge\nmote_active_turns %d\n# TYPE mote_queue_depth gauge\nmote_queue_depth %d\n", m.active.Load(), depth)
 	keys := slices.Sorted(maps.Keys(requests))
-	b.WriteString("# TYPE goru_llm_request_duration_seconds summary\n")
+	b.WriteString("# TYPE mote_llm_request_duration_seconds summary\n")
 	for _, labels := range keys {
 		t := requests[labels]
-		fmt.Fprintf(&b, "goru_llm_request_duration_seconds_count{%s} %d\ngoru_llm_request_duration_seconds_sum{%s} %g\n", labels, t.count, labels, t.elapsed.Seconds())
+		fmt.Fprintf(&b, "mote_llm_request_duration_seconds_count{%s} %d\nmote_llm_request_duration_seconds_sum{%s} %g\n", labels, t.count, labels, t.elapsed.Seconds())
 	}
-	b.WriteString("# TYPE goru_llm_tokens_total counter\n")
+	b.WriteString("# TYPE mote_llm_tokens_total counter\n")
 	for _, labels := range keys {
 		u := requests[labels].usage
 		for _, v := range []struct {
 			name  string
 			count int
 		}{{"input", u.InputTokens}, {"output", u.OutputTokens}, {"cache_read", u.CacheReadTokens}, {"cache_write", u.CacheWriteTokens}, {"reasoning", u.ReasoningTokens}} {
-			fmt.Fprintf(&b, "goru_llm_tokens_total{%s,type=%q} %d\n", labels, v.name, v.count)
+			fmt.Fprintf(&b, "mote_llm_tokens_total{%s,type=%q} %d\n", labels, v.name, v.count)
 		}
 	}
-	b.WriteString("# TYPE goru_tool_calls_total counter\n")
+	b.WriteString("# TYPE mote_tool_calls_total counter\n")
 	for _, labels := range slices.Sorted(maps.Keys(tools)) {
-		fmt.Fprintf(&b, "goru_tool_calls_total{%s} %d\n", labels, tools[labels])
+		fmt.Fprintf(&b, "mote_tool_calls_total{%s} %d\n", labels, tools[labels])
 	}
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	_, _ = w.Write([]byte(b.String()))

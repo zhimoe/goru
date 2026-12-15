@@ -8,7 +8,7 @@ import (
 )
 
 func TestTrustWorkspaceRoundTrip(t *testing.T) {
-	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
+	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
 	ws := t.TempDir()
 	if IsWorkspaceTrusted(ws) {
 		t.Fatal("workspace unexpectedly trusted")
@@ -19,7 +19,7 @@ func TestTrustWorkspaceRoundTrip(t *testing.T) {
 	if !IsWorkspaceTrusted(ws) {
 		t.Fatal("workspace not trusted")
 	}
-	path := filepath.Join(os.Getenv("GORU_CONFIG_DIR"), "trust.json")
+	path := filepath.Join(os.Getenv("MOTE_CONFIG_DIR"), "trust.json")
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)

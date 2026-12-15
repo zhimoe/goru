@@ -8,12 +8,12 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/zhimoe/goru/internal/config"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/sandbox"
-	"github.com/zhimoe/goru/internal/store"
-	"github.com/zhimoe/goru/internal/version"
-	"github.com/zhimoe/goru/internal/workspace"
+	"github.com/zhimoe/mote/internal/config"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/sandbox"
+	"github.com/zhimoe/mote/internal/store"
+	"github.com/zhimoe/mote/internal/version"
+	"github.com/zhimoe/mote/internal/workspace"
 )
 
 // ProtocolVersion is the Desktop Host API contract version.
@@ -119,7 +119,7 @@ func (r *Runtime) Capabilities() CapabilitiesReport {
 
 	return CapabilitiesReport{
 		ProtocolVersion:  ProtocolVersion,
-		Name:             "goru",
+		Name:             "mote",
 		Version:          version.Version,
 		Workspace:        cfg.Workspace,
 		TrustedWorkspace: trusted,

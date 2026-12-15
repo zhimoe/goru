@@ -6,10 +6,10 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"github.com/zhimoe/goru/internal/core/engine"
-	"github.com/zhimoe/goru/internal/core/sessionbus"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/store"
+	"github.com/zhimoe/mote/internal/core/engine"
+	"github.com/zhimoe/mote/internal/core/sessionbus"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/store"
 	"io"
 	"net/http"
 	"os"
@@ -122,7 +122,7 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 	delete(s.keys, id)
 	s.keyMu.Unlock()
 	if purge {
-		w.Header().Set("Goru-Retained-Uploads", strconv.Itoa(retained))
+		w.Header().Set("Mote-Retained-Uploads", strconv.Itoa(retained))
 	}
 	w.WriteHeader(204)
 }

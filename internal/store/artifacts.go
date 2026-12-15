@@ -7,7 +7,7 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/mote/internal/protocol"
 )
 
 var ErrArtifactLimit = errors.New("session artifact limit reached")

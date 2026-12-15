@@ -8,8 +8,8 @@ import (
 	"os/exec"
 	"syscall"
 
-	"github.com/zhimoe/goru/internal/proc"
-	"github.com/zhimoe/goru/internal/sandbox"
+	"github.com/zhimoe/mote/internal/proc"
+	"github.com/zhimoe/mote/internal/sandbox"
 )
 
 // buildShellCommand constructs a Windows cmd.exe command using SysProcAttr.CmdLine

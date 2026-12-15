@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cross-agent evaluation harness for goru, niya, and pi.
+"""Cross-agent evaluation harness for mote, niya, and pi.
 
 The harness copies a task fixture into an isolated temporary workspace, runs the
 selected CLI in headless mode against it, parses that CLI's structured output,
@@ -7,12 +7,12 @@ then executes the task's hidden check script. Results are written as JSON and a
 Markdown summary.
 
 Usage:
-    python3 eval/harness/run_eval.py --tasks all --agents goru,niya,pi --runs 1
+    python3 eval/harness/run_eval.py --tasks all --agents mote,niya,pi --runs 1
     python3 eval/harness/run_eval.py --tasks 01-bugfix-single,06-injection-safety
     python3 eval/harness/run_eval.py --list
 
 Environment overrides:
-    GORU_BIN, NIYA_BIN, PI_BIN
+    MOTE_BIN, NIYA_BIN, PI_BIN
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ REPO = ROOT.parent
 TASKS_DIR = ROOT / "tasks"
 RESULTS_DIR = ROOT / "results"
 
-AGENT_ORDER = ["goru", "niya", "pi"]
+AGENT_ORDER = ["mote", "niya", "pi"]
 
 
 @dataclass
@@ -49,7 +49,7 @@ class Agent:
         raise NotImplementedError
 
 
-class GoruAgent(Agent):
+class MoteAgent(Agent):
     def command(self, prompt: str) -> list[str]:
         return [
             self.binary,
@@ -111,13 +111,13 @@ class PiAgent(Agent):
 
 def discover_agents(selected: list[str]) -> dict[str, Agent]:
     defaults = {
-        "goru": os.environ.get("GORU_BIN") or str(REPO / "bin" / "goru"),
+        "mote": os.environ.get("MOTE_BIN") or str(REPO / "bin" / "mote"),
         "niya": os.environ.get("NIYA_BIN")
         or shutil.which("niya")
         or str(Path.home() / "code" / "niya" / "niya"),
         "pi": os.environ.get("PI_BIN") or shutil.which("pi") or "",
     }
-    classes = {"goru": GoruAgent, "niya": NiyaAgent, "pi": PiAgent}
+    classes = {"mote": MoteAgent, "niya": NiyaAgent, "pi": PiAgent}
     agents: dict[str, Agent] = {}
     for name in selected:
         binary = defaults.get(name, "")
@@ -208,7 +208,7 @@ def text_from_content(content) -> str:
     return ""
 
 
-def parse_goru(stdout: str) -> dict:
+def parse_mote(stdout: str) -> dict:
     data = json.loads(stdout)
     trace = data.get("trace") or {}
     usage = trace.get("usage") or {}
@@ -217,7 +217,7 @@ def parse_goru(stdout: str) -> dict:
         "final_text": data.get("output", ""),
         "turns": trace.get("steps", 0),
         "tool_calls": len(tools),
-        # goru follows the OpenAI convention: input_tokens is the total prompt
+        # mote follows the OpenAI convention: input_tokens is the total prompt
         # (including cache reads/writes); cache_read_tokens is a subset.
         "input_tokens": usage.get("input_tokens", 0),
         "output_tokens": usage.get("output_tokens", 0),
@@ -325,8 +325,8 @@ def run_check(task_dir: Path, workdir: Path, final_text: str, timeout_sec: int) 
 
 def parse_metrics(agent_name: str, stdout: str) -> tuple[dict, str | None]:
     try:
-        if agent_name == "goru":
-            return parse_goru(stdout), None
+        if agent_name == "mote":
+            return parse_mote(stdout), None
         return parse_jsonl(stdout), None
     except Exception as exc:  # noqa: BLE001 - malformed output is a result
         return (
@@ -349,7 +349,7 @@ def init_git_repo(workdir: Path) -> bool:
     """Make the fixture a clean git repository.
 
     Coding tasks normally live in a repository. Without one, git-aware agents
-    (notably goru's git_diff tool) dump verbose usage text into context and
+    (notably mote's git_diff tool) dump verbose usage text into context and
     distort token/cost comparisons.
     """
     try:
@@ -457,7 +457,7 @@ def fmt_num(value: float, digits: int = 2) -> str:
 def record_prompt_tokens(record: dict) -> int:
     if "prompt_tokens" in record:
         return int(record["prompt_tokens"])
-    if record.get("agent") == "goru":
+    if record.get("agent") == "mote":
         return int(record["input_tokens"])
     return (
         int(record["input_tokens"])
@@ -540,16 +540,16 @@ def main() -> int:
     )
     parser.add_argument(
         "--agents",
-        default="goru,niya,pi",
-        help="Comma-separated agents (default: goru,niya,pi)",
+        default="mote,niya,pi",
+        help="Comma-separated agents (default: mote,niya,pi)",
     )
     parser.add_argument("--runs", type=int, default=1, help="Repeats per task/agent")
     parser.add_argument("--timeout", type=int, default=300, help="Per-run timeout seconds")
     parser.add_argument("--keep", action="store_true", help="Keep temporary workdirs")
     parser.add_argument(
-        "--goru-user-config",
+        "--mote-user-config",
         action="store_true",
-        help="Use the real ~/.config/goru (loads user skills/plugins) instead of an isolated credential-only config",
+        help="Use the real ~/.config/mote (loads user skills/plugins) instead of an isolated credential-only config",
     )
     parser.add_argument("--list", action="store_true", help="List tasks and exit")
     parser.add_argument("--out", default="", help="Output directory (default: results/<stamp>)")
@@ -568,19 +568,19 @@ def main() -> int:
         raise SystemExit(f"unknown agents: {unknown}")
     agents = discover_agents(selected_agents)
 
-    goru_config_dir: Path | None = None
-    if "goru" in selected_agents and not args.goru_user_config:
+    mote_config_dir: Path | None = None
+    if "mote" in selected_agents and not args.mote_user_config:
         source_dir = Path(
-            os.environ.get("GORU_CONFIG_DIR") or Path.home() / ".config" / "goru"
+            os.environ.get("MOTE_CONFIG_DIR") or Path.home() / ".config" / "mote"
         )
-        goru_config_dir = Path(tempfile.mkdtemp(prefix="eval-goru-config-"))
+        mote_config_dir = Path(tempfile.mkdtemp(prefix="eval-mote-config-"))
         credentials = source_dir / "credentials.json"
         if credentials.exists():
-            shutil.copy2(credentials, goru_config_dir / "credentials.json")
-            print(f"goru: isolated config at {goru_config_dir} (credentials copied)")
+            shutil.copy2(credentials, mote_config_dir / "credentials.json")
+            print(f"mote: isolated config at {mote_config_dir} (credentials copied)")
         else:
             print(
-                f"goru: warning: no credentials at {credentials}; isolated config has no auth"
+                f"mote: warning: no credentials at {credentials}; isolated config has no auth"
             )
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -601,8 +601,8 @@ def main() -> int:
                     )
                     env_extra = None
                     isolated = False
-                    if agent_name == "goru" and goru_config_dir is not None:
-                        env_extra = {"GORU_CONFIG_DIR": str(goru_config_dir)}
+                    if agent_name == "mote" and mote_config_dir is not None:
+                        env_extra = {"MOTE_CONFIG_DIR": str(mote_config_dir)}
                         isolated = True
                     record = run_one(
                         agents[agent_name],
@@ -625,8 +625,8 @@ def main() -> int:
                         flush=True,
                     )
     finally:
-        if goru_config_dir is not None:
-            shutil.rmtree(goru_config_dir, ignore_errors=True)
+        if mote_config_dir is not None:
+            shutil.rmtree(mote_config_dir, ignore_errors=True)
 
     (out_dir / "results.json").write_text(
         json.dumps(records, ensure_ascii=False, indent=2), encoding="utf-8"

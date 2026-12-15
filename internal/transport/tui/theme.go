@@ -7,7 +7,7 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// The palette mirrors niya's Amber theme. Goru keeps the same text, surface,
+// The palette mirrors niya's Amber theme. Mote keeps the same text, surface,
 // status, and border roles but uses Go cyan as the brand accent.
 type palette struct {
 	accent     string
@@ -28,7 +28,7 @@ type palette struct {
 }
 
 func loadPalette() palette {
-	light := strings.EqualFold(strings.TrimSpace(os.Getenv("GORU_THEME")), "light")
+	light := strings.EqualFold(strings.TrimSpace(os.Getenv("MOTE_THEME")), "light")
 	p := palette{name: "dark", colorsOn: colorsEnabled()}
 	if light {
 		p.name = "light"

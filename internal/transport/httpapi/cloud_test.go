@@ -9,17 +9,17 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zhimoe/goru/internal/core/runtime"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/store"
+	"github.com/zhimoe/mote/internal/core/runtime"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/store"
 )
 
 func TestWorkspaceFilesAndProbes(t *testing.T) {
 	for _, backend := range []string{"sqlite", "memory"} {
 		t.Run(backend, func(t *testing.T) {
 			home, dir := t.TempDir(), t.TempDir()
-			t.Setenv("GORU_DATA_DIR", home)
-			t.Setenv("GORU_CONFIG_DIR", home)
+			t.Setenv("MOTE_DATA_DIR", home)
+			t.Setenv("MOTE_CONFIG_DIR", home)
 			write := func(path, body string) {
 				t.Helper()
 				if err := os.WriteFile(path, []byte(body), 0600); err != nil {
@@ -86,7 +86,7 @@ func TestWorkspaceFilesAndProbes(t *testing.T) {
 			write(filepath.Join(dir, second.Path), "edit")
 			call("POST", upload+"?name=z", "data", 409)
 			w := call("DELETE", base+"/a?purge_files=true", "", 204)
-			if w.Header().Get("Goru-Retained-Uploads") != "1" {
+			if w.Header().Get("Mote-Retained-Uploads") != "1" {
 				t.Fatal(w.Header())
 			}
 			if _, err := os.Stat(filepath.Dir(filepath.Join(dir, first.Path))); !os.IsNotExist(err) {
@@ -121,8 +121,8 @@ func TestWorkspaceFilesAndProbes(t *testing.T) {
 
 func TestMissingRequiredMCP(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("GORU_CONFIG_DIR", home)
-	t.Setenv("GORU_DATA_DIR", home)
+	t.Setenv("MOTE_CONFIG_DIR", home)
+	t.Setenv("MOTE_DATA_DIR", home)
 	if err := os.WriteFile(filepath.Join(home, "config.json"), []byte(`{"mcp_servers":{"docs":{"enabled":true,"required":true,"command":"unused"}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}

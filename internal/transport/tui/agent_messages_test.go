@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/zhimoe/goru/internal/core/runtime"
+	"github.com/zhimoe/mote/internal/core/runtime"
 )
 
 func TestAgentWaitWhileBusy(t *testing.T) {

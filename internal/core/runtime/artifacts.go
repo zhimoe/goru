@@ -11,11 +11,11 @@ import (
 	"unicode"
 	"uuid"
 
-	"github.com/zhimoe/goru/internal/config"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/store"
-	"github.com/zhimoe/goru/internal/tools"
-	"github.com/zhimoe/goru/internal/workspace"
+	"github.com/zhimoe/mote/internal/config"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/store"
+	"github.com/zhimoe/mote/internal/tools"
+	"github.com/zhimoe/mote/internal/workspace"
 )
 
 func (r *Runtime) FilesEnabled() bool { return r.filesEnabled }
@@ -51,7 +51,7 @@ func (r *Runtime) Upload(ctx context.Context, sid, name string, data []byte) (pr
 	id := uuid.New().String()
 	// A fresh directory prevents uploads from replacing project files or
 	// activating configuration or scripts through their original filename.
-	dir := "goru-upload-" + id
+	dir := "mote-upload-" + id
 	if err := root.Mkdir(dir, 0700); err != nil {
 		return a, err
 	}
@@ -190,7 +190,7 @@ func (r *Runtime) DeleteAndPurge(ctx context.Context, sid string) (int, error) {
 	}
 	retained := 0
 	for _, a := range items {
-		dir := "goru-upload-" + a.ID
+		dir := "mote-upload-" + a.ID
 		if a.Kind != "input" || !validUploadName(a.Name) || !validUploadName(dir) || a.Path != dir+"/"+a.Name {
 			continue
 		}

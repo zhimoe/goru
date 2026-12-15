@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-// ProviderCredential holds API key and optional overrides saved by `goru login`.
+// ProviderCredential holds API key and optional overrides saved by `mote login`.
 type ProviderCredential struct {
 	APIKey          string `json:"api_key"`
 	BaseURL         string `json:"base_url,omitempty"`
@@ -21,7 +21,7 @@ type ProviderCredential struct {
 	RequiresAPIKey *bool `json:"requires_api_key,omitempty"`
 }
 
-// Credentials is persisted at ~/.config/goru/credentials.json with 0600 permissions.
+// Credentials is persisted at ~/.config/mote/credentials.json with 0600 permissions.
 type Credentials struct {
 	DefaultProvider ProviderType                  `json:"default_provider,omitempty"`
 	Providers       map[string]ProviderCredential `json:"providers"`

@@ -11,7 +11,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/mote/internal/protocol"
 )
 
 // OpenAIProvider implements streaming Chat Completions for OpenAI, DeepSeek, and compatible APIs.
@@ -27,7 +27,7 @@ func (p *OpenAIProvider) Name() string {
 	return cmp.Or(p.ProviderName, "openai")
 }
 
-// openAIReasoningEffort maps goru's thinking level to an OpenAI effort value.
+// openAIReasoningEffort maps mote's thinking level to an OpenAI effort value.
 // "off" omits the parameter and lets the model's default apply.
 func openAIReasoningEffort(level string) string {
 	switch strings.ToLower(strings.TrimSpace(level)) {

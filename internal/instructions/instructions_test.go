@@ -8,7 +8,7 @@ import (
 
 func TestLoadSubagentProfilesTrustAndReadOnlyBoundary(t *testing.T) {
 	ws := t.TempDir()
-	agentsDir := filepath.Join(ws, ".goru", "agents")
+	agentsDir := filepath.Join(ws, ".mote", "agents")
 	if err := os.MkdirAll(agentsDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestLoadSubagentProfilesTrustAndReadOnlyBoundary(t *testing.T) {
 
 func TestLoadCustomCommandsTrust(t *testing.T) {
 	ws := t.TempDir()
-	cmdDir := filepath.Join(ws, ".goru", "commands")
+	cmdDir := filepath.Join(ws, ".mote", "commands")
 	if err := os.MkdirAll(cmdDir, 0o755); err != nil {
 		t.Fatal(err)
 	}

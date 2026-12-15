@@ -90,7 +90,7 @@ func ReplaceLimited(root *os.Root, name string, img Image, limit int) error {
 	if err := root.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
-	tmp := filepath.Join(dir, ".goru-"+uuid.New().String())
+	tmp := filepath.Join(dir, ".mote-"+uuid.New().String())
 	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err

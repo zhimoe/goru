@@ -4,7 +4,7 @@ set -eu
 browser=$(command -v agent-browser)
 chrome=${CHROME_BIN:-"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"}
 test -x "$chrome"
-dir=$(mktemp -d /tmp/goru-qa.XXXXXX)
+dir=$(mktemp -d /tmp/mote-qa.XXXXXX)
 cleanup(){
  kill "$pid" 2>/dev/null || :
  wait "$pid" || :
@@ -20,4 +20,4 @@ cat >"$dir/cli" <<END
 exec "$browser" --cdp $port "\$@"
 END
 chmod 700 "$dir/cli"
-GORU_TEST_BROWSER="$dir/cli" go test -count=1 -v -run TestChrome ./internal/tools/browser
+MOTE_TEST_BROWSER="$dir/cli" go test -count=1 -v -run TestChrome ./internal/tools/browser

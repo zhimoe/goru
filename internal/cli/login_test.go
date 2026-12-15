@@ -5,11 +5,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zhimoe/goru/internal/config"
+	"github.com/zhimoe/mote/internal/config"
 )
 
 func TestLoginNonInteractiveDeepSeek(t *testing.T) {
-	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
+	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
 	var out, fail bytes.Buffer
 	err := runLogin([]string{
 		"-provider", "deepseek",
@@ -32,7 +32,7 @@ func TestLoginNonInteractiveDeepSeek(t *testing.T) {
 }
 
 func TestLoginNonInteractiveCustomKeyless(t *testing.T) {
-	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
+	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
 	var out, fail bytes.Buffer
 	err := runLogin([]string{
 		"-provider", "local",

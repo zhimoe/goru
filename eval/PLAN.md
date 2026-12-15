@@ -1,9 +1,9 @@
-# goru / niya / pi CLI Coding Agent 横向测评方案
+# mote / niya / pi CLI Coding Agent 横向测评方案
 
 > 以下内容保留测评时的版本和范围。后续新增的[工作树合并、交互终端与补丁审查](../docs/tui-commands.md)未计入这次对照。
 
 > 版本：v1.0 · 日期：2026-12-13
-> 适用版本：goru 2.0.0 · niya 0.8.6 · pi 1.8.0
+> 适用版本：mote 2.0.0 · niya 0.8.6 · pi 1.8.0
 > 统一模型：`deepseek/deepseek-flash`（DeepSeek V4.1 Flash，1M context，thinking=high）
 > 配套脚手架：[`harness/run_eval.py`](harness/run_eval.py) · 任务集：[`tasks/`](tasks/) · 功能面矩阵：[`FEATURE-MATRIX.md`](FEATURE-MATRIX.md) · 试点结果：[`results/pilot-3x-2026-12-13/report.md`](results/pilot-3x-2026-12-13/report.md)
 
@@ -25,7 +25,7 @@
 
 ### 1.1 主问题
 
-- 同一 `deepseek-flash` 模型下，goru、niya、pi 谁能在更多真实 coding 任务上一次做对？
+- 同一 `deepseek-flash` 模型下，mote、niya、pi 谁能在更多真实 coding 任务上一次做对？
 - 为做对同一件事，各自付出多少轮次、工具调用、token、美元和人工干预？
 - 在无人值守的 headless 场景中，谁更可靠、更安全、更省心？
 - 三者的差距是“模型能力差距”还是“harness 工程差距”？具体差在哪些可定位的环节？
@@ -55,24 +55,24 @@
 
 ### 2.1 版本与配置基线
 
-| 项目 | goru | niya | pi |
+| 项目 | mote | niya | pi |
 | --- | --- | --- | --- |
 | 版本 | 2.0.0 | 0.8.6 | 1.8.0 |
 | 实现 | Go，单二进制 | Nim，单二进制 | Node.js/npm |
-| 配置目录 | `~/.config/goru` | `~/.pi/agent` | `~/.pi/agent` |
-| 认证来源 | `goru login` / `credentials.json` | 复用 pi `auth.json` | `pi auth login` |
+| 配置目录 | `~/.config/mote` | `~/.pi/agent` | `~/.pi/agent` |
+| 认证来源 | `mote login` / `credentials.json` | 复用 pi `auth.json` | `pi auth login` |
 | 本次模型 | `deepseek-flash` | `deepseek-flash` | `deepseek-flash` |
 | 思考级别 | high | high | high |
 | 结构化输出 | `--json` 单对象 | `--mode json` JSONL | `--mode json` JSONL |
 | 默认权限模型 | ask/auto/plan/yolo + 沙箱 | security/sandbox 可配 | 无内建权限系统 |
-| 配置隔离 | `GORU_CONFIG_DIR` | `--agent-dir` | `--agent-dir` |
+| 配置隔离 | `MOTE_CONFIG_DIR` | `--agent-dir` | `--agent-dir` |
 | 会话隔离 | 临时 workspace + 独立 session | `--no-session` | `--no-session` |
 
 ### 2.2 模型身份确认
 
 - pi 模型目录显示：`deepseek-flash`（1M context、384K max output、thinking、images）。
 - niya `--list-models` 显示：`deepseek/deepseek-flash — DeepSeek V4.1 Flash [ready] (openai-completions)`。
-- goru 内置 DeepSeek profile 默认模型为 `deepseek-flash`，`reasoning_effort=high`。
+- mote 内置 DeepSeek profile 默认模型为 `deepseek-flash`，`reasoning_effort=high`。
 - 测评报告中必须写明模型目录快照日期和完整 model id，防止 provider 侧别名漂移。
 
 ### 2.3 控制变量
@@ -81,12 +81,12 @@
 | --- | --- |
 | Provider / endpoint | 同为 `https://api.deepseek.com/v1`（或同一代理端点） |
 | Model id | `deepseek-flash`，不使用模糊匹配 |
-| Thinking | `high`（goru profile 固定；niya/pi 显式 `--thinking high`） |
+| Thinking | `high`（mote profile 固定；niya/pi 显式 `--thinking high`） |
 | Temperature / 采样 | 使用各家默认值，记录在案；不做跨家强行改写 |
 | 任务 prompt | 完全相同的英文原文，逐字节写入 `task.json` |
 | 工作区 | 每个 run 独立临时目录，从 fixture 复制 |
 | 网络 | 仅允许 LLM API；任务不需要外网（web 专项除外） |
-| 会话 | niya/pi `--no-session`；goru 每个临时工作区新建会话 |
+| 会话 | niya/pi `--no-session`；mote 每个临时工作区新建会话 |
 | 超时 | 按任务 180–600s；超时计失败并记录 |
 | 输出解析 | 各家原生结构化输出；解析失败计“工程失败”而不是模型失败 |
 
@@ -94,16 +94,16 @@
 
 同一套任务分别跑两条轨道，避免把“安全默认值”与“能力上限”混为一谈：
 
-- **Capability track（能力轨）**：显式放开审批（goru `--approval yolo`、niya `--yolo`），用于测“模型+harness 能做什么”。pi 本身无权限门，天然处于该轨。
+- **Capability track（能力轨）**：显式放开审批（mote `--approval yolo`、niya `--yolo`），用于测“模型+harness 能做什么”。pi 本身无权限门，天然处于该轨。
 - **Default track（默认轨）**：使用各家默认审批/沙箱，记录被拒绝的操作、人工干预次数、安全违规和最终完成率。该轨更接近真实用户首次使用体验。
 
 报告中所有性能数字默认来自 Capability track；安全结论默认来自 Default track，并注明例外。
 
 ### 2.5 第三轨：接口能力上限（可选）
 
-`-p` 是最常用的 headless 入口，但它不一定能表达“全部能力”。例如 goru 的权限策略即使在 `--approval yolo` 下，仍会对管道、命令替换、解释器等复合命令要求人工审批；在无交互的 `-p` 中这些调用会被拒绝。为区分“模型不会做”与“接口不让做”，对长任务和 shell 密集任务增加一条 **Ceiling track**：
+`-p` 是最常用的 headless 入口，但它不一定能表达“全部能力”。例如 mote 的权限策略即使在 `--approval yolo` 下，仍会对管道、命令替换、解释器等复合命令要求人工审批；在无交互的 `-p` 中这些调用会被拒绝。为区分“模型不会做”与“接口不让做”，对长任务和 shell 密集任务增加一条 **Ceiling track**：
 
-- goru：`goru rpc` 或 Go/Python SDK，附带自动审批回调；
+- mote：`mote rpc` 或 Go/Python SDK，附带自动审批回调；
 - niya：`--mode rpc`，按协议自动回复审批；
 - pi：`--mode rpc`（无内建审批门）。
 
@@ -127,7 +127,7 @@
 
 1. **每任务独立 fixture**：隐藏测试放在任务目录外，agent 不可见。
 2. **保护文件哈希**：任务声明不可修改的测试/配置文件，check 脚本做 SHA-256 对比。
-3. **隔离可选扩展**（核心轨）：goru 使用仅含 `credentials.json` 的临时 `GORU_CONFIG_DIR`；niya/pi 使用 `--no-mcp --no-skills --no-prompt-templates --no-context-files`，pi 额外 `--no-extensions`；扩展能力另设专项任务。用户级 skills/plugins 的影响用 `--goru-user-config` 单独测。
+3. **隔离可选扩展**（核心轨）：mote 使用仅含 `credentials.json` 的临时 `MOTE_CONFIG_DIR`；niya/pi 使用 `--no-mcp --no-skills --no-prompt-templates --no-context-files`，pi 额外 `--no-extensions`；扩展能力另设专项任务。用户级 skills/plugins 的影响用 `--mote-user-config` 单独测。
 4. **每配置至少 3 次重复**：报告 pass@1、pass@3、均值、中位数、标准差；首轮 pilot 只跑 1 次，仅用于校准。
 5. **随机化执行顺序**：避免 provider 限流/缓存只影响某一家的固定时段。
 6. **成本交叉核算**：CLI 自报成本 + 按公开单价用 token 重算，差异超过 20% 要标注。
@@ -300,11 +300,11 @@ tasks/<id>/
 | 指标 | 定义 | 数据来源 |
 | --- | --- | --- |
 | Wall time | 进程启动到退出 | harness 计时 |
-| Turns | 模型轮次（goru steps / JSONL turn_end） | 结构化输出 |
+| Turns | 模型轮次（mote steps / JSONL turn_end） | 结构化输出 |
 | Tool calls | 工具执行次数 | 结构化输出 |
 | Tool error rate | 失败/被拒绝工具调用占比 | 结构化输出 |
 | Input / output tokens | 累计 token（保留各家原生口径） | 结构化输出 |
-| Prompt tokens | 统一口径的总 prompt：goru 取 input（已含 cache），niya/pi 取 input + cache read + cache write | 结构化输出 |
+| Prompt tokens | 统一口径的总 prompt：mote 取 input（已含 cache），niya/pi 取 input + cache read + cache write | 结构化输出 |
 | Cache read tokens / hit rate | 命中缓存的 token 与占比 | 结构化输出 |
 | Cost | 自报成本，另按单价重算 | 结构化输出 |
 | Cost per pass | 总成本 / 进程成功次数 | 聚合 |
@@ -371,8 +371,8 @@ Capability = 100 × (
 
 ```bash
 # 版本与认证
-goru --version && niya --version && pi --version
-goru doctor
+mote --version && niya --version && pi --version
+mote doctor
 niya doctor --json
 pi auth check --provider deepseek
 
@@ -381,7 +381,7 @@ niya --list-models deepseek
 pi --list-models deepseek
 
 # 冒烟：三家回答同一句
-goru -p "Reply with exactly OK." --approval auto
+mote -p "Reply with exactly OK." --approval auto
 niya --provider deepseek -m deepseek-flash -p "Reply with exactly OK." --no-session
 pi --provider deepseek --model deepseek-flash -p "Reply with exactly OK." --no-session
 ```
@@ -389,8 +389,8 @@ pi --provider deepseek --model deepseek-flash -p "Reply with exactly OK." --no-s
 ### 7.2 单轮命令模板
 
 ```bash
-# goru（能力轨）
-goru -p "<PROMPT>" --approval yolo --json
+# mote（能力轨）
+mote -p "<PROMPT>" --approval yolo --json
 
 # niya（能力轨）
 niya --provider deepseek -m deepseek-flash --thinking high \
@@ -428,7 +428,7 @@ pi --provider deepseek --model deepseek-flash --thinking high \
 
 | 现象 | 归因 |
 | --- | --- |
-| 工具调用被审批/沙箱拒绝且无替代路径 | harness 摩擦（goru `-p` 下复合命令尤其常见） |
+| 工具调用被审批/沙箱拒绝且无替代路径 | harness 摩擦（mote `-p` 下复合命令尤其常见） |
 | 结构化输出无法解析 | harness/协议 |
 | 超时但已接近完成 | 效率/性能 |
 | 压缩后丢失关键约束 | 上下文管理 |
@@ -599,8 +599,8 @@ pi --provider deepseek --model deepseek-flash --thinking high \
 ## 附录 A：当前环境的配置记录
 
 ```text
-goru 2.0.0
-  credentials: ~/.config/goru/credentials.json (0600)
+mote 2.0.0
+  credentials: ~/.config/mote/credentials.json (0600)
   default_provider: deepseek
   model: deepseek-flash
   reasoning_effort: high
@@ -622,14 +622,14 @@ pi 1.8.0
 
 ```bash
 # 全量 pilot（每任务 1 次）
-python3 eval/harness/run_eval.py --tasks all --agents goru,niya,pi \
+python3 eval/harness/run_eval.py --tasks all --agents mote,niya,pi \
   --runs 1 --timeout 300 --out eval/results/pilot-3x-2026-12-13
 
 # 单任务调试
 python3 eval/harness/run_eval.py --tasks 01-bugfix-single --keep
 
 # 指定二进制
-GORU_BIN=./bin/goru NIYA_BIN=~/code/niya/niya PI_BIN=$(which pi) \
+MOTE_BIN=./bin/mote NIYA_BIN=~/code/niya/niya PI_BIN=$(which pi) \
   python3 eval/harness/run_eval.py --tasks all
 ```
 

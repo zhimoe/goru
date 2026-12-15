@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/mote/internal/protocol"
 )
 
 var ErrNotFound = errors.New("store: not found")

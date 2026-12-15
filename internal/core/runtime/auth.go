@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/zhimoe/goru/internal/config"
-	"github.com/zhimoe/goru/internal/core/engine"
+	"github.com/zhimoe/mote/internal/config"
+	"github.com/zhimoe/mote/internal/core/engine"
 )
 
 // LogoutResult describes the effect of removing a persisted provider credential.

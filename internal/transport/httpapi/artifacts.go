@@ -9,8 +9,8 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/zhimoe/goru/internal/core/runtime"
-	"github.com/zhimoe/goru/internal/store"
+	"github.com/zhimoe/mote/internal/core/runtime"
+	"github.com/zhimoe/mote/internal/store"
 )
 
 func (s *Server) fileRoutes(mux *http.ServeMux) {

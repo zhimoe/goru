@@ -17,10 +17,10 @@
 
 ```mermaid
 flowchart LR
-    TUI[本地终端] --> Local[本地 Goru]
+    TUI[本地终端] --> Local[本地 Mote]
     UI[浏览器] --> Gateway[认证与流式网关]
     Gateway --> Router[工作区调度器]
-    Router --> Worker[独立工作区中的 goru serve]
+    Router --> Worker[独立工作区中的 mote serve]
     Gateway --> Store[对象存储]
     Worker --> MCP[文件分析 MCP]
     Local --> MCP2[本地文件分析 MCP]
@@ -54,4 +54,4 @@ Python 网关可采用 FastAPI 和现有异步 SDK。TypeScript 网关可直接�
 2. 使用两个独立账号验证跨工作区读取、审批与下载均被拒绝。销毁并恢复执行实例，核对历史记录和产物。
 3. 以至少 20 个并发活跃工作区为压测目标。检查路由、资源回收、配额拒绝和故障重试，记录实测结果后再决定发布范围。
 
-[原始草案](archive/goru_cloud_agent_plan.md)保留早期选型、时间估算和风险清单，供追溯。
+[原始草案](archive/mote_cloud_agent_plan.md)保留早期选型、时间估算和风险清单，供追溯。

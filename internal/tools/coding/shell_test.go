@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zhimoe/goru/internal/tools"
+	"github.com/zhimoe/mote/internal/tools"
 )
 
 func TestRunCommandStructuredExitStatus(t *testing.T) {

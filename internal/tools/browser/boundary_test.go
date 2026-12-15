@@ -2,8 +2,8 @@ package browser
 
 import (
 	"context"
-	"github.com/zhimoe/goru/internal/config"
-	"github.com/zhimoe/goru/internal/tools"
+	"github.com/zhimoe/mote/internal/config"
+	"github.com/zhimoe/mote/internal/tools"
 	"os"
 	"path/filepath"
 	"runtime"

@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zhimoe/goru/internal/config"
+	"github.com/zhimoe/mote/internal/config"
 )
 
 // Status describes sandbox availability on the current host.
@@ -200,7 +200,7 @@ func (s *Sandbox) buildSeatbeltProfile(mode string) string {
 		if real, err := filepath.EvalSymlinks(home); err == nil {
 			home = real
 		}
-		for _, secretDir := range []string{".ssh", ".aws", ".gnupg", ".config/goru"} {
+		for _, secretDir := range []string{".ssh", ".aws", ".gnupg", ".config/mote"} {
 			p := filepath.Join(home, secretDir)
 			fmt.Fprintf(&b, "(deny file-read* (subpath %q))\n", p)
 			fmt.Fprintf(&b, "(deny file-write* (subpath %q))\n", p)
@@ -240,7 +240,7 @@ func (s *Sandbox) buildBwrapArgs(mode, name string, args []string) []string {
 		if real, err := filepath.EvalSymlinks(home); err == nil {
 			home = real
 		}
-		for _, dir := range []string{".ssh", ".aws", ".gnupg", ".config/goru"} {
+		for _, dir := range []string{".ssh", ".aws", ".gnupg", ".config/mote"} {
 			path := filepath.Join(home, dir)
 			if _, err := os.Stat(path); err == nil {
 				out = append(out, "--tmpfs", path, "--remount-ro", path)

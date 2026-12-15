@@ -2,16 +2,16 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from goru_sdk import GoruSubprocessClient
+from mote_sdk import MoteSubprocessClient
 
 
 class TestRPC(unittest.TestCase):
     def child(self, code):
         import subprocess
         original = subprocess.Popen
-        with patch("goru_sdk.client.subprocess.Popen",
+        with patch("mote_sdk.client.subprocess.Popen",
                    side_effect=lambda args, **kwargs: original([sys.executable, "-c", code], **kwargs)):
-            return GoruSubprocessClient()
+            return MoteSubprocessClient()
 
     def test_eof_wakes_request(self):
         with self.child("input()") as client:

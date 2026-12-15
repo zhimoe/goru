@@ -11,7 +11,7 @@ import (
 )
 
 func TestHelperProcess(t *testing.T) {
-	if os.Getenv("GORU_PROC_HELPER") != "1" {
+	if os.Getenv("MOTE_PROC_HELPER") != "1" {
 		return
 	}
 	args := os.Args
@@ -39,7 +39,7 @@ func TestHelperProcess(t *testing.T) {
 
 func helperCmd(ctx context.Context, mode string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=TestHelperProcess", "--", mode)
-	cmd.Env = append(os.Environ(), "GORU_PROC_HELPER=1")
+	cmd.Env = append(os.Environ(), "MOTE_PROC_HELPER=1")
 	return cmd
 }
 

@@ -12,13 +12,13 @@
 
 ## CLI 与 Agent 对齐复核（2026-12-13）
 
-复核基线 `14c765a`。Goru 已覆盖单轮脚本、交互式计划和审查、会话分支、同步委派与后台任务管理。后台任务已有结果回收与父子问答。12 月 15 日已完成独立工作树审查与合并，批量委派仍待扩展。未完成项见[开发路线图](runtime-roadmap.md)，[原里程碑](plans/2026-12-12-cli-tui-parity.md)保留历史设计。
+复核基线 `14c765a`。Mote 已覆盖单轮脚本、交互式计划和审查、会话分支、同步委派与后台任务管理。后台任务已有结果回收与父子问答。12 月 15 日已完成独立工作树审查与合并，批量委派仍待扩展。未完成项见[开发路线图](runtime-roadmap.md)，[原里程碑](plans/2026-12-12-cli-tui-parity.md)保留历史设计。
 
 ### 比较范围
 
-按本机版本核对入口与行为。Niya 和 Pi 以各自仓库的 README、CLI 文档和测试为依据，Codex 和 Claude Code 以本机帮助为依据。只在 Goru 上执行回归。各家参数、事件格式和权限语义不能直接互换。
+按本机版本核对入口与行为。Niya 和 Pi 以各自仓库的 README、CLI 文档和测试为依据，Codex 和 Claude Code 以本机帮助为依据。只在 Mote 上执行回归。各家参数、事件格式和权限语义不能直接互换。
 
-| 参照版本 | 对照工作流 | Goru 当前边界 |
+| 参照版本 | 对照工作流 | Mote 当前边界 |
 |---|---|---|
 | Niya `6763b99` | `-p`、JSONL/RPC、子代理批量委派、等待、父子问答和 worktree 合并 | 支持单任务 `spawn_agent`、嵌套、profile、TUI 指导和停止。可等待、答复和继续同一子会话。Git 根目录下可写后台任务使用独立工作树 |
 | Pi `8209929fb` | `--mode json/rpc`、最近会话、分支、扩展。核心将计划和子代理留给扩展 | 有 `rpc`、流式输出、插件和内置计划。按 ID 恢复和 fork 可用，缺按工作区继续最近会话。未承诺兼容 Pi RPC |
@@ -39,7 +39,7 @@
 
 - [x] **P1 A04 隔离写入**。[工作树回归](../internal/core/runtime/worktree_test.go)验证独立变更预览和显式合并。覆盖脏工作区、冲突、拒绝合并和清理失败。默认不得覆盖用户未提交文件。
 
-回归入口为 `go test ./...`、`go test -race ./...` 和 `go vet ./...`。脚本可用临时 `GORU_DATA_DIR` 与 `GORU_CONFIG_DIR` 隔离本地数据。
+回归入口为 `go test ./...`、`go test -race ./...` 和 `go vet ./...`。脚本可用临时 `MOTE_DATA_DIR` 与 `MOTE_CONFIG_DIR` 隔离本地数据。
 
 ## 历史工程验收
 
@@ -186,7 +186,7 @@
 
 以下是早期产品方向与优先级设想。实际交付范围见[架构](architecture.md)。
 
-| 参考能力 | 在 Goru 中的归属 | 交付顺序 |
+| 参考能力 | 在 Mote 中的归属 | 交付顺序 |
 |---|---|---|
 | ChatGPT 后台任务、Manus Cloud Computer | **核心运行时**保存任务状态、审批、预算、执行记录和稳定的任务 ID。**独立 worker**承接长时间执行，调度器按计划或事件入队，通知交给外部集成。TUI 可按 ID 查看或取消。 | P0 先做到结束浏览器连接后任务继续、重连可见、可取消，且重启后能查询终态。P1 加计划任务和事件触发。 [ChatGPT Scheduled Tasks](https://help.openai.com/en/articles/10291617-scheduled-tasks-in-chatgpt)、[Manus 功能](https://manus.im/features) |
 | ChatGPT Canvas | **核心契约**保存可寻址产物、修订和补丁，支持并发修改检测。**Web 前端**提供 Markdown、代码和 Diff 的并列视图、选区编辑及版本恢复。TUI 用已有 Diff 和编辑器入口。特定文档类型的生成、转换和预览可由工具插件扩展。 | P0 先建产物契约。P1 做可编辑 Markdown/代码产物，P2 再评估实时多人协作和复杂排版。 [OpenAI Canvas](https://academy.openai.com/public/clubs/work-users-ynjqu/resources/canvas) |

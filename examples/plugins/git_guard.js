@@ -1,10 +1,10 @@
-// Example Goru JS Plugin: Git Guard + Effort Estimator + /guard command
-// Copy to ~/.config/goru/plugins/ or <workspace>/.goru/plugins/ (then run `goru trust`).
+// Example Mote JS Plugin: Git Guard + Effort Estimator + /guard command
+// Copy to ~/.config/mote/plugins/ or <workspace>/.mote/plugins/ (then run `mote trust`).
 
-goru.log("git_guard plugin initializing");
+mote.log("git_guard plugin initializing");
 
 // 1. Register a read-only business/engineering tool
-goru.registerTool({
+mote.registerTool({
   name: "estimate_story_points",
   description: "Estimate agile story points from file count and complexity (low|medium|high).",
   riskLevel: "read",
@@ -33,21 +33,21 @@ goru.registerTool({
 });
 
 // 2. Register a security policy hook to block force pushes and destructive resets
-goru.on("before_tool", function (ev) {
+mote.on("before_tool", function (ev) {
   if (ev.tool === "run_command" && ev.args && typeof ev.args.command === "string") {
     const cmd = ev.args.command;
     if (cmd.includes("git push") && (cmd.includes("--force") || cmd.includes(" -f"))) {
       return { block: true, reason: "git_guard: force push is disabled by team policy" };
     }
     if (cmd.includes("git reset --hard")) {
-      return { block: true, reason: "git_guard: use `goru sessions rewind` instead of git reset --hard" };
+      return { block: true, reason: "git_guard: use `mote sessions rewind` instead of git reset --hard" };
     }
   }
   return { block: false };
 });
 
 // 3. Register a custom slash command usable in TUI as `/guard`
-goru.registerCommand({
+mote.registerCommand({
   name: "guard",
   description: "Show active git_guard policy rules",
   handler: function (arg) {

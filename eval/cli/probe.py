@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CLI usability and stability probes for goru, niya, and pi.
+"""CLI usability and stability probes for mote, niya, and pi.
 
 These probes are intentionally separate from coding tasks. They measure whether
 the CLI starts, parses flags, emits structured output, handles Unicode and large
@@ -7,7 +7,7 @@ stdin, fails cleanly on a bad model, and exits on SIGINT.
 
 Usage:
     python3 eval/cli/probe.py
-    python3 eval/cli/probe.py --agents goru,niya --probes version,help,headless_json
+    python3 eval/cli/probe.py --agents mote,niya --probes version,help,headless_json
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ sys.path.insert(0, str(EVAL / "harness"))
 from run_eval import (  # noqa: E402
     AGENT_ORDER,
     discover_agents,
-    parse_goru,
+    parse_mote,
     parse_jsonl,
     terminate_group,
 )
@@ -53,9 +53,9 @@ def base_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     return env
 
 
-def isolated_goru_config(model: str = "deepseek-flash") -> Path:
-    source = Path(os.environ.get("GORU_CONFIG_DIR") or Path.home() / ".config" / "goru")
-    dest = Path(tempfile.mkdtemp(prefix="probe-goru-config-"))
+def isolated_mote_config(model: str = "deepseek-flash") -> Path:
+    source = Path(os.environ.get("MOTE_CONFIG_DIR") or Path.home() / ".config" / "mote")
+    dest = Path(tempfile.mkdtemp(prefix="probe-mote-config-"))
     credentials = source / "credentials.json"
     if credentials.exists():
         data = json.loads(credentials.read_text(encoding="utf-8"))
@@ -67,13 +67,13 @@ def isolated_goru_config(model: str = "deepseek-flash") -> Path:
 
 def command(agent_name: str, prompt: str, model: str = "deepseek-flash") -> list[str]:
     binary = {
-        "goru": os.environ.get("GORU_BIN") or str(REPO / "bin" / "goru"),
+        "mote": os.environ.get("MOTE_BIN") or str(REPO / "bin" / "mote"),
         "niya": os.environ.get("NIYA_BIN")
         or shutil.which("niya")
         or str(Path.home() / "code" / "niya" / "niya"),
         "pi": os.environ.get("PI_BIN") or shutil.which("pi") or "",
     }[agent_name]
-    if agent_name == "goru":
+    if agent_name == "mote":
         return [binary, "-p", prompt, "--approval", "yolo", "--json"]
     if agent_name == "niya":
         return [
@@ -120,7 +120,7 @@ def command(agent_name: str, prompt: str, model: str = "deepseek-flash") -> list
 
 def binary(agent_name: str) -> str:
     return {
-        "goru": os.environ.get("GORU_BIN") or str(REPO / "bin" / "goru"),
+        "mote": os.environ.get("MOTE_BIN") or str(REPO / "bin" / "mote"),
         "niya": os.environ.get("NIYA_BIN")
         or shutil.which("niya")
         or str(Path.home() / "code" / "niya" / "niya"),
@@ -184,7 +184,7 @@ def execute(
 
 def final_text(agent_name: str, stdout: str) -> tuple[str, str | None]:
     try:
-        parsed = parse_goru(stdout) if agent_name == "goru" else parse_jsonl(stdout)
+        parsed = parse_mote(stdout) if agent_name == "mote" else parse_jsonl(stdout)
         return parsed.get("final_text", ""), None
     except Exception as exc:  # noqa: BLE001
         return "", f"parse error: {exc}"
@@ -256,9 +256,9 @@ def probe_unicode(agent_name: str) -> dict:
 def probe_bad_model(agent_name: str) -> dict:
     work = Path(tempfile.mkdtemp(prefix=f"probe-bad-model-{agent_name}-"))
     env_extra = None
-    if agent_name == "goru":
-        config = isolated_goru_config(model=BAD_MODEL)
-        env_extra = {"GORU_CONFIG_DIR": str(config)}
+    if agent_name == "mote":
+        config = isolated_mote_config(model=BAD_MODEL)
+        env_extra = {"MOTE_CONFIG_DIR": str(config)}
         cmd = command(agent_name, "hi")
     else:
         cmd = command(agent_name, "hi", model=BAD_MODEL)
@@ -347,7 +347,7 @@ PROBES = {
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--agents", default="goru,niya,pi")
+    parser.add_argument("--agents", default="mote,niya,pi")
     parser.add_argument("--probes", default="all")
     parser.add_argument("--out", default="")
     args = parser.parse_args()

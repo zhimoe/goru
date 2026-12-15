@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zhimoe/goru/internal/core/runtime"
-	"github.com/zhimoe/goru/internal/transport/httpapi"
+	"github.com/zhimoe/mote/internal/core/runtime"
+	"github.com/zhimoe/mote/internal/transport/httpapi"
 )
 
 func TestResolveServeAuthTokenAndStartupLog(t *testing.T) {
@@ -86,7 +86,7 @@ func TestResolveServeAuthTokenAndStartupLog(t *testing.T) {
 
 func TestHeadlessFlagOrderAndSchema(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("GORU_CONFIG_DIR", dir)
+	t.Setenv("MOTE_CONFIG_DIR", dir)
 	t.Setenv("DEEPSEEK_API_KEY", "fixture-key")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")

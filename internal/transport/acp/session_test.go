@@ -5,11 +5,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zhimoe/goru/internal/core/runtime"
+	"github.com/zhimoe/mote/internal/core/runtime"
 )
 
 func TestResumeRestoresPermissionMode(t *testing.T) {
-	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
+	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
 	rt, err := runtime.New(t.Context(), runtime.Options{Workspace: t.TempDir(), InMemoryStore: true, DisableMCP: true, ApprovalMode: "ask"})
 	if err != nil {
 		t.Fatal(err)

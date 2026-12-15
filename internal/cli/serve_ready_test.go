@@ -12,8 +12,8 @@ import (
 
 func TestServePrintReadyAndExitOnStdinClose(t *testing.T) {
 	ws := t.TempDir()
-	t.Setenv("GORU_DATA_DIR", t.TempDir())
-	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
+	t.Setenv("MOTE_DATA_DIR", t.TempDir())
+	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
 
 	stdinR, stdinW := io.Pipe()
 	stdoutR, stdoutW := io.Pipe()

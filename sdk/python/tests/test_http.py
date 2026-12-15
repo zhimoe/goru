@@ -14,7 +14,7 @@ import unittest
 from contextlib import contextmanager
 from urllib.error import URLError
 
-from goru_sdk import GoruHTTPClient
+from mote_sdk import MoteHTTPClient
 
 
 @contextmanager
@@ -23,14 +23,14 @@ def serve(home):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     token = secrets.token_hex(24)
-    env = dict(PATH=os.environ["PATH"], HOME=home, GORU_DATA_DIR=home, GORU_CONFIG_DIR=home,
-               GORU_SERVE_TOKEN=token)
+    env = dict(PATH=os.environ["PATH"], HOME=home, MOTE_DATA_DIR=home, MOTE_CONFIG_DIR=home,
+               MOTE_SERVE_TOKEN=token)
     env["DEEPSEEK_API_KEY"] = "local-fixture"
-    args = [os.environ.get("GORU_TEST_BIN", "goru"), "serve", "--port", str(port),
+    args = [os.environ.get("MOTE_TEST_BIN", "mote"), "serve", "--port", str(port),
             "--workspace", home, "--files", "--approval", "ask",
             "--provider", "deepseek", "--model", "deepseek-flash"]
     args.append("--no-mcp")
-    client = GoruHTTPClient(f"http://127.0.0.1:{port}", token)
+    client = MoteHTTPClient(f"http://127.0.0.1:{port}", token)
     with subprocess.Popen(args, env=env, stdout=subprocess.DEVNULL) as proc:
         try:
             for _ in range(100):
@@ -145,12 +145,12 @@ class TestAsyncHTTP(unittest.IsolatedAsyncioTestCase):
         import asyncio
         from contextlib import aclosing
         from importlib.util import find_spec
-        from goru_sdk import AsyncGoruHTTPClient
+        from mote_sdk import AsyncMoteHTTPClient
 
         if not find_spec("httpx"):
-            self.skipTest("install goru-sdk[async]")
+            self.skipTest("install mote-sdk[async]")
         with tempfile.TemporaryDirectory() as home, fixture(home), serve(home) as sync:
-            async with AsyncGoruHTTPClient(sync.base_url, sync.bearer_token) as api:
+            async with AsyncMoteHTTPClient(sync.base_url, sync.bearer_token) as api:
                 sid = (await api.create_session())["id"]
                 file = await api.upload(sid, "销售.csv", b"one")
                 self.assertEqual(await api.download(sid, file["id"]), b"one")

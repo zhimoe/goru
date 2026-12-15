@@ -2,8 +2,8 @@ package llm
 
 import (
 	"fmt"
-	"github.com/zhimoe/goru/internal/config"
-	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/mote/internal/config"
+	"github.com/zhimoe/mote/internal/protocol"
 	"io"
 	"net/http"
 	"net/http/httptest"

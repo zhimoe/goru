@@ -22,7 +22,7 @@ READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=F
 def source(root: Path, path: str):
     rel = Path(path)
     allowed = rel.parent in (Path("."), Path("inputs")) or re.fullmatch(
-        r"goru-upload-[0-9a-f-]{36}", rel.parent.as_posix())
+        r"mote-upload-[0-9a-f-]{36}", rel.parent.as_posix())
     file = root / rel
     if (not allowed or rel.name.startswith(".") or file.parent.is_symlink()
             or file.is_symlink() or not file.is_file() or not file.resolve().is_relative_to(root)):

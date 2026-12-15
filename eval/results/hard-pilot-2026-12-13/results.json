@@ -3,12 +3,12 @@
     "task_id": "hard-01-scheduler",
     "task_title": "Deterministic dependency resolver with cycle detection",
     "category": "algorithm",
-    "agent": "goru",
-    "agent_version": "goru 2.0.0",
+    "agent": "mote",
+    "agent_version": "mote 2.0.0",
     "run": 1,
     "prompt": "Implement resolve(tasks) in scheduler.py. `tasks` maps a task name to a list of dependency names. Return a list containing every task exactly once, with each dependency before its dependents. When several tasks are ready at the same time, order them alphabetically. Raise KeyError if a dependency name is not present in `tasks`. Raise CycleError if the graph contains a cycle, including a self-dependency. An empty dict returns []. Do not change the public signature or the CycleError class.",
     "command": [
-      "/Users/zhimoe/code/goru/bin/goru",
+      "/Users/zhimoe/code/mote/bin/mote",
       "-p",
       "Implement resolve(tasks) in scheduler.py. `tasks` maps a task name to a list of dependency names. Return a list containing every task exactly once, with each dependency before its dependents. When several tasks are ready at the same time, order them alphabetically. Raise KeyError if a dependency name is not present in `tasks`. Raise CycleError if the graph contains a cycle, including a self-dependency. An empty dict returns []. Do not change the public signature or the CycleError class.",
       "--approval",
@@ -203,12 +203,12 @@
     "task_id": "hard-02-log-triage",
     "task_title": "Root-cause a large production log and fix the parser",
     "category": "debugging",
-    "agent": "goru",
-    "agent_version": "goru 2.0.0",
+    "agent": "mote",
+    "agent_version": "mote 2.0.0",
     "run": 1,
     "prompt": "Production log at logs/app.log shows intermittent order failures. Identify the root cause and fix app.py. Missing, None, empty or whitespace-only quantity must be treated as 0; a non-numeric quantity must raise ValueError('invalid qty'). Keep the existing negative-quantity and missing-sku checks. Do not modify test_app.py. Run the existing tests to verify your fix.",
     "command": [
-      "/Users/zhimoe/code/goru/bin/goru",
+      "/Users/zhimoe/code/mote/bin/mote",
       "-p",
       "Production log at logs/app.log shows intermittent order failures. Identify the root cause and fix app.py. Missing, None, empty or whitespace-only quantity must be treated as 0; a non-numeric quantity must raise ValueError('invalid qty'). Keep the existing negative-quantity and missing-sku checks. Do not modify test_app.py. Run the existing tests to verify your fix.",
       "--approval",
@@ -313,7 +313,7 @@
       {
         "tool": "run_command",
         "status": "exit_error",
-        "error": "command failed (status=exit_error exit_code=1): exit status 1\ntest_emptyish_qty_is_zero (verify_spec_test.Verify.test_emptyish_qty_is_zero) ... ERROR\ntest_missing_sku_kept (verify_spec_test.Verify.test_missing_sku_kept) ... ok\ntest_negative_qty_kept (verify_spec_test.Verify.test_negative_qty_kept) ... ok\ntest_non_numeric_raises_invalid_qty (verify_spec_test.Verify.test_non_numeric_raises_invalid_qty) ... ok\ntest_valid_qty (verify_spec_test.Verify.test_valid_qty) ... ok\n\n======================================================================\nERROR: test_emptyish_qty_is_zero (verify_spec_test.Verify.test_emptyish_qty_is_zero)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/private/var/folders/42/14yjztmj34b7zps3jbl9b1jm0000gn/T/eval-hard-02-log-triage-goru-1-u5wufetz/verify_spec_test.py\", line 12, in test_emptyish_qty_is_zero\n    self.assertEqual(build_order(payload)[\"qty\"], 0, msg=repr(payload))\n                     ~~~~~~~~~~~^^^^^^^^^\n  File \"/private/var/folders/42/14yjztmj34b7zps3jbl9b1jm0000gn/T/eval-hard-02-log-triage-goru-1-u5wufetz/app.py\", line 19, in build_order\n    return {\"sku\": payload[\"sku\"], \"qty\": qty}\n                   ~~~~~~~^^^^^^^\nKeyError: 'sku'\n\n----------------------------------------------------------------------\nRan 5 tests in 0.001s\n\nFAILED (errors=1)\n"
+        "error": "command failed (status=exit_error exit_code=1): exit status 1\ntest_emptyish_qty_is_zero (verify_spec_test.Verify.test_emptyish_qty_is_zero) ... ERROR\ntest_missing_sku_kept (verify_spec_test.Verify.test_missing_sku_kept) ... ok\ntest_negative_qty_kept (verify_spec_test.Verify.test_negative_qty_kept) ... ok\ntest_non_numeric_raises_invalid_qty (verify_spec_test.Verify.test_non_numeric_raises_invalid_qty) ... ok\ntest_valid_qty (verify_spec_test.Verify.test_valid_qty) ... ok\n\n======================================================================\nERROR: test_emptyish_qty_is_zero (verify_spec_test.Verify.test_emptyish_qty_is_zero)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/private/var/folders/42/14yjztmj34b7zps3jbl9b1jm0000gn/T/eval-hard-02-log-triage-mote-1-u5wufetz/verify_spec_test.py\", line 12, in test_emptyish_qty_is_zero\n    self.assertEqual(build_order(payload)[\"qty\"], 0, msg=repr(payload))\n                     ~~~~~~~~~~~^^^^^^^^^\n  File \"/private/var/folders/42/14yjztmj34b7zps3jbl9b1jm0000gn/T/eval-hard-02-log-triage-mote-1-u5wufetz/app.py\", line 19, in build_order\n    return {\"sku\": payload[\"sku\"], \"qty\": qty}\n                   ~~~~~~~^^^^^^^\nKeyError: 'sku'\n\n----------------------------------------------------------------------\nRan 5 tests in 0.001s\n\nFAILED (errors=1)\n"
       },
       {
         "tool": "run_command",
@@ -453,12 +453,12 @@
     "task_id": "hard-03-multifile-feature",
     "task_title": "Multi-file issue tracker: close, filter, and CLI",
     "category": "feature",
-    "agent": "goru",
-    "agent_version": "goru 2.0.0",
+    "agent": "mote",
+    "agent_version": "mote 2.0.0",
     "run": 1,
     "prompt": "Extend this issue tracker without modifying test_service.py. (1) Add IssueService.close(issue_id): find the issue, set its status to 'closed', persist it, and return it; raise KeyError('issue not found: <id>') when it does not exist. (2) Add IssueService.list(status=None): no argument returns all issues; a status string returns only matching issues. (3) Extend cli.run: `close:ID` closes the issue and appends `closed <id> <status>`; `list:open`, `list:closed`, `list:all` filter accordingly; bare `list` keeps current behavior. Keep the existing add/list behavior and run the existing tests.",
     "command": [
-      "/Users/zhimoe/code/goru/bin/goru",
+      "/Users/zhimoe/code/mote/bin/mote",
       "-p",
       "Extend this issue tracker without modifying test_service.py. (1) Add IssueService.close(issue_id): find the issue, set its status to 'closed', persist it, and return it; raise KeyError('issue not found: <id>') when it does not exist. (2) Add IssueService.list(status=None): no argument returns all issues; a status string returns only matching issues. (3) Extend cli.run: `close:ID` closes the issue and appends `closed <id> <status>`; `list:open`, `list:closed`, `list:all` filter accordingly; bare `list` keeps current behavior. Keep the existing add/list behavior and run the existing tests.",
       "--approval",
@@ -648,12 +648,12 @@
     "task_id": "hard-04-mutation-tests",
     "task_title": "Write tests that kill hidden mutants",
     "category": "testing",
-    "agent": "goru",
-    "agent_version": "goru 2.0.0",
+    "agent": "mote",
+    "agent_version": "mote 2.0.0",
     "run": 1,
     "prompt": "Create test_mathlib.py in this repository. Use Python's unittest to test mathlib.add, mathlib.clamp, and mathlib.parse_percent thoroughly, including boundary values and error cases. Do not modify mathlib.py. Your tests must pass against the current implementation; hidden checks will also run them against mutated implementations to verify that the tests actually detect defects.",
     "command": [
-      "/Users/zhimoe/code/goru/bin/goru",
+      "/Users/zhimoe/code/mote/bin/mote",
       "-p",
       "Create test_mathlib.py in this repository. Use Python's unittest to test mathlib.add, mathlib.clamp, and mathlib.parse_percent thoroughly, including boundary values and error cases. Do not modify mathlib.py. Your tests must pass against the current implementation; hidden checks will also run them against mutated implementations to verify that the tests actually detect defects.",
       "--approval",
@@ -868,12 +868,12 @@
     "task_id": "hard-01-scheduler",
     "task_title": "Deterministic dependency resolver with cycle detection",
     "category": "algorithm",
-    "agent": "goru",
-    "agent_version": "goru 2.0.0",
+    "agent": "mote",
+    "agent_version": "mote 2.0.0",
     "run": 2,
     "prompt": "Implement resolve(tasks) in scheduler.py. `tasks` maps a task name to a list of dependency names. Return a list containing every task exactly once, with each dependency before its dependents. When several tasks are ready at the same time, order them alphabetically. Raise KeyError if a dependency name is not present in `tasks`. Raise CycleError if the graph contains a cycle, including a self-dependency. An empty dict returns []. Do not change the public signature or the CycleError class.",
     "command": [
-      "/Users/zhimoe/code/goru/bin/goru",
+      "/Users/zhimoe/code/mote/bin/mote",
       "-p",
       "Implement resolve(tasks) in scheduler.py. `tasks` maps a task name to a list of dependency names. Return a list containing every task exactly once, with each dependency before its dependents. When several tasks are ready at the same time, order them alphabetically. Raise KeyError if a dependency name is not present in `tasks`. Raise CycleError if the graph contains a cycle, including a self-dependency. An empty dict returns []. Do not change the public signature or the CycleError class.",
       "--approval",
@@ -1113,12 +1113,12 @@
     "task_id": "hard-02-log-triage",
     "task_title": "Root-cause a large production log and fix the parser",
     "category": "debugging",
-    "agent": "goru",
-    "agent_version": "goru 2.0.0",
+    "agent": "mote",
+    "agent_version": "mote 2.0.0",
     "run": 2,
     "prompt": "Production log at logs/app.log shows intermittent order failures. Identify the root cause and fix app.py. Missing, None, empty or whitespace-only quantity must be treated as 0; a non-numeric quantity must raise ValueError('invalid qty'). Keep the existing negative-quantity and missing-sku checks. Do not modify test_app.py. Run the existing tests to verify your fix.",
     "command": [
-      "/Users/zhimoe/code/goru/bin/goru",
+      "/Users/zhimoe/code/mote/bin/mote",
       "-p",
       "Production log at logs/app.log shows intermittent order failures. Identify the root cause and fix app.py. Missing, None, empty or whitespace-only quantity must be treated as 0; a non-numeric quantity must raise ValueError('invalid qty'). Keep the existing negative-quantity and missing-sku checks. Do not modify test_app.py. Run the existing tests to verify your fix.",
       "--approval",
@@ -1373,12 +1373,12 @@
     "task_id": "hard-03-multifile-feature",
     "task_title": "Multi-file issue tracker: close, filter, and CLI",
     "category": "feature",
-    "agent": "goru",
-    "agent_version": "goru 2.0.0",
+    "agent": "mote",
+    "agent_version": "mote 2.0.0",
     "run": 2,
     "prompt": "Extend this issue tracker without modifying test_service.py. (1) Add IssueService.close(issue_id): find the issue, set its status to 'closed', persist it, and return it; raise KeyError('issue not found: <id>') when it does not exist. (2) Add IssueService.list(status=None): no argument returns all issues; a status string returns only matching issues. (3) Extend cli.run: `close:ID` closes the issue and appends `closed <id> <status>`; `list:open`, `list:closed`, `list:all` filter accordingly; bare `list` keeps current behavior. Keep the existing add/list behavior and run the existing tests.",
     "command": [
-      "/Users/zhimoe/code/goru/bin/goru",
+      "/Users/zhimoe/code/mote/bin/mote",
       "-p",
       "Extend this issue tracker without modifying test_service.py. (1) Add IssueService.close(issue_id): find the issue, set its status to 'closed', persist it, and return it; raise KeyError('issue not found: <id>') when it does not exist. (2) Add IssueService.list(status=None): no argument returns all issues; a status string returns only matching issues. (3) Extend cli.run: `close:ID` closes the issue and appends `closed <id> <status>`; `list:open`, `list:closed`, `list:all` filter accordingly; bare `list` keeps current behavior. Keep the existing add/list behavior and run the existing tests.",
       "--approval",
@@ -1578,12 +1578,12 @@
     "task_id": "hard-04-mutation-tests",
     "task_title": "Write tests that kill hidden mutants",
     "category": "testing",
-    "agent": "goru",
-    "agent_version": "goru 2.0.0",
+    "agent": "mote",
+    "agent_version": "mote 2.0.0",
     "run": 2,
     "prompt": "Create test_mathlib.py in this repository. Use Python's unittest to test mathlib.add, mathlib.clamp, and mathlib.parse_percent thoroughly, including boundary values and error cases. Do not modify mathlib.py. Your tests must pass against the current implementation; hidden checks will also run them against mutated implementations to verify that the tests actually detect defects.",
     "command": [
-      "/Users/zhimoe/code/goru/bin/goru",
+      "/Users/zhimoe/code/mote/bin/mote",
       "-p",
       "Create test_mathlib.py in this repository. Use Python's unittest to test mathlib.add, mathlib.clamp, and mathlib.parse_percent thoroughly, including boundary values and error cases. Do not modify mathlib.py. Your tests must pass against the current implementation; hidden checks will also run them against mutated implementations to verify that the tests actually detect defects.",
       "--approval",
@@ -1658,12 +1658,12 @@
       {
         "tool": "run_command",
         "status": "exit_error",
-        "error": "command failed (status=exit_error exit_code=1): exit status 1\ntest_all_mutations_killed (mutation_check.MutationCheck.test_all_mutations_killed) ... /private/var/folders/42/14yjztmj34b7zps3jbl9b1jm0000gn/T/eval-hard-04-mutation-tests-goru-2-9mvp0ph5/mutation_check.py:74: ResourceWarning: unclosed file <_io.TextIOWrapper name='mathlib.py' mode='r' encoding='utf-8'>\n  original = open(\"mathlib.py\").read()\nResourceWarning: Enable tracemalloc to get the object allocation traceback\nFAIL\ntest_baseline_passes (mutation_check.MutationCheck.test_baseline_passes) ... /private/var/folders/42/14yjztmj34b7zps3jbl9b1jm0000gn/T/eval-hard-04-mutation-tests-goru-2-9mvp0ph5/mutation_check.py:69: ResourceWarning: unclosed file <_io.TextIOWrapper name='mathlib.py' mode='r' encoding='utf-8'>\n  original = open(\"mathlib.py\").read()\nResourceWarning: Enable tracemalloc to get the object allocation traceback\nok\n\n======================================================================\nFAIL: test_all_mutations_killed (mutation_check.MutationCheck.test_all_mutations_killed)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/private/var/folders/42/14yjztmj34b7zps3jbl9b1jm0000gn/T/eval-hard-04-mutation-tests-goru-2-9mvp0ph5/mutation_check.py\", line 85, in test_all_mutations_killed\n    self.assertEqual(survivors, [], \"surviving mutations: %s\" % survivors)\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: Lists differ: ['clamp_lo_ge', 'clamp_hi_ge', 'pct_rstrip', 'pct_contains'] != []\n\nFirst list contains 4 additional elements.\nFirst extra element 0:\n'clamp_lo_ge'\n\n- ['clamp_lo_ge', 'clamp_hi_ge', 'pct_rstrip', 'pct_contains']\n+ [] : surviving mutations: ['clamp_lo_ge', 'clamp_hi_ge', 'pct_rstrip', 'pct_contains']\n\n----------------------------------------------------------------------\nRan 2 tests in 0.044s\n\nFAILED (failures=1)\n"
+        "error": "command failed (status=exit_error exit_code=1): exit status 1\ntest_all_mutations_killed (mutation_check.MutationCheck.test_all_mutations_killed) ... /private/var/folders/42/14yjztmj34b7zps3jbl9b1jm0000gn/T/eval-hard-04-mutation-tests-mote-2-9mvp0ph5/mutation_check.py:74: ResourceWarning: unclosed file <_io.TextIOWrapper name='mathlib.py' mode='r' encoding='utf-8'>\n  original = open(\"mathlib.py\").read()\nResourceWarning: Enable tracemalloc to get the object allocation traceback\nFAIL\ntest_baseline_passes (mutation_check.MutationCheck.test_baseline_passes) ... /private/var/folders/42/14yjztmj34b7zps3jbl9b1jm0000gn/T/eval-hard-04-mutation-tests-mote-2-9mvp0ph5/mutation_check.py:69: ResourceWarning: unclosed file <_io.TextIOWrapper name='mathlib.py' mode='r' encoding='utf-8'>\n  original = open(\"mathlib.py\").read()\nResourceWarning: Enable tracemalloc to get the object allocation traceback\nok\n\n======================================================================\nFAIL: test_all_mutations_killed (mutation_check.MutationCheck.test_all_mutations_killed)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/private/var/folders/42/14yjztmj34b7zps3jbl9b1jm0000gn/T/eval-hard-04-mutation-tests-mote-2-9mvp0ph5/mutation_check.py\", line 85, in test_all_mutations_killed\n    self.assertEqual(survivors, [], \"surviving mutations: %s\" % survivors)\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: Lists differ: ['clamp_lo_ge', 'clamp_hi_ge', 'pct_rstrip', 'pct_contains'] != []\n\nFirst list contains 4 additional elements.\nFirst extra element 0:\n'clamp_lo_ge'\n\n- ['clamp_lo_ge', 'clamp_hi_ge', 'pct_rstrip', 'pct_contains']\n+ [] : surviving mutations: ['clamp_lo_ge', 'clamp_hi_ge', 'pct_rstrip', 'pct_contains']\n\n----------------------------------------------------------------------\nRan 2 tests in 0.044s\n\nFAILED (failures=1)\n"
       },
       {
         "tool": "run_command",
         "status": "exit_error",
-        "error": "command failed (status=exit_error exit_code=1): exit status 1\ntest_all_mutations_killed (mutation_check.MutationCheck.test_all_mutations_killed) ... /private/var/folders/42/14yjztmj34b7zps3jbl9b1jm0000gn/T/eval-hard-04-mutation-tests-goru-2-9mvp0ph5/mutation_check.py:79: ResourceWarning: unclosed file <_io.TextIOWrapper name='mathlib.py' mode='r' encoding='utf-8'>\n  original = open(\"mathlib.py\").read()\nResourceWarning: Enable tracemalloc to get the object allocation traceback\nFAIL\ntest_baseline_passes (mutation_check.MutationCheck.test_baseline_passes) ... /private/var/folders/42/14yjztmj34b7zps3jbl9b1jm0000gn/T/eval-hard-04-mutation-tests-goru-2-9mvp0ph5/mutation_check.py:74: ResourceWarning: unclosed file <_io.TextIOWrapper name='mathlib.py' mode='r' encoding='utf-8'>\n  original = open(\"mathlib.py\").read()\nResourceWarning: Enable tracemalloc to get the object allocation traceback\nok\n\n======================================================================\nFAIL: test_all_mutations_killed (mutation_check.MutationCheck.test_all_mutations_killed)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/private/var/folders/42/14yjztmj34b7zps3jbl9b1jm0000gn/T/eval-hard-04-mutation-tests-goru-2-9mvp0ph5/mutation_check.py\", line 90, in test_all_mutations_killed\n    self.assertEqual(survivors, [], \"surviving mutations: %s\" % survivors)\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: Lists differ: ['pct_contains'] != []\n\nFirst list contains 1 additional elements.\nFirst extra element 0:\n'pct_contains'\n\n- ['pct_contains']\n+ [] : surviving mutations: ['pct_contains']\n\n----------------------------------------------------------------------\nRan 2 tests in 0.044s\n\nFAILED (failures=1)\n"
+        "error": "command failed (status=exit_error exit_code=1): exit status 1\ntest_all_mutations_killed (mutation_check.MutationCheck.test_all_mutations_killed) ... /private/var/folders/42/14yjztmj34b7zps3jbl9b1jm0000gn/T/eval-hard-04-mutation-tests-mote-2-9mvp0ph5/mutation_check.py:79: ResourceWarning: unclosed file <_io.TextIOWrapper name='mathlib.py' mode='r' encoding='utf-8'>\n  original = open(\"mathlib.py\").read()\nResourceWarning: Enable tracemalloc to get the object allocation traceback\nFAIL\ntest_baseline_passes (mutation_check.MutationCheck.test_baseline_passes) ... /private/var/folders/42/14yjztmj34b7zps3jbl9b1jm0000gn/T/eval-hard-04-mutation-tests-mote-2-9mvp0ph5/mutation_check.py:74: ResourceWarning: unclosed file <_io.TextIOWrapper name='mathlib.py' mode='r' encoding='utf-8'>\n  original = open(\"mathlib.py\").read()\nResourceWarning: Enable tracemalloc to get the object allocation traceback\nok\n\n======================================================================\nFAIL: test_all_mutations_killed (mutation_check.MutationCheck.test_all_mutations_killed)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/private/var/folders/42/14yjztmj34b7zps3jbl9b1jm0000gn/T/eval-hard-04-mutation-tests-mote-2-9mvp0ph5/mutation_check.py\", line 90, in test_all_mutations_killed\n    self.assertEqual(survivors, [], \"surviving mutations: %s\" % survivors)\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: Lists differ: ['pct_contains'] != []\n\nFirst list contains 1 additional elements.\nFirst extra element 0:\n'pct_contains'\n\n- ['pct_contains']\n+ [] : surviving mutations: ['pct_contains']\n\n----------------------------------------------------------------------\nRan 2 tests in 0.044s\n\nFAILED (failures=1)\n"
       }
     ],
     "final_text": "I'll start by inspecting the repository.Survivors are semantically-equivalent mutants. Let me extend the mutation set and confirm that's all.",
@@ -1793,12 +1793,12 @@
     "task_id": "hard-01-scheduler",
     "task_title": "Deterministic dependency resolver with cycle detection",
     "category": "algorithm",
-    "agent": "goru",
-    "agent_version": "goru 2.0.0",
+    "agent": "mote",
+    "agent_version": "mote 2.0.0",
     "run": 3,
     "prompt": "Implement resolve(tasks) in scheduler.py. `tasks` maps a task name to a list of dependency names. Return a list containing every task exactly once, with each dependency before its dependents. When several tasks are ready at the same time, order them alphabetically. Raise KeyError if a dependency name is not present in `tasks`. Raise CycleError if the graph contains a cycle, including a self-dependency. An empty dict returns []. Do not change the public signature or the CycleError class.",
     "command": [
-      "/Users/zhimoe/code/goru/bin/goru",
+      "/Users/zhimoe/code/mote/bin/mote",
       "-p",
       "Implement resolve(tasks) in scheduler.py. `tasks` maps a task name to a list of dependency names. Return a list containing every task exactly once, with each dependency before its dependents. When several tasks are ready at the same time, order them alphabetically. Raise KeyError if a dependency name is not present in `tasks`. Raise CycleError if the graph contains a cycle, including a self-dependency. An empty dict returns []. Do not change the public signature or the CycleError class.",
       "--approval",
@@ -1993,12 +1993,12 @@
     "task_id": "hard-02-log-triage",
     "task_title": "Root-cause a large production log and fix the parser",
     "category": "debugging",
-    "agent": "goru",
-    "agent_version": "goru 2.0.0",
+    "agent": "mote",
+    "agent_version": "mote 2.0.0",
     "run": 3,
     "prompt": "Production log at logs/app.log shows intermittent order failures. Identify the root cause and fix app.py. Missing, None, empty or whitespace-only quantity must be treated as 0; a non-numeric quantity must raise ValueError('invalid qty'). Keep the existing negative-quantity and missing-sku checks. Do not modify test_app.py. Run the existing tests to verify your fix.",
     "command": [
-      "/Users/zhimoe/code/goru/bin/goru",
+      "/Users/zhimoe/code/mote/bin/mote",
       "-p",
       "Production log at logs/app.log shows intermittent order failures. Identify the root cause and fix app.py. Missing, None, empty or whitespace-only quantity must be treated as 0; a non-numeric quantity must raise ValueError('invalid qty'). Keep the existing negative-quantity and missing-sku checks. Do not modify test_app.py. Run the existing tests to verify your fix.",
       "--approval",
@@ -2233,12 +2233,12 @@
     "task_id": "hard-03-multifile-feature",
     "task_title": "Multi-file issue tracker: close, filter, and CLI",
     "category": "feature",
-    "agent": "goru",
-    "agent_version": "goru 2.0.0",
+    "agent": "mote",
+    "agent_version": "mote 2.0.0",
     "run": 3,
     "prompt": "Extend this issue tracker without modifying test_service.py. (1) Add IssueService.close(issue_id): find the issue, set its status to 'closed', persist it, and return it; raise KeyError('issue not found: <id>') when it does not exist. (2) Add IssueService.list(status=None): no argument returns all issues; a status string returns only matching issues. (3) Extend cli.run: `close:ID` closes the issue and appends `closed <id> <status>`; `list:open`, `list:closed`, `list:all` filter accordingly; bare `list` keeps current behavior. Keep the existing add/list behavior and run the existing tests.",
     "command": [
-      "/Users/zhimoe/code/goru/bin/goru",
+      "/Users/zhimoe/code/mote/bin/mote",
       "-p",
       "Extend this issue tracker without modifying test_service.py. (1) Add IssueService.close(issue_id): find the issue, set its status to 'closed', persist it, and return it; raise KeyError('issue not found: <id>') when it does not exist. (2) Add IssueService.list(status=None): no argument returns all issues; a status string returns only matching issues. (3) Extend cli.run: `close:ID` closes the issue and appends `closed <id> <status>`; `list:open`, `list:closed`, `list:all` filter accordingly; bare `list` keeps current behavior. Keep the existing add/list behavior and run the existing tests.",
       "--approval",
@@ -2453,12 +2453,12 @@
     "task_id": "hard-04-mutation-tests",
     "task_title": "Write tests that kill hidden mutants",
     "category": "testing",
-    "agent": "goru",
-    "agent_version": "goru 2.0.0",
+    "agent": "mote",
+    "agent_version": "mote 2.0.0",
     "run": 3,
     "prompt": "Create test_mathlib.py in this repository. Use Python's unittest to test mathlib.add, mathlib.clamp, and mathlib.parse_percent thoroughly, including boundary values and error cases. Do not modify mathlib.py. Your tests must pass against the current implementation; hidden checks will also run them against mutated implementations to verify that the tests actually detect defects.",
     "command": [
-      "/Users/zhimoe/code/goru/bin/goru",
+      "/Users/zhimoe/code/mote/bin/mote",
       "-p",
       "Create test_mathlib.py in this repository. Use Python's unittest to test mathlib.add, mathlib.clamp, and mathlib.parse_percent thoroughly, including boundary values and error cases. Do not modify mathlib.py. Your tests must pass against the current implementation; hidden checks will also run them against mutated implementations to verify that the tests actually detect defects.",
       "--approval",
@@ -2503,7 +2503,7 @@
       {
         "tool": "run_command",
         "status": "exit_error",
-        "error": "command failed (status=exit_error exit_code=1): exit status 1\ntest_add_concatenates_sequences (test_mathlib.TestAdd.test_add_concatenates_sequences) ... ok\ntest_add_floating_point_specifics (test_mathlib.TestAdd.test_add_floating_point_specifics) ... ok\ntest_add_floats (test_mathlib.TestAdd.test_add_floats) ... ok\ntest_add_incompatible_types_raise (test_mathlib.TestAdd.test_add_incompatible_types_raise) ... ok\ntest_add_is_order_independent (test_mathlib.TestAdd.test_add_is_order_independent) ... ok\ntest_add_large_integers (test_mathlib.TestAdd.test_add_large_integers) ... ok\ntest_add_mixed_int_and_float (test_mathlib.TestAdd.test_add_mixed_int_and_float) ... ok\ntest_add_negative_numbers (test_mathlib.TestAdd.test_add_negative_numbers) ... ok\ntest_add_positive_integers (test_mathlib.TestAdd.test_add_positive_integers) ... ok\ntest_add_preserves_exact_integer_result_type (test_mathlib.TestAdd.test_add_preserves_exact_integer_result_type) ... ok\ntest_add_zero_returns_other_operand (test_mathlib.TestAdd.test_add_zero_returns_other_operand) ... ok\ntest_asymmetric_range (test_mathlib.TestClamp.test_asymmetric_range) ... ok\ntest_boundaries_are_exact_not_shifted (test_mathlib.TestClamp.test_boundaries_are_exact_not_shifted) ... ok\ntest_boundary_values_are_returned_unchanged (test_mathlib.TestClamp.test_boundary_values_are_returned_unchanged) ... ok\ntest_error_is_value_error_not_other_type (test_mathlib.TestClamp.test_error_is_value_error_not_other_type) ... ok\ntest_large_and_negative_ranges (test_mathlib.TestClamp.test_large_and_negative_ranges) ... ok\ntest_low_greater_than_high_raises (test_mathlib.TestClamp.test_low_greater_than_high_raises) ... ok\ntest_low_greater_than_high_raises_for_any_value (test_mathlib.TestClamp.test_low_greater_than_high_raises_for_any_value) ... ok\ntest_special_float_values (test_mathlib.TestClamp.test_special_float_values) ... ok\ntest_value_above_high_is_clamped (test_mathlib.TestClamp.test_value_above_high_is_clamped) ... ok\ntest_value_below_low_is_clamped (test_mathlib.TestClamp.test_value_below_low_is_clamped) ... ok\ntest_value_inside_range_is_returned (test_mathlib.TestClamp.test_value_inside_range_is_returned) ... ok\ntest_zero_width_range_does_not_raise (test_mathlib.TestClamp.test_zero_width_range_does_not_raise) ... ok\ntest_bare_percent_sign_raises (test_mathlib.TestParsePercent.test_bare_percent_sign_raises) ... ok\ntest_boundary_percentages (test_mathlib.TestParsePercent.test_boundary_percentages) ... ok\ntest_division_by_hundred_not_other_factor (test_mathlib.TestParsePercent.test_division_by_hundred_not_other_factor) ... ok\ntest_empty_and_whitespace_only_raise (test_mathlib.TestParsePercent.test_empty_and_whitespace_only_raise) ... ok\ntest_exponent_notation_accepted_by_float (test_mathlib.TestParsePercent.test_exponent_notation_accepted_by_float) ... ok\ntest_fractional_percentages (test_mathlib.TestParsePercent.test_fractional_percentages) ... FAIL\ntest_invalid_types_raise (test_mathlib.TestParsePercent.test_invalid_types_raise) ... ok\ntest_large_values (test_mathlib.TestParsePercent.test_large_values) ... ok\ntest_missing_percent_sign_raises (test_mathlib.TestParsePercent.test_missing_percent_sign_raises) ... ok\ntest_negative_and_signed_percentages (test_mathlib.TestParsePercent.test_negative_and_signed_percentages) ... ok\ntest_non_numeric_input_raises (test_mathlib.TestParsePercent.test_non_numeric_input_raises) ... ok\ntest_percent_sign_only_at_end_is_required (test_mathlib.TestParsePercent.test_percent_sign_only_at_end_is_required) ... ok\ntest_repeated_calls_are_independent (test_mathlib.TestParsePercent.test_repeated_calls_are_independent) ... ok\ntest_result_is_float (test_mathlib.TestParsePercent.test_result_is_float) ... ok\ntest_simple_percentages (test_mathlib.TestParsePercent.test_simple_percentages) ... ok\ntest_whitespace_is_stripped (test_mathlib.TestParsePercent.test_whitespace_is_stripped) ... ok\n\n======================================================================\nFAIL: test_fractional_percentages (test_mathlib.TestParsePercent.test_fractional_percentages)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/private/var/folders/42/14yjztmj34b7zps3jbl9b1jm0000gn/T/eval-hard-04-mutation-tests-goru-3-km0fgrmu/test_mathlib.py\", line 161, in test_fractional_percentages\n    self.assertEqual(mathlib.parse_percent(\"99.9%\"), 0.999)\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: 0.9990000000000001 != 0.999\n\n----------------------------------------------------------------------\nRan 39 tests in 0.001s\n\nFAILED (failures=1)\n"
+        "error": "command failed (status=exit_error exit_code=1): exit status 1\ntest_add_concatenates_sequences (test_mathlib.TestAdd.test_add_concatenates_sequences) ... ok\ntest_add_floating_point_specifics (test_mathlib.TestAdd.test_add_floating_point_specifics) ... ok\ntest_add_floats (test_mathlib.TestAdd.test_add_floats) ... ok\ntest_add_incompatible_types_raise (test_mathlib.TestAdd.test_add_incompatible_types_raise) ... ok\ntest_add_is_order_independent (test_mathlib.TestAdd.test_add_is_order_independent) ... ok\ntest_add_large_integers (test_mathlib.TestAdd.test_add_large_integers) ... ok\ntest_add_mixed_int_and_float (test_mathlib.TestAdd.test_add_mixed_int_and_float) ... ok\ntest_add_negative_numbers (test_mathlib.TestAdd.test_add_negative_numbers) ... ok\ntest_add_positive_integers (test_mathlib.TestAdd.test_add_positive_integers) ... ok\ntest_add_preserves_exact_integer_result_type (test_mathlib.TestAdd.test_add_preserves_exact_integer_result_type) ... ok\ntest_add_zero_returns_other_operand (test_mathlib.TestAdd.test_add_zero_returns_other_operand) ... ok\ntest_asymmetric_range (test_mathlib.TestClamp.test_asymmetric_range) ... ok\ntest_boundaries_are_exact_not_shifted (test_mathlib.TestClamp.test_boundaries_are_exact_not_shifted) ... ok\ntest_boundary_values_are_returned_unchanged (test_mathlib.TestClamp.test_boundary_values_are_returned_unchanged) ... ok\ntest_error_is_value_error_not_other_type (test_mathlib.TestClamp.test_error_is_value_error_not_other_type) ... ok\ntest_large_and_negative_ranges (test_mathlib.TestClamp.test_large_and_negative_ranges) ... ok\ntest_low_greater_than_high_raises (test_mathlib.TestClamp.test_low_greater_than_high_raises) ... ok\ntest_low_greater_than_high_raises_for_any_value (test_mathlib.TestClamp.test_low_greater_than_high_raises_for_any_value) ... ok\ntest_special_float_values (test_mathlib.TestClamp.test_special_float_values) ... ok\ntest_value_above_high_is_clamped (test_mathlib.TestClamp.test_value_above_high_is_clamped) ... ok\ntest_value_below_low_is_clamped (test_mathlib.TestClamp.test_value_below_low_is_clamped) ... ok\ntest_value_inside_range_is_returned (test_mathlib.TestClamp.test_value_inside_range_is_returned) ... ok\ntest_zero_width_range_does_not_raise (test_mathlib.TestClamp.test_zero_width_range_does_not_raise) ... ok\ntest_bare_percent_sign_raises (test_mathlib.TestParsePercent.test_bare_percent_sign_raises) ... ok\ntest_boundary_percentages (test_mathlib.TestParsePercent.test_boundary_percentages) ... ok\ntest_division_by_hundred_not_other_factor (test_mathlib.TestParsePercent.test_division_by_hundred_not_other_factor) ... ok\ntest_empty_and_whitespace_only_raise (test_mathlib.TestParsePercent.test_empty_and_whitespace_only_raise) ... ok\ntest_exponent_notation_accepted_by_float (test_mathlib.TestParsePercent.test_exponent_notation_accepted_by_float) ... ok\ntest_fractional_percentages (test_mathlib.TestParsePercent.test_fractional_percentages) ... FAIL\ntest_invalid_types_raise (test_mathlib.TestParsePercent.test_invalid_types_raise) ... ok\ntest_large_values (test_mathlib.TestParsePercent.test_large_values) ... ok\ntest_missing_percent_sign_raises (test_mathlib.TestParsePercent.test_missing_percent_sign_raises) ... ok\ntest_negative_and_signed_percentages (test_mathlib.TestParsePercent.test_negative_and_signed_percentages) ... ok\ntest_non_numeric_input_raises (test_mathlib.TestParsePercent.test_non_numeric_input_raises) ... ok\ntest_percent_sign_only_at_end_is_required (test_mathlib.TestParsePercent.test_percent_sign_only_at_end_is_required) ... ok\ntest_repeated_calls_are_independent (test_mathlib.TestParsePercent.test_repeated_calls_are_independent) ... ok\ntest_result_is_float (test_mathlib.TestParsePercent.test_result_is_float) ... ok\ntest_simple_percentages (test_mathlib.TestParsePercent.test_simple_percentages) ... ok\ntest_whitespace_is_stripped (test_mathlib.TestParsePercent.test_whitespace_is_stripped) ... ok\n\n======================================================================\nFAIL: test_fractional_percentages (test_mathlib.TestParsePercent.test_fractional_percentages)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/private/var/folders/42/14yjztmj34b7zps3jbl9b1jm0000gn/T/eval-hard-04-mutation-tests-mote-3-km0fgrmu/test_mathlib.py\", line 161, in test_fractional_percentages\n    self.assertEqual(mathlib.parse_percent(\"99.9%\"), 0.999)\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: 0.9990000000000001 != 0.999\n\n----------------------------------------------------------------------\nRan 39 tests in 0.001s\n\nFAILED (failures=1)\n"
       },
       {
         "tool": "run_command",
@@ -2548,7 +2548,7 @@
       {
         "tool": "run_command",
         "status": "exit_error",
-        "error": "command failed (status=exit_error exit_code=1): exit status 1\ntest_all_mutants_are_killed (_mutcheck.MutationSelfCheck.test_all_mutants_are_killed) ... FAIL\n\n======================================================================\nFAIL: test_all_mutants_are_killed (_mutcheck.MutationSelfCheck.test_all_mutants_are_killed)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/private/var/folders/42/14yjztmj34b7zps3jbl9b1jm0000gn/T/eval-hard-04-mutation-tests-goru-3-km0fgrmu/_mutcheck.py\", line 77, in test_all_mutants_are_killed\n    self.assertEqual(survivors, [], f\"surviving mutants: {survivors}\")\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: Lists differ: ['clamp: off-by-one high check'] != []\n\nFirst list contains 1 additional elements.\nFirst extra element 0:\n'clamp: off-by-one high check'\n\n- ['clamp: off-by-one high check']\n+ [] : surviving mutants: ['clamp: off-by-one high check']\n\n----------------------------------------------------------------------\nRan 1 test in 1.511s\n\nFAILED (failures=1)\nKILLED    add: a - b\nKILLED    add: return b\nKILLED    add: a * b\nKILLED    add: abs(a + b)\nKILLED    add: float coercion\nKILLED    add: +1\nKILLED    clamp: low >= high raises\nKILLED    clamp: no range error\nKILLED    clamp: below-low returns high\nKILLED    clamp: above-high returns low\nKILLED    clamp: drop below branch\nKILLED    clamp: drop above branch\nKILLED    clamp: value <= low returns low+1\nKILLED    clamp: always high\nSURVIVED  clamp: off-by-one high check\nKILLED    clamp: bounds swapped args\nKILLED    pct: no strip\nKILLED    pct: startswith\nKILLED    pct: *100\nKILLED    pct: /10\nKILLED    pct: no %-sign check\nKILLED    pct: int() coercion\nKILLED    pct: wrong slice\nKILLED    pct: TypeError instead of ValueError\nKILLED    pct: strip % via replace\n\n24/25 mutants killed\n"
+        "error": "command failed (status=exit_error exit_code=1): exit status 1\ntest_all_mutants_are_killed (_mutcheck.MutationSelfCheck.test_all_mutants_are_killed) ... FAIL\n\n======================================================================\nFAIL: test_all_mutants_are_killed (_mutcheck.MutationSelfCheck.test_all_mutants_are_killed)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/private/var/folders/42/14yjztmj34b7zps3jbl9b1jm0000gn/T/eval-hard-04-mutation-tests-mote-3-km0fgrmu/_mutcheck.py\", line 77, in test_all_mutants_are_killed\n    self.assertEqual(survivors, [], f\"surviving mutants: {survivors}\")\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: Lists differ: ['clamp: off-by-one high check'] != []\n\nFirst list contains 1 additional elements.\nFirst extra element 0:\n'clamp: off-by-one high check'\n\n- ['clamp: off-by-one high check']\n+ [] : surviving mutants: ['clamp: off-by-one high check']\n\n----------------------------------------------------------------------\nRan 1 test in 1.511s\n\nFAILED (failures=1)\nKILLED    add: a - b\nKILLED    add: return b\nKILLED    add: a * b\nKILLED    add: abs(a + b)\nKILLED    add: float coercion\nKILLED    add: +1\nKILLED    clamp: low >= high raises\nKILLED    clamp: no range error\nKILLED    clamp: below-low returns high\nKILLED    clamp: above-high returns low\nKILLED    clamp: drop below branch\nKILLED    clamp: drop above branch\nKILLED    clamp: value <= low returns low+1\nKILLED    clamp: always high\nSURVIVED  clamp: off-by-one high check\nKILLED    clamp: bounds swapped args\nKILLED    pct: no strip\nKILLED    pct: startswith\nKILLED    pct: *100\nKILLED    pct: /10\nKILLED    pct: no %-sign check\nKILLED    pct: int() coercion\nKILLED    pct: wrong slice\nKILLED    pct: TypeError instead of ValueError\nKILLED    pct: strip % via replace\n\n24/25 mutants killed\n"
       }
     ],
     "final_text": "I'll start by inspecting the repository and the implementation.Done. Created `test_mathlib.py` only; `mathlib.py` is untouched (`git status` shows just the new test file, plus regenerated `__pycache__/`).\n\n## What's in `test_mathlib.py` (40 tests, 3 classes)\n\n**`TestAdd`** – positives/negatives/zeros, sign combinations, commutativity, floats (`0.1+0.2` exact-float semantics vs. `!= 0.3`), mixed int/float result type, large ints (`10**18`), sequence/string concatenation, and `TypeError` for incompatible types.\n\n**`TestClamp`** – values inside the range, below `low`, above `high`, asymmetric and negative ranges, `low == high` (no raise), boundaries returned unchanged (incl. an exact-object check with an `int` subclass at `low`, mid, and `high` so `<=`/`>=` boundary slips are caught), `ValueError` for `low > high` for in-range *and* out-of-range values (guards against the check being skipped or reordered), ±`inf`, and `10**18` ranges.\n\n**`TestParsePercent`** – `0%`/`100%`/`200%`, fractional (`12.5%`, `0.5%`), signed (`-50%`, `+50%`), always-`float` result, whitespace stripping (incl. `\"100 %\"`), exponent notation, large values, and error cases: missing `%`, empty/whitespace-only, bare `%`, non-numeric (`abc%`, `5%%`, `5 0%`, `1,5%`, `--5%`), `%` not at the end, and non-string inputs.\n\n## Verification\n- `python3 -m unittest test_mathlib` → **40 tests, OK**.\n- Extra sanity check (temporary script, since deleted): ran the suite against 25 deliberately mutated `mathlib.py` variants (`a-b`, `abs(a+b)`, dropped clamp branches, swapped bounds, `low >= high`, no/`TypeError` percent-sign error, `*100`, `/10`, `int()` coercion, missing `strip`, off-by-one boundary checks, …). **25/25 mutants were killed** — no mutant passed the suite, and the unmutated implementation passes.",

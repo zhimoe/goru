@@ -6,11 +6,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zhimoe/goru/internal/core/engine"
+	"github.com/zhimoe/mote/internal/core/engine"
 )
 
 func TestExpandMentionsAttachesFile(t *testing.T) {
-	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
+	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
 	ws := t.TempDir()
 	if err := os.WriteFile(filepath.Join(ws, "a.txt"), []byte("hello from file"), 0600); err != nil {
 		t.Fatal(err)
@@ -47,7 +47,7 @@ func TestExpandMentionsAttachesFile(t *testing.T) {
 }
 
 func TestExpandMentionsQuotedAndCapped(t *testing.T) {
-	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
+	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
 	ws := t.TempDir()
 	if err := os.Mkdir(filepath.Join(ws, "docs"), 0700); err != nil {
 		t.Fatal(err)
@@ -79,7 +79,7 @@ func TestExpandMentionsQuotedAndCapped(t *testing.T) {
 }
 
 func TestExpandMentionsSkipsBinaryAndTraversal(t *testing.T) {
-	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
+	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
 	ws := t.TempDir()
 	if err := os.WriteFile(filepath.Join(ws, "bin.dat"), []byte{0, 1, 2, 3}, 0600); err != nil {
 		t.Fatal(err)
@@ -111,7 +111,7 @@ func TestExpandMentionsSkipsBinaryAndTraversal(t *testing.T) {
 
 func TestExpandMentionsHonorsDenyRule(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("GORU_CONFIG_DIR", dir)
+	t.Setenv("MOTE_CONFIG_DIR", dir)
 	cfg := filepath.Join(dir, "config.json")
 	if err := os.WriteFile(cfg, []byte(`{"permissions":{"mode":"ask","deny":["read_file(secret.txt)"]}}`), 0600); err != nil {
 		t.Fatal(err)

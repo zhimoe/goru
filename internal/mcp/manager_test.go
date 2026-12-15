@@ -4,10 +4,10 @@ import (
 	"testing"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/zhimoe/goru/internal/config"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/security"
-	"github.com/zhimoe/goru/internal/tools"
+	"github.com/zhimoe/mote/internal/config"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/security"
+	"github.com/zhimoe/mote/internal/tools"
 )
 
 func TestClassifyToolRiskAndReadOnlyGate(t *testing.T) {
@@ -112,7 +112,7 @@ func TestImageAndReload(t *testing.T) {
 	reg := tools.NewRegistry()
 	old := &tools.FuncTool{ToolName: "old"}
 	reg.Register(old)
-	m := NewManager(reg, nil, map[string]config.MCPServerConfig{"bad": {Enabled: true, Command: "missing-goru-test-binary"}})
+	m := NewManager(reg, nil, map[string]config.MCPServerConfig{"bad": {Enabled: true, Command: "missing-mote-test-binary"}})
 	m.servers["old"] = &managedServer{tools: []*tools.FuncTool{old}}
 	m.Reload(t.Context())
 	if _, ok := reg.Get("old"); !ok {

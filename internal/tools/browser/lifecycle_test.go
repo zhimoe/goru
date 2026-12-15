@@ -3,9 +3,9 @@ package browser
 import (
 	"context"
 	"errors"
-	"github.com/zhimoe/goru/internal/config"
-	"github.com/zhimoe/goru/internal/sandbox"
-	"github.com/zhimoe/goru/internal/tools"
+	"github.com/zhimoe/mote/internal/config"
+	"github.com/zhimoe/mote/internal/sandbox"
+	"github.com/zhimoe/mote/internal/tools"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,11 +17,11 @@ import (
 )
 
 func TestChrome(t *testing.T) {
-	bin := os.Getenv("GORU_TEST_BROWSER")
+	bin := os.Getenv("MOTE_TEST_BROWSER")
 	if bin == "" {
-		t.Skip("set GORU_TEST_BROWSER to an isolated agent-browser binary")
+		t.Skip("set MOTE_TEST_BROWSER to an isolated agent-browser binary")
 	}
-	home, err := os.MkdirTemp("/tmp", "goru-")
+	home, err := os.MkdirTemp("/tmp", "mote-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +36,7 @@ func TestChrome(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html")
-		w.Write([]byte("<p>goru-fixture</p>"))
+		w.Write([]byte("<p>mote-fixture</p>"))
 	}))
 	defer srv.Close()
 	reg := tools.NewRegistry()
@@ -57,7 +57,7 @@ func TestChrome(t *testing.T) {
 		}
 	}()
 	call("open")
-	if !strings.Contains(call("get_text"), "goru-fixture") {
+	if !strings.Contains(call("get_text"), "mote-fixture") {
 		t.Error("redirect lost")
 	}
 	call("screenshot")

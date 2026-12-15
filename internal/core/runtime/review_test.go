@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zhimoe/goru/internal/core/engine"
-	"github.com/zhimoe/goru/internal/llm"
-	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/mote/internal/core/engine"
+	"github.com/zhimoe/mote/internal/llm"
+	"github.com/zhimoe/mote/internal/protocol"
 )
 
 type patchProvider struct{}
@@ -25,8 +25,8 @@ func (patchProvider) Stream(_ context.Context, req llm.Request, _ func(llm.Delta
 
 func TestReviewHunksAndRewind(t *testing.T) {
 	home, ws := t.TempDir(), t.TempDir()
-	t.Setenv("GORU_CONFIG_DIR", home)
-	t.Setenv("GORU_DATA_DIR", home)
+	t.Setenv("MOTE_CONFIG_DIR", home)
+	t.Setenv("MOTE_DATA_DIR", home)
 	ctx := t.Context()
 	path := filepath.Join(ws, "example")
 	base := "one\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\ntwelve\n"

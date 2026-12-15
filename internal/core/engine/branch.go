@@ -6,7 +6,7 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/mote/internal/protocol"
 )
 
 // Fork creates a new session branched from sessionID at atMsgID (or current head if empty).

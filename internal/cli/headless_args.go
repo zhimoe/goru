@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// headlessArgs is the parsed form of `goru -p ...` / `goru run ...`.
+// headlessArgs is the parsed form of `mote -p ...` / `mote run ...`.
 // It deliberately accepts flags before or after the positional prompt, unlike
 // the standard flag package which stops at the first non-flag argument.
 type headlessArgs struct {

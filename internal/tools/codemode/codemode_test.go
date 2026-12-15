@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zhimoe/goru/internal/tools"
+	"github.com/zhimoe/mote/internal/tools"
 )
 
 func TestCodemodeChaining(t *testing.T) {

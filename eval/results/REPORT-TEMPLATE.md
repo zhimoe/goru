@@ -1,7 +1,7 @@
-# <Pilot / Full> 测评报告：goru vs niya vs pi
+# <Pilot / Full> 测评报告：mote vs niya vs pi
 
 > 日期：<YYYY-MM-DD> · 模型：`deepseek/deepseek-flash` thinking=<level>
-> 被测版本：goru <ver> · niya <ver> · pi <ver>
+> 被测版本：mote <ver> · niya <ver> · pi <ver>
 > 数据：`<results dir>/results.json` · 分析：`<results dir>/summary.md`
 
 ## 1. 执行摘要
@@ -16,7 +16,7 @@
 - 统一 provider / model / thinking：
 - 任务数 × 重复次数：
 - Capability track / Default track：
-- 隔离方式（临时 workspace、git init、goru 隔离配置）：
+- 隔离方式（临时 workspace、git init、mote 隔离配置）：
 - 已知不对齐项（系统提示、工具集、审批模式）：
 
 ## 3. 总体结果
@@ -44,11 +44,11 @@
 
 ## 7. 功能面对照
 
-见 `eval/FEATURE-MATRIX.md`。摘要：<goru 平台广度 / niya 安全平衡 / pi 最小高效>
+见 `eval/FEATURE-MATRIX.md`。摘要：<mote 平台广度 / niya 安全平衡 / pi 最小高效>
 
 ## 8. 建议
 
-- 对 goru：
+- 对 mote：
 - 对 niya：
 - 对 pi：
 - 对选型：

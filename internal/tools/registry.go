@@ -13,7 +13,7 @@ import (
 	"unicode/utf8"
 	"uuid"
 
-	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/mote/internal/protocol"
 )
 
 // Tool is the unified interface for built-in, MCP, plugin, browser, and codemode tools.

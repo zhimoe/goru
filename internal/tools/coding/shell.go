@@ -13,11 +13,11 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/zhimoe/goru/internal/proc"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/sandbox"
-	"github.com/zhimoe/goru/internal/tools"
-	ws "github.com/zhimoe/goru/internal/workspace"
+	"github.com/zhimoe/mote/internal/proc"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/sandbox"
+	"github.com/zhimoe/mote/internal/tools"
+	ws "github.com/zhimoe/mote/internal/workspace"
 )
 
 // CommandError carries structured status, exit code, and bounded output for failed shell commands.

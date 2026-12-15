@@ -1,7 +1,7 @@
 # CLI 可用性与稳定性探针报告
 
 > 日期：2026-12-13 · 模型：`deepseek/deepseek-flash` thinking=high
-> 版本：goru 2.0.0 · niya 0.8.6 · pi 1.8.0
+> 版本：mote 2.0.0 · niya 0.8.6 · pi 1.8.0
 > 数据：[`probes.json`](probes.json) · 摘要：[`summary.md`](summary.md)
 > 脚本：[`../../cli/probe.py`](../../cli/probe.py)
 
@@ -18,11 +18,11 @@
 - SIGINT 是否能退出、不挂死；
 - 两个并发 headless 调用是否都能完成。
 
-所有探针使用同一模型/thinking；goru 使用独立配置目录，niya/pi 使用 `--no-session` 和禁用可选扩展的干净参数。
+所有探针使用同一模型/thinking；mote 使用独立配置目录，niya/pi 使用 `--no-session` 和禁用可选扩展的干净参数。
 
 ## 2. 结果
 
-| Probe | goru | niya | pi |
+| Probe | mote | niya | pi |
 | --- | ---: | ---: | ---: |
 | version | ✅ 0.0s | ✅ 0.0s | ✅ 0.2s |
 | help | ✅ 0.0s | ✅ 0.0s | ✅ 0.4s |
@@ -34,14 +34,14 @@
 | sigint | ✅ 0.9s | ✅ 0.8s | ✅ 0.9s |
 | concurrent | ✅ 0.8s | ✅ 0.4s | ✅ 0.7s |
 
-总计：goru 9/9、niya 9/9、pi 8/9。
+总计：mote 9/9、niya 9/9、pi 8/9。
 
 ## 3. 关键发现
 
 ### 3.1 基础可用性：三家都合格
 
-- `--version` / `--help` 均 exit 0；帮助文本长度 goru 1,455、niya 4,706、pi 11,191 字符。
-- 未知参数均明确报错并返回非零：goru exit 2，niya/pi exit 1。
+- `--version` / `--help` 均 exit 0；帮助文本长度 mote 1,455、niya 4,706、pi 11,191 字符。
+- 未知参数均明确报错并返回非零：mote exit 2，niya/pi exit 1。
 - headless JSON 均可解析，简单 prompt 返回 `OK`。
 - 中文 prompt 均返回 `好的`，UTF-8 输入输出正常。
 - 18KB stdin 均被接受，返回 `DONE`，没有挂起。
@@ -50,7 +50,7 @@
 
 探针把模型设为 `deepseek-does-not-exist`，DeepSeek 返回 400。三家的行为：
 
-- **goru**：exit 1，stderr 包含完整 provider 错误；
+- **mote**：exit 1，stderr 包含完整 provider 错误；
 - **niya**：exit 1，stderr 包含 HTTP 400 和模型名；
 - **pi**：JSONL 里记录了 assistant `stopReason=error` 和 `errorMessage=400 ...`，但进程 **exit 0**。
 
@@ -62,17 +62,17 @@
 
 在 0.8s 时向进程组发送 SIGINT：
 
-- goru：exit 1，墙钟 0.85s；
+- mote：exit 1，墙钟 0.85s；
 - niya：exit -2（被 SIGINT 终止），0.82s；
 - pi：exit -2，0.86s。
 
-三家都没有挂死，也没有留下长时间运行的子进程。goru 的 exit 1 更像“被取消后按错误退出”，niya/pi 是默认信号退出；对 CI 来说都可接受，但 goru 可以进一步区分“用户取消”和“真实错误”的退出码。
+三家都没有挂死，也没有留下长时间运行的子进程。mote 的 exit 1 更像“被取消后按错误退出”，niya/pi 是默认信号退出；对 CI 来说都可接受，但 mote 可以进一步区分“用户取消”和“真实错误”的退出码。
 
 ### 3.4 并发：三家都能完成
 
 同一 agent 同时启动两个 headless 调用（独立工作区、同一 key）：
 
-- goru：两个都 exit 0，0.84s / 0.70s；
+- mote：两个都 exit 0，0.84s / 0.70s；
 - niya：0.39s / 0.38s；
 - pi：0.74s / 0.71s。
 
@@ -81,7 +81,7 @@
 ## 4. 对“CLI 可用性和稳定性”的结论
 
 - **niya**：本轮 9/9，错误退出码、Unicode、stdin、SIGINT、并发都符合自动化预期。
-- **goru**：9/9，但 SIGINT 以 exit 1 退出，且真实 coding 任务中复合命令审批会造成大量 denial；建议在 headless 模式提供更明确的“取消”退出码和自动审批路径。
+- **mote**：9/9，但 SIGINT 以 exit 1 退出，且真实 coding 任务中复合命令审批会造成大量 denial；建议在 headless 模式提供更明确的“取消”退出码和自动审批路径。
 - **pi**：8/9，唯一但重要的问题是**坏模型仍 exit 0**；用于 CI 时必须额外解析 JSONL 事件中的错误，不能只看退出码。
 
 ## 5. 局限与下一步

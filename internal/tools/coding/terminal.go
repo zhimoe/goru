@@ -10,9 +10,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/zhimoe/goru/internal/proc"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/tools"
+	"github.com/zhimoe/mote/internal/proc"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/tools"
 )
 
 // streamWriter drains both command pipes even after the display budget is spent.

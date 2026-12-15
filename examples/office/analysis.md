@@ -3,11 +3,11 @@
 在仓库根目录执行以下命令，虚拟环境放在工作区之外。
 
 ```sh
-uv venv /tmp/goru-office-venv
-uv pip install --python /tmp/goru-office-venv/bin/python -r examples/office/requirements.txt
+uv venv /tmp/mote-office-venv
+uv pip install --python /tmp/mote-office-venv/bin/python -r examples/office/requirements.txt
 ```
 
-将以下字段合并到用户配置。将 /repo 和 /workspace 替换为实际绝对路径。启动 TUI 和 serve 时都使用相同的 --workspace。只在信任的单工作区启用。工具仅接受工作区顶层、inputs 和 Goru 上传目录中的普通文件。
+将以下字段合并到用户配置。将 /repo 和 /workspace 替换为实际绝对路径。启动 TUI 和 serve 时都使用相同的 --workspace。只在信任的单工作区启用。工具仅接受工作区顶层、inputs 和 Mote 上传目录中的普通文件。
 
 ```json
 {
@@ -18,7 +18,7 @@ uv pip install --python /tmp/goru-office-venv/bin/python -r examples/office/requ
       "enabled": true,
       "required": true,
       "transport": "stdio",
-      "command": "/tmp/goru-office-venv/bin/python",
+      "command": "/tmp/mote-office-venv/bin/python",
       "args": ["/repo/examples/office/analysis_server.py", "/workspace"],
       "require_confirmation": true
     }
@@ -26,7 +26,7 @@ uv pip install --python /tmp/goru-office-venv/bin/python -r examples/office/requ
 }
 ```
 
-启动 Web 前设置固定的 `GORU_SERVE_TOKEN`，运行 `goru serve --files --workspace /workspace`。用 `GET /readyz` 检查必需的 MCP 是否能列出工具。用带 Bearer 令牌的 `GET /api/v1/doctor` 查看 `file_limits`。上述配置允许单个上传或发布文件最大 50 MiB，内置编辑与回退仍限 8 MiB。
+启动 Web 前设置固定的 `MOTE_SERVE_TOKEN`，运行 `mote serve --files --workspace /workspace`。用 `GET /readyz` 检查必需的 MCP 是否能列出工具。用带 Bearer 令牌的 `GET /api/v1/doctor` 查看 `file_limits`。上述配置允许单个上传或发布文件最大 50 MiB，内置编辑与回退仍限 8 MiB。
 
 例如，上传 sales.xlsx 或将它放在工作区根目录，然后要求 Agent 使用 file-analysis 技能，列出工作表，核对“销售”表的标题，从第 2 行开始汇总第 3 列并报告空值数。Web 中可以另请 Agent 写 Markdown 并发布下载。
 

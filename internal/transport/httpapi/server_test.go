@@ -15,10 +15,10 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/zhimoe/goru/internal/core/runtime"
-	"github.com/zhimoe/goru/internal/llm"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/store"
+	"github.com/zhimoe/mote/internal/core/runtime"
+	"github.com/zhimoe/mote/internal/llm"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/store"
 )
 
 type echoProvider struct{}
@@ -66,7 +66,7 @@ func TestHTTPAPISessionPromptWebUIAndAuth(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET / read body: %v", err)
 	}
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "GORU // WEB TERMINAL") {
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "MOTE // WEB TERMINAL") {
 		t.Fatalf("GET / unexpected response: status=%d body=%q", resp.StatusCode, snippet(body))
 	}
 
@@ -651,8 +651,8 @@ func TestSQLiteJobRecoveryAndReplay(t *testing.T) {
 func TestWorkerResumesOnlyUnclaimedJob(t *testing.T) {
 	ctx := t.Context()
 	ws := t.TempDir()
-	t.Setenv("GORU_DATA_DIR", t.TempDir())
-	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
+	t.Setenv("MOTE_DATA_DIR", t.TempDir())
+	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
 	open := func() *runtime.Runtime {
 		rt, err := runtime.New(ctx, runtime.Options{Workspace: ws, DisableMCP: true, CustomProvider: echoProvider{}})
 		if err != nil {

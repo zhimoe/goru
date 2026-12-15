@@ -42,14 +42,14 @@ def fmt(value: float, digits: int = 2) -> str:
 def prompt_tokens(record: dict) -> int:
     """Total prompt tokens under one cross-agent definition.
 
-    goru reports the OpenAI convention: input_tokens already includes cache
+    mote reports the OpenAI convention: input_tokens already includes cache
     reads. Pi-compatible agents (niya/pi) report uncached input only and put
     cached tokens in cache_read/cache_write. Newer records carry a normalized
     prompt_tokens field; the fallback handles results written before it existed.
     """
     if "prompt_tokens" in record:
         return int(record["prompt_tokens"])
-    if record.get("agent") == "goru":
+    if record.get("agent") == "mote":
         return int(record["input_tokens"])
     return (
         int(record["input_tokens"])

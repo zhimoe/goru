@@ -8,7 +8,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/zhimoe/goru/internal/tools"
+	"github.com/zhimoe/mote/internal/tools"
 )
 
 func TestWriteFileArgValidationAndBeforeImageErrors(t *testing.T) {

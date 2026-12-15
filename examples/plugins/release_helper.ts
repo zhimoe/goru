@@ -1,5 +1,5 @@
-// Example Goru TypeScript Plugin (native TS type stripping via MoeJS — no tsc needed!)
-// Copy to ~/.config/goru/plugins/ or <workspace>/.goru/plugins/ (then run `goru trust`).
+// Example Mote TypeScript Plugin (native TS type stripping via MoeJS — no tsc needed!)
+// Copy to ~/.config/mote/plugins/ or <workspace>/.mote/plugins/ (then run `mote trust`).
 
 interface BumpArgs {
   version: string;
@@ -23,7 +23,7 @@ function bumpSemver(version: string, part: "major" | "minor" | "patch"): string 
   return "v" + parts.slice(0, 3).join(".");
 }
 
-goru.registerTool({
+mote.registerTool({
   name: "semver_bump",
   description: "Compute the next semantic version (major|minor|patch) from a version string.",
   riskLevel: "read",
@@ -45,7 +45,7 @@ goru.registerTool({
   }
 });
 
-goru.registerCommand({
+mote.registerCommand({
   name: "release-check",
   description: "Show release readiness checklist",
   handler: function (ver: string) {

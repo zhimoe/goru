@@ -1,6 +1,6 @@
-# Goru 文档
+# Mote 文档
 
-首次运行请从[构建与登录](../README.md#quick-start)开始。在仓库根目录运行 `./bin/goru` 进入终端，或运行 `./bin/goru serve` 启动内嵌 Web。下文用 `goru` 表示已加入 PATH 的可执行文件。
+首次运行请从[构建与登录](../README.md#quick-start)开始。在仓库根目录运行 `./bin/mote` 进入终端，或运行 `./bin/mote serve` 启动内嵌 Web。下文用 `mote` 表示已加入 PATH 的可执行文件。
 
 ## 按任务查找
 
@@ -13,7 +13,7 @@
 | 启动服务、排队、接收事件或处理审批 | [Web Terminal 与 HTTP API](web-api.md) |
 | 排查服务不可用或请求延迟 | [探针](web-api.md#文件容量与服务探针) · [指标与请求关联](web-api.md#运行指标与请求关联) |
 | 分析 PDF 或表格、生成报告 | [只读分析示例](../examples/office/analysis.md) · [CSV 月结报告](web-api.md#文件与月结报告) |
-| 在应用中嵌入 Goru | [Go 与 Python SDK](sdk.md) |
+| 在应用中嵌入 Mote | [Go 与 Python SDK](sdk.md) |
 | 开发扩展或组合工具 | [JS/TS 插件](plugins.md) · [Codemode](codemode.md) |
 
 ## 设计与进度

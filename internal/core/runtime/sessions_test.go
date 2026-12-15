@@ -4,11 +4,11 @@ import (
 	"context"
 	"testing"
 
-	"github.com/zhimoe/goru/internal/config"
+	"github.com/zhimoe/mote/internal/config"
 )
 
 func TestSessionHelpers(t *testing.T) {
-	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
+	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
 	rt, err := New(t.Context(), Options{
 		Workspace: t.TempDir(), InMemoryStore: true, DisableMCP: true,
 		ApprovalMode: "ask", CustomProvider: &capturingProvider{},
@@ -42,7 +42,7 @@ func TestSessionHelpers(t *testing.T) {
 }
 
 func TestSessionModePersistence(t *testing.T) {
-	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
+	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
 	rt, err := New(t.Context(), Options{
 		Workspace: t.TempDir(), InMemoryStore: true, DisableMCP: true,
 		ApprovalMode: "ask", CustomProvider: &capturingProvider{},
@@ -75,7 +75,7 @@ func TestSessionModePersistence(t *testing.T) {
 }
 
 func TestAgentListingAndAuthorization(t *testing.T) {
-	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
+	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
 	rt, err := New(t.Context(), Options{
 		Workspace: t.TempDir(), InMemoryStore: true, DisableMCP: true,
 		ApprovalMode: "ask", CustomProvider: &capturingProvider{},
@@ -120,7 +120,7 @@ func TestAgentListingAndAuthorization(t *testing.T) {
 }
 
 func TestLogoutProviderSwitchesSession(t *testing.T) {
-	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
+	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
 	t.Setenv("DEEPSEEK_API_KEY", "")
 	t.Setenv("OPENAI_API_KEY", "")
 	if err := config.SaveCredentials(&config.Credentials{
@@ -166,8 +166,8 @@ func TestLogoutProviderSwitchesSession(t *testing.T) {
 
 func TestModeFailureDoesNotChangePolicy(t *testing.T) {
 	for _, memory := range []bool{true, false} {
-		t.Setenv("GORU_CONFIG_DIR", t.TempDir())
-		t.Setenv("GORU_DATA_DIR", t.TempDir())
+		t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
+		t.Setenv("MOTE_DATA_DIR", t.TempDir())
 		rt, err := New(t.Context(), Options{Workspace: t.TempDir(), InMemoryStore: memory, DisableMCP: true, ApprovalMode: "ask", CustomProvider: &capturingProvider{}})
 		if err != nil {
 			t.Fatal(err)

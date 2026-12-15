@@ -18,12 +18,12 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	xansi "github.com/charmbracelet/x/ansi"
-	"github.com/zhimoe/goru/internal/config"
-	"github.com/zhimoe/goru/internal/core/engine"
-	"github.com/zhimoe/goru/internal/core/runtime"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/security"
-	"github.com/zhimoe/goru/internal/tools"
+	"github.com/zhimoe/mote/internal/config"
+	"github.com/zhimoe/mote/internal/core/engine"
+	"github.com/zhimoe/mote/internal/core/runtime"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/security"
+	"github.com/zhimoe/mote/internal/tools"
 )
 
 const defaultInputPlaceholder = "Ask anything · /login · /help · !shell · Ctrl+J newline"
@@ -105,7 +105,7 @@ var slashCommands = []slashCommand{
 	{"doctor", "", "Show provider, sandbox, tools, and MCP status"},
 	{"reload", "", "Reload skills, plugins, MCP, and instructions"},
 	{"help", "", "Show commands and shortcuts"},
-	{"quit", "", "Exit goru"},
+	{"quit", "", "Exit mote"},
 }
 
 type model struct {
@@ -765,7 +765,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.err != nil {
 			// OSC52 is the fallback when the native clipboard is unavailable
-			// (for example over SSH or with GORU_NO_NATIVE_CLIPBOARD).
+			// (for example over SSH or with MOTE_NO_NATIVE_CLIPBOARD).
 			return m, tea.Batch(tea.SetClipboard(msg.text), m.showToast(fmt.Sprintf("Copied %d chars via OSC52", msg.chars), false))
 		}
 		return m, m.showToast(copyNotice(msg), false)
@@ -1905,7 +1905,7 @@ func helpLines(width int) []string {
 			{"/clear", "Clear the transcript"},
 			{"/compact", "Summarize older turns to free context"},
 			{"/fork [title]", "Fork this session"},
-			{"/quit", "Exit goru"},
+			{"/quit", "Exit mote"},
 		}},
 		{"Model", [][2]string{
 			{"/login", "Connect DeepSeek, OpenAI, or an OpenAI-compatible endpoint"},
@@ -1995,7 +1995,7 @@ func (m *model) View() tea.View {
 		}
 		v := tea.NewView(strings.Join(lines, "\n"))
 		v.AltScreen = true
-		v.WindowTitle = "goru · login"
+		v.WindowTitle = "mote · login"
 		v.MouseMode = tea.MouseModeNone
 		if theme.colorsOn {
 			v.BackgroundColor = lipgloss.Color(theme.background)
@@ -2006,7 +2006,7 @@ func (m *model) View() tea.View {
 	if m.picker != nil {
 		v := tea.NewView(m.pickerView(m.width, m.height))
 		v.AltScreen = true
-		v.WindowTitle = "goru · " + m.picker.title
+		v.WindowTitle = "mote · " + m.picker.title
 		v.MouseMode = tea.MouseModeNone
 		if theme.colorsOn {
 			v.BackgroundColor = lipgloss.Color(theme.background)
@@ -2061,7 +2061,7 @@ func (m *model) View() tea.View {
 
 	v := tea.NewView(strings.Join(all, "\n"))
 	v.AltScreen = true
-	v.WindowTitle = "goru"
+	v.WindowTitle = "mote"
 	if !modalActive {
 		v.MouseMode = tea.MouseModeCellMotion
 	}
@@ -2244,7 +2244,7 @@ func (m *model) footerLine(width int) string {
 	prov, modelName := m.rt.Engine.SessionModel(m.sessionID)
 	prof := m.rt.Config.Profiles[prov]
 	branch := m.refreshGitBranch(false)
-	left := brandStyle.Render("◈ goru")
+	left := brandStyle.Render("◈ mote")
 	if ws := shortenPath(m.rt.Config.Workspace, max(12, width/4)); ws != "" {
 		left += mutedStyle.Render(" · " + ws)
 		if branch != "" {

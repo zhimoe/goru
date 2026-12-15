@@ -3,7 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json/v2"
-	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/mote/internal/protocol"
 	"slices"
 )
 

@@ -11,7 +11,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/mote/internal/protocol"
 )
 
 // AnthropicProvider implements streaming Anthropic Messages API (/v1/messages).

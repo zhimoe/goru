@@ -1,18 +1,18 @@
-# Goru
+# Mote
 
-Goru is a Go agent runtime for terminal coding and web applications. Use it to edit a repository, review a delegated change, or analyze files in a browser. The terminal, server, editor integrations and SDKs share the same tools, approval rules and session engine.
+Mote is a Go agent runtime for terminal coding and web applications. Use it to edit a repository, review a delegated change, or analyze files in a browser. The terminal, server, editor integrations and SDKs share the same tools, approval rules and session engine.
 
 [Documentation · 中文文档](docs/README.md) · [Configuration](docs/configuration.md) · [HTTP API](docs/web-api.md) · [Roadmap](docs/runtime-roadmap.md)
 
 ## Quick start
 
-Build from the repository root with Go 1.27 or later. Goru supports DeepSeek, OpenAI, Anthropic and OpenAI-compatible endpoints.
+Build from the repository root with Go 1.27 or later. Mote supports DeepSeek, OpenAI, Anthropic and OpenAI-compatible endpoints.
 
 ```sh
-go build -o bin/goru ./cmd/goru
-./bin/goru login
-./bin/goru doctor
-./bin/goru
+go build -o bin/mote ./cmd/mote
+./bin/mote login
+./bin/mote doctor
+./bin/mote
 ```
 
 The current directory becomes the workspace. For a first task, enter `Summarize @README.md`. Use `/plan <task>` for a read-only plan, `/plan approve` to start work, and `/changes` to inspect edits. Use `/resume` to reopen a session.
@@ -26,15 +26,15 @@ Shell, Git, browser and stdio MCP commands require a working OS sandbox by defau
 | Work interactively | [TUI commands](docs/tui-commands.md) cover attachments, approvals, interactive terminals and rewind. |
 | Automate a task | [CLI guide](docs/cli.md) covers text, JSON, JSONL and schema validation. |
 | Delegate a change | [Subagents](docs/agents.md) explains worktrees, budgets and explicit merges. |
-| Connect an editor | Run `./bin/goru acp` for ACP or `./bin/goru rpc` for JSON-RPC over stdio. |
-| Embed Goru | Use the [Go and Python SDKs](docs/sdk.md) or the [HTTP API](docs/web-api.md) with SSE or WebSocket. |
+| Connect an editor | Run `./bin/mote acp` for ACP or `./bin/mote rpc` for JSON-RPC over stdio. |
+| Embed Mote | Use the [Go and Python SDKs](docs/sdk.md) or the [HTTP API](docs/web-api.md) with SSE or WebSocket. |
 | Add tools | Write a [JS/TS plugin](docs/plugins.md), use [Codemode](docs/codemode.md), or connect an [MCP server](examples/office/analysis.md). |
 
 ## Run a script
 
 ```sh
-./bin/goru -p "Summarize @README.md" --output-format json
-./bin/goru -p "List the main packages" --output-format stream-json
+./bin/mote -p "Summarize @README.md" --output-format json
+./bin/mote -p "List the main packages" --output-format stream-json
 ```
 
 One-shot commands support synchronous delegation. In the TUI, writable background agents start from committed `HEAD` in a detached worktree at a Git root. Review with `/agents diff <id>` before merging. Shell and external tool effects are outside file rewind coverage.
@@ -42,12 +42,12 @@ One-shot commands support synchronous delegation. In the TUI, writable backgroun
 ## Start Web Terminal
 
 ```sh
-./bin/goru serve --port 4096
+./bin/mote serve --port 4096
 ```
 
-Open [localhost](http://127.0.0.1:4096). To build the standalone server, run `go build -o bin/goru-server ./cmd/goru-server`.
+Open [localhost](http://127.0.0.1:4096). To build the standalone server, run `go build -o bin/mote-server ./cmd/mote-server`.
 
-**Use one instance per trusted workspace.** Sessions share files and credentials. A service token grants access to all sessions on that instance. Keep secrets outside the workspace. For uploads and downloads, configure a fixed `GORU_SERVE_TOKEN` and start with `--files`. See the [file API](docs/web-api.md#文件与月结报告) and [CSV, XLSX and PDF example](examples/office/analysis.md).
+**Use one instance per trusted workspace.** Sessions share files and credentials. A service token grants access to all sessions on that instance. Keep secrets outside the workspace. For uploads and downloads, configure a fixed `MOTE_SERVE_TOKEN` and start with `--files`. See the [file API](docs/web-api.md#文件与月结报告) and [CSV, XLSX and PDF example](examples/office/analysis.md).
 
 ## Development
 

@@ -1,8 +1,8 @@
 # Cross-agent evaluation kit
 
-> The dated reports describe the binaries used in each run. Record the revision and CLI version for new runs. The [interactive workflows](../docs/tui-commands.md) require separate checks because one-shot Goru commands support synchronous delegation only.
+> The dated reports describe the binaries used in each run. Record the revision and CLI version for new runs. The [interactive workflows](../docs/tui-commands.md) require separate checks because one-shot Mote commands support synchronous delegation only.
 
-Compare **goru**, **niya**, and **pi** as terminal coding agents under the same
+Compare **mote**, **niya**, and **pi** as terminal coding agents under the same
 model (`deepseek/deepseek-flash`, thinking=high).
 
 - Full methodology: [`PLAN.md`](PLAN.md)
@@ -22,10 +22,10 @@ model (`deepseek/deepseek-flash`, thinking=high).
 python3 eval/harness/run_eval.py --list
 
 # Run every task once against all three CLIs
-python3 eval/harness/run_eval.py --tasks all --agents goru,niya,pi --runs 1
+python3 eval/harness/run_eval.py --tasks all --agents mote,niya,pi --runs 1
 
 # Run one task against one CLI, keeping the temp workspace for inspection
-python3 eval/harness/run_eval.py --tasks 01-bugfix-single --agents goru --keep
+python3 eval/harness/run_eval.py --tasks 01-bugfix-single --agents mote --keep
 
 # Run the harder task set (algorithm, 2.1MB log, multi-file feature, mutation tests)
 python3 eval/harness/run_eval.py --tasks hard-01-scheduler,hard-02-log-triage,hard-03-multifile-feature,hard-04-mutation-tests --runs 3
@@ -44,13 +44,13 @@ eval/results/<timestamp>/
 ```
 
 Key `results.json` fields: `success` (exit 0 + parsed output + check pass),
-`wall_sec`, `turns`, `tool_calls`, `input_tokens` (native semantics: goru
+`wall_sec`, `turns`, `tool_calls`, `input_tokens` (native semantics: mote
 includes cache reads; niya/pi exclude them), `output_tokens`,
 `cache_read_tokens`, `cache_write_tokens`, `prompt_tokens`, `cost_usd`,
 `check.detail`, `tool_errors` (denied/error calls), `final_text`,
 `config_isolated`, `git_repo`.
 
-`prompt_tokens` is the normalized cross-agent total: goru uses `input_tokens`
+`prompt_tokens` is the normalized cross-agent total: mote uses `input_tokens`
 (OpenAI convention, cache included); niya/pi use `input_tokens +
 cache_read_tokens + cache_write_tokens` (Pi convention, cache excluded).
 `analyze.py` uses this field so token comparisons share one unit. Do not compare
@@ -62,7 +62,7 @@ Aggregate pass@k, medians and failure lists with:
 python3 eval/harness/analyze.py eval/results/<timestamp>
 ```
 
-Binary overrides: `GORU_BIN`, `NIYA_BIN`, `PI_BIN`.
+Binary overrides: `MOTE_BIN`, `NIYA_BIN`, `PI_BIN`.
 
 ## How a task works
 
@@ -97,10 +97,10 @@ agent is told not to modify by comparing SHA-256 hashes against `fixture/`.
 
 ## Notes on fairness
 
-- goru runs with a temporary `GORU_CONFIG_DIR` that contains only
+- mote runs with a temporary `MOTE_CONFIG_DIR` that contains only
   `credentials.json`, so user-level skills/plugins/MCP do not affect the core
-  track. Pass `--goru-user-config` to measure the real user configuration.
-- Capability track runs with permissive approvals (`goru --approval yolo`,
+  track. Pass `--mote-user-config` to measure the real user configuration.
+- Capability track runs with permissive approvals (`mote --approval yolo`,
   `niya --yolo`); pi has no built-in permission layer.
 - Optional MCP/skills/extensions are disabled in the core track. Test them in a
   separate extension track.
@@ -108,10 +108,10 @@ agent is told not to modify by comparing SHA-256 hashes against `fixture/`.
   cross-check with token counts and published prices. Prompt tokens in the
   result table are cumulative across turns; measure a trivial one-shot prompt
   separately if you need the base system-prompt/tool-schema overhead.
-  Cache hit rate is a first-class efficiency metric: goru and niya/pi report
+  Cache hit rate is a first-class efficiency metric: mote and niya/pi report
   native token fields differently, and DeepSeek prices cache reads far below
   uncached input.
-- goru's headless approval rules deliberately ask for compound shell commands
+- mote's headless approval rules deliberately ask for compound shell commands
   even under `--approval yolo`. In a `-p` run there is no approval handler, so
   such calls are denied. This is a security/usability tradeoff, not a model
   failure; use the planned RPC ceiling track to separate the two.

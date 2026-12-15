@@ -14,11 +14,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zhimoe/goru/internal/core/runtime"
-	"github.com/zhimoe/goru/internal/core/sessionbus"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/store"
-	"github.com/zhimoe/goru/internal/version"
+	"github.com/zhimoe/mote/internal/core/runtime"
+	"github.com/zhimoe/mote/internal/core/sessionbus"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/store"
+	"github.com/zhimoe/mote/internal/version"
 )
 
 //go:embed webui.html
@@ -42,7 +42,7 @@ type socketTicket struct {
 	expiresAt time.Time
 }
 
-// Server exposes the Goru Agent Kernel over HTTP + SSE + WebSocket and serves the embedded Web Terminal UI.
+// Server exposes the Mote Agent Kernel over HTTP + SSE + WebSocket and serves the embedded Web Terminal UI.
 type Server struct {
 	metrics     serverMetrics
 	logger      *slog.Logger

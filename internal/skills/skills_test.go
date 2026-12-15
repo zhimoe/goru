@@ -6,14 +6,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zhimoe/goru/internal/tools"
+	"github.com/zhimoe/mote/internal/tools"
 )
 
 func TestWorkspaceSkillTrustAndResources(t *testing.T) {
 	configDir := t.TempDir()
-	t.Setenv("GORU_CONFIG_DIR", configDir)
+	t.Setenv("MOTE_CONFIG_DIR", configDir)
 	workspace := t.TempDir()
-	skillDir := filepath.Join(workspace, ".goru", "skills", "review-office-report")
+	skillDir := filepath.Join(workspace, ".mote", "skills", "review-office-report")
 	write := func(path, content string) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)

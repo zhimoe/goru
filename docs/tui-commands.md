@@ -1,6 +1,6 @@
-# Goru TUI 命令与附件
+# Mote TUI 命令与附件
 
-本文档对应 `goru` 交互式 TUI。命令只在单行输入以 `/` 开头时触发；`@path` 和图片附件会随下一次普通 prompt 发送。
+本文档对应 `mote` 交互式 TUI。命令只在单行输入以 `/` 开头时触发；`@path` 和图片附件会随下一次普通 prompt 发送。
 
 ## 权限模式
 
@@ -11,9 +11,9 @@
 | `plan` | 只读硬边界：写和执行直接拒绝。`/plan` 和 `/review` 使用。 |
 | `yolo` | 跳过审批，但危险命令、显式 deny、protected path 仍然拦截。 |
 
-不保留别名：`auto-edit`、`read-only`、`full-auto` 会报 invalid mode。模式随会话保存。用 `goru tui --session ID` 启动会加载当前分支。显式传入 `--approval` 会更新该会话模式，已处于 plan 的会话需先用 `/plan off` 退出。计划草稿与之前的权限模式只在当前视图保留，重新打开计划会话后退出回到 ask。
+不保留别名：`auto-edit`、`read-only`、`full-auto` 会报 invalid mode。模式随会话保存。用 `mote tui --session ID` 启动会加载当前分支。显式传入 `--approval` 会更新该会话模式，已处于 plan 的会话需先用 `/plan off` 退出。计划草稿与之前的权限模式只在当前视图保留，重新打开计划会话后退出回到 ask。
 
-`goru -p --session ID --approval plan "检查改动"` 对已有会话只覆盖本轮，下一轮恢复保存的模式。已保存的 plan 不能通过单轮参数放宽。新建会话以启动模式为初始值。
+`mote -p --session ID --approval plan "检查改动"` 对已有会话只覆盖本轮，下一轮恢复保存的模式。已保存的 plan 不能通过单轮参数放宽。新建会话以启动模式为初始值。
 
 ## 会话与工作区
 
@@ -58,7 +58,7 @@
 | `/agents steer <id> <指令>` | 纠正运行中的代理，在下一步边界注入指令。 |
 | `/agents stop <id>` | 请求停止正在运行或等待回答的代理。 |
 | `/search <query>` | 搜索当前 active branch；结果用 picker 展示。 |
-| `/export [path]` | 导出当前 branch 为 `.md`、`.jsonl` 或 `.html`；默认 `goru-session-<id8>.md`。 |
+| `/export [path]` | 导出当前 branch 为 `.md`、`.jsonl` 或 `.html`；默认 `mote-session-<id8>.md`。 |
 
 ## 本地修改与回退
 
@@ -85,7 +85,7 @@
 
 模型通过 `spawn_agent` 默认同步委派。指定 `background=true` 会返回子会话 ID。模型可以调用 `list_agents`、`wait_agent`、`answer_agent`、`send_agent` 和 `cancel_agent`。模型的等待参数 `timeout_ms` 使用毫秒，默认 30000，范围 0–120000。0 表示立即查询。模型答复和取消按写操作审批。后台代理不能使用父轮次的用户交互回调，需要用户审批的操作会被拒绝。
 
-后台费用记录在子会话，同一根轮次共享费用上限和并发名额。删除空闲父会话会取消并等待后台后代，关闭关联浏览器和 shell，保留子会话历史和独立 fork。退出 Goru 会取消并等待后台代理。`-p`、`run` 和 `exec` 单次调用只支持同步委派。
+后台费用记录在子会话，同一根轮次共享费用上限和并发名额。删除空闲父会话会取消并等待后台后代，关闭关联浏览器和 shell，保留子会话历史和独立 fork。退出 Mote 会取消并等待后台代理。`-p`、`run` 和 `exec` 单次调用只支持同步委派。
 
 正常完成显示 `completed`，失败显示 `failed`，取消显示 `cancelled`，没有终态记录时显示 `interrupted`。费用或步数耗尽时显示 `cost_limit` 或 `max_turns`。重启后可读取 SQLite 已保存的最终报告。待答问题和原始授权范围只在进程内有效，重启后请重新委派。
 
@@ -115,6 +115,6 @@
 ## Windows/CMD
 
 - 启动时保存并设置 console code page 65001，退出时恢复。
-- 推荐 Windows Terminal；CMD 下使用 `goru --version`、`goru doctor` 等 smoke 检查。
+- 推荐 Windows Terminal；CMD 下使用 `mote --version`、`mote doctor` 等 smoke 检查。
 - 原生 OS sandbox 不可用；默认配置会拒绝依赖沙箱的命令。在可信环境中可用 `sandbox.require=false` 允许后端缺失时降级，或用 `sandbox.mode="off"` 关闭隔离。
 - CI 运行 `scripts/test-windows.ps1`，覆盖 `--help`、`run --help`、`doctor --json`、`cmd.exe` 启动和 `--prompt` 拒绝路径。

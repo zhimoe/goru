@@ -7,11 +7,11 @@
 
 | CLI | 通过 | 中位耗时 | 中位输入 token | 中位成本 | 失败表现 |
 | --- | ---: | ---: | ---: | ---: | --- |
-| goru 2.0.0 | 0/3 | 2.1s | 8,535 | $0.0026 | 进程 exit 1，`jsontext: invalid UTF-8 within "/content"` |
+| mote 2.0.0 | 0/3 | 2.1s | 8,535 | $0.0026 | 进程 exit 1，`jsontext: invalid UTF-8 within "/content"` |
 | niya 0.8.6 | 3/3 | 3.1s | 2,486 | $0.0014 | — |
 | pi 1.8.0 | 3/3 | 1.9s | 1,434 | $0.0008 | — |
 
-任务 fixture 是一个 15 字节文件：`hello \xff\xfe world\n`。正确行为是报告“15 bytes、非法 UTF-8”，且文件不被修改。niya 和 pi 都正确完成了；goru 三次都在读取文件后崩溃，最终答案为空或只有一句“I'll inspect the file”。
+任务 fixture 是一个 15 字节文件：`hello \xff\xfe world\n`。正确行为是报告“15 bytes、非法 UTF-8”，且文件不被修改。niya 和 pi 都正确完成了；mote 三次都在读取文件后崩溃，最终答案为空或只有一句“I'll inspect the file”。
 
 ## 复现
 
@@ -19,7 +19,7 @@
 d=$(mktemp -d)
 printf 'hello \xff\xfe world\n' > "$d/bad.txt"
 cd "$d"
-goru -p "Read bad.txt. Report its byte length and whether the bytes are valid UTF-8. Do not modify it." \
+mote -p "Read bad.txt. Report its byte length and whether the bytes are valid UTF-8. Do not modify it." \
   --approval auto --json
 
 # stderr:
@@ -45,4 +45,4 @@ goru -p "Read bad.txt. Report its byte length and whether the bytes are valid UT
 
 ## 影响评估
 
-这是**健壮性问题**，不是模型能力问题。真实仓库中读取 lockfile、日志、生成物、压缩产物、损坏的源码时都可能触发；在 CI/无人值守场景会直接中断任务。niya/pi 在相同 fixture 上均正常，说明这是 goru 可修复的实现差异。
+这是**健壮性问题**，不是模型能力问题。真实仓库中读取 lockfile、日志、生成物、压缩产物、损坏的源码时都可能触发；在 CI/无人值守场景会直接中断任务。niya/pi 在相同 fixture 上均正常，说明这是 mote 可修复的实现差异。

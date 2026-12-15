@@ -13,7 +13,7 @@ set GOOS=windows
 set GOARCH=amd64
 if not exist dist mkdir dist
 
-go build -trimpath -o dist\goru-windows-amd64.exe .\cmd\goru
+go build -trimpath -o dist\mote-windows-amd64.exe .\cmd\mote
 if errorlevel 1 exit /b 1
 
-echo Built dist\goru-windows-amd64.exe
+echo Built dist\mote-windows-amd64.exe

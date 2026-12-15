@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/zhimoe/goru/internal/core/engine"
+	"github.com/zhimoe/mote/internal/core/engine"
 )
 
 // Only immutable delegation constraints survive a turn. Never retain the

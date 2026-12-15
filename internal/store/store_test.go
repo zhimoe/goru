@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/mote/internal/protocol"
 )
 
 func runStoreSuite(t *testing.T, st Store) {

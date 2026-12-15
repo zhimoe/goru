@@ -7,8 +7,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/zhimoe/goru/internal/sandbox"
-	"github.com/zhimoe/goru/internal/workspace"
+	"github.com/zhimoe/mote/internal/sandbox"
+	"github.com/zhimoe/mote/internal/workspace"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,11 +17,11 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/zhimoe/goru/internal/config"
-	"github.com/zhimoe/goru/internal/proc"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/tools"
-	"github.com/zhimoe/goru/internal/tools/web"
+	"github.com/zhimoe/mote/internal/config"
+	"github.com/zhimoe/mote/internal/proc"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/tools"
+	"github.com/zhimoe/mote/internal/tools/web"
 )
 
 // Available checks whether the configured agent-browser binary is on PATH.
@@ -53,7 +53,7 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, ws string, allowPr
 				"url":     map[string]any{"type": "string", "description": "Target URL (for action=open)"},
 				"ref":     map[string]any{"type": "string", "description": "Element ref like @e1 or CSS selector (for click/fill/type/get_text)"},
 				"value":   map[string]any{"type": "string", "description": "Text, key, JS expression, file path, or wait ms"},
-				"session": map[string]any{"type": "string", "description": "Optional browser label within the current Goru session"},
+				"session": map[string]any{"type": "string", "description": "Optional browser label within the current Mote session"},
 				"full":    map[string]any{"type": "boolean", "description": "Full page screenshot or full snapshot"},
 			},
 			"required": []string{"action"},
@@ -79,7 +79,7 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, ws string, allowPr
 
 			sid := sessionID(ctx)
 			if sid == "" {
-				return "", fmt.Errorf("browser requires an active Goru session")
+				return "", fmt.Errorf("browser requires an active Mote session")
 			}
 			name := browserSessionName(namespace, sid, sess)
 			cmdArgs := []string{"--session", name}
@@ -128,7 +128,7 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, ws string, allowPr
 					return "", fmt.Errorf("expected a local .png path")
 				}
 				screenshot = val
-				dir, err := os.MkdirTemp(ws, ".goru-screen-")
+				dir, err := os.MkdirTemp(ws, ".mote-screen-")
 				if err != nil {
 					return "", err
 				}
@@ -278,5 +278,5 @@ func (m *Manager) CloseSession(id string) error {
 func browserSessionName(runtimeID, sessionID, label string) string {
 	key := fmt.Sprintf("%q/%q/%q", runtimeID, sessionID, label)
 	hash := sha256.Sum256([]byte(key))
-	return "goru-" + hex.EncodeToString(hash[:16])
+	return "mote-" + hex.EncodeToString(hash[:16])
 }

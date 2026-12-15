@@ -7,7 +7,7 @@ import (
 )
 
 func TestRunBackgroundCommandPolicy(t *testing.T) {
-	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
+	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
 	rt, err := New(t.Context(), Options{
 		Workspace: t.TempDir(), InMemoryStore: true, DisableMCP: true,
 		// This fixture exercises approval decisions. TestNativeBoundary

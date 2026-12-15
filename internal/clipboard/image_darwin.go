@@ -35,7 +35,7 @@ func Read(ctx context.Context) (Image, error) {
 }
 
 func appleScriptImage(ctx context.Context) (string, error) {
-	f, err := os.CreateTemp("", "goru-clipboard-*.png")
+	f, err := os.CreateTemp("", "mote-clipboard-*.png")
 	if err != nil {
 		return "", err
 	}

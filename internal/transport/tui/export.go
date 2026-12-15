@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/workspace"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/workspace"
 )
 
 func (m *model) cmdExport(arg string) {
@@ -30,7 +30,7 @@ func (m *model) cmdExport(arg string) {
 	}
 	path := strings.TrimSpace(arg)
 	if path == "" {
-		path = fmt.Sprintf("goru-session-%s.md", shortID(m.sessionID))
+		path = fmt.Sprintf("mote-session-%s.md", shortID(m.sessionID))
 	}
 	if strings.ContainsAny(path, "\x00\r\n") {
 		m.appendError("invalid export path")
@@ -81,7 +81,7 @@ func (m *model) cmdExport(arg string) {
 
 func exportMarkdown(sess protocol.Session, msgs []protocol.Message) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Goru session: %s\n\n", sessionTitle(sess.Title))
+	fmt.Fprintf(&b, "# Mote session: %s\n\n", sessionTitle(sess.Title))
 	fmt.Fprintf(&b, "- Session: `%s`\n- Provider: `%s`\n- Model: `%s`\n- Exported: %s\n\n", sess.ID, sess.Provider, sess.Model, time.Now().UTC().Format(time.RFC3339))
 	for _, msg := range msgs {
 		switch msg.Role {
@@ -134,7 +134,7 @@ func exportHTML(sess protocol.Session, msgs []protocol.Message) string {
 	b.WriteString("<!doctype html><html><head><meta charset=\"utf-8\"><title>")
 	b.WriteString(html.EscapeString(sessionTitle(sess.Title)))
 	b.WriteString("</title><style>body{font:15px/1.5 system-ui,sans-serif;max-width:900px;margin:40px auto;padding:0 16px}pre{white-space:pre-wrap;background:#f4f4f4;padding:12px;border-radius:8px}.user{color:#075}.assistant{color:#123}</style></head><body>")
-	fmt.Fprintf(&b, "<h1>Goru session: %s</h1><p><code>%s</code> · %s/%s</p>", html.EscapeString(sessionTitle(sess.Title)), html.EscapeString(sess.ID), html.EscapeString(sess.Provider), html.EscapeString(sess.Model))
+	fmt.Fprintf(&b, "<h1>Mote session: %s</h1><p><code>%s</code> · %s/%s</p>", html.EscapeString(sessionTitle(sess.Title)), html.EscapeString(sess.ID), html.EscapeString(sess.Provider), html.EscapeString(sess.Model))
 	for _, msg := range msgs {
 		class := "user"
 		switch msg.Role {

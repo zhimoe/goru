@@ -12,10 +12,10 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/zhimoe/goru/internal/config"
-	"github.com/zhimoe/goru/internal/core/engine"
-	"github.com/zhimoe/goru/internal/core/runtime"
-	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/mote/internal/config"
+	"github.com/zhimoe/mote/internal/core/engine"
+	"github.com/zhimoe/mote/internal/core/runtime"
+	"github.com/zhimoe/mote/internal/protocol"
 	"golang.org/x/term"
 )
 
@@ -251,7 +251,7 @@ func atomicWriteFile(path string, data []byte) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".goru-out-*")
+	tmp, err := os.CreateTemp(dir, ".mote-out-*")
 	if err != nil {
 		return err
 	}

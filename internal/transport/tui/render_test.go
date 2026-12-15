@@ -9,14 +9,14 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	xansi "github.com/charmbracelet/x/ansi"
-	"github.com/zhimoe/goru/internal/config"
-	"github.com/zhimoe/goru/internal/core/runtime"
-	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/mote/internal/config"
+	"github.com/zhimoe/mote/internal/core/runtime"
+	"github.com/zhimoe/mote/internal/protocol"
 )
 
 func newTestModel(t *testing.T, envKey string) (*model, *runtime.Runtime) {
 	t.Helper()
-	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
+	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
 	if envKey == "" {
 		t.Setenv("DEEPSEEK_API_KEY", "")
 	} else {
@@ -68,7 +68,7 @@ func TestModelViewFitsAndShowsBanner(t *testing.T) {
 	lines := assertFrameWidth(t, m)
 	plain := xansi.Strip(strings.Join(lines, "\n"))
 	for _, want := range []string{
-		"◈ goru", "v2.0.2", "Model", "deepseek/deepseek-flash", "Resources", "Shortcuts",
+		"◈ mote", "v2.0.2", "Model", "deepseek/deepseek-flash", "Resources", "Shortcuts",
 		"/help · /login", "Ask anything", "fixture-key",
 	} {
 		if want == "fixture-key" {

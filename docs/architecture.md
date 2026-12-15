@@ -1,4 +1,4 @@
-# Goru 双模 Agent 架构与能力清单
+# Mote 双模 Agent 架构与能力清单
 
 面向两个工作场景。Coding 用户要能读仓库、局部修改、运行验证、查看差异并回退。Cloud Web 用户要能上传业务材料、调研、分析、生成可验证的文档，在断线后取回结果。两者共享执行循环、模型、审批、追踪与会话。当前服务部署边界为**一个实例、一个受信任工作区**。场景名称描述产品目标，当前无独立的租户或模式隔离保证。
 
@@ -6,8 +6,8 @@
 
 | 层 | 位置 | 职责 |
 |---|---|---|
-| 入口 | cmd/goru、cmd/goru-server、internal/cli、internal/transport | TUI、headless、ACP、JSON-RPC、HTTP、SSE、同源 WebSocket 和嵌入式 Web Terminal |
-| 嵌入 | pkg/goru、sdk/python | Go SDK、Python 同步与异步 HTTP 客户端、子进程 RPC 客户端 |
+| 入口 | cmd/mote、cmd/mote-server、internal/cli、internal/transport | TUI、headless、ACP、JSON-RPC、HTTP、SSE、同源 WebSocket 和嵌入式 Web Terminal |
+| 嵌入 | pkg/mote、sdk/python | Go SDK、Python 同步与异步 HTTP 客户端、子进程 RPC 客户端 |
 | 组装 | internal/core/runtime | 解析配置、装配工具和扩展、管理模型与子 Agent |
 | 执行 | internal/core/engine、internal/llm | 多步调用、策略判断、审批、上下文、追踪与回退 |
 | 能力 | internal/tools、internal/mcp、internal/plugins、internal/skills | 本地工具、远程工具、MoeJS 扩展、按需技能 |

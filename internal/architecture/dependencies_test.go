@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-const modulePrefix = "github.com/zhimoe/goru/"
+const modulePrefix = "github.com/zhimoe/mote/"
 
 func collectPackageImports(t *testing.T, dir string) map[string][]string {
 	t.Helper()

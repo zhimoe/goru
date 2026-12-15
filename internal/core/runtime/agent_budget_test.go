@@ -8,9 +8,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/zhimoe/goru/internal/core/engine"
-	"github.com/zhimoe/goru/internal/llm"
-	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/mote/internal/core/engine"
+	"github.com/zhimoe/mote/internal/llm"
+	"github.com/zhimoe/mote/internal/protocol"
 )
 
 type budgetProvider struct {
@@ -36,8 +36,8 @@ func (p *budgetProvider) Stream(ctx context.Context, r llm.Request, _ func(llm.D
 
 func TestSharedBackgroundBudget(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("GORU_DATA_DIR", t.TempDir())
-	t.Setenv("GORU_CONFIG_DIR", dir)
+	t.Setenv("MOTE_DATA_DIR", t.TempDir())
+	t.Setenv("MOTE_CONFIG_DIR", dir)
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"agent":{"max_cost_usd":2}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestSharedBackgroundBudget(t *testing.T) {
 
 func TestParallelAgentLimit(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("GORU_CONFIG_DIR", dir)
+	t.Setenv("MOTE_CONFIG_DIR", dir)
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"agent":{"max_parallel_agents":1}}`), 0600); err != nil {
 		t.Fatal(err)
 	}

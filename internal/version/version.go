@@ -1,5 +1,5 @@
 // Package version holds the product version shared by every entry point.
 package version
 
-// Version is the Goru release version.
+// Version is the Mote release version.
 const Version = "2.0.2"

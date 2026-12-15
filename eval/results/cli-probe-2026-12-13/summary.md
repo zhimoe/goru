@@ -2,7 +2,7 @@
 
 Generated: 2026-12-13T15:22:02.821263+00:00
 
-| Probe | goru | niya | pi |
+| Probe | mote | niya | pi |
 | --- | ---: | ---: | ---: |
 | version | ✅ 0.0s | ✅ 0.0s | ✅ 0.2s |
 | help | ✅ 0.0s | ✅ 0.0s | ✅ 0.4s |
@@ -16,15 +16,15 @@ Generated: 2026-12-13T15:22:02.821263+00:00
 
 ## Details
 
-- **goru / version**: PASS — goru 2.0.0
-- **goru / help**: PASS — 1455 chars
-- **goru / unknown_flag**: PASS — error: unknown flag "--definitely-not-a-flag"
-- **goru / headless_json**: PASS — final='OK'
-- **goru / unicode_prompt**: PASS — final='好的'
-- **goru / bad_model**: PASS — run error: deepseek API error (bad_request, HTTP 400): {"error":{"message":"The supported API model names are deepseek-flash, deepseek-v4-pro, but you passed deepseek-does-not-exist. (request_id: a461
-- **goru / large_stdin**: PASS — final='DONE'
-- **goru / sigint**: PASS — sigint_sent=True exit=1 wall=0.854s
-- **goru / concurrent**: PASS — exit=0 wall=0.841s / exit=0 wall=0.697s
+- **mote / version**: PASS — mote 2.0.0
+- **mote / help**: PASS — 1455 chars
+- **mote / unknown_flag**: PASS — error: unknown flag "--definitely-not-a-flag"
+- **mote / headless_json**: PASS — final='OK'
+- **mote / unicode_prompt**: PASS — final='好的'
+- **mote / bad_model**: PASS — run error: deepseek API error (bad_request, HTTP 400): {"error":{"message":"The supported API model names are deepseek-flash, deepseek-v4-pro, but you passed deepseek-does-not-exist. (request_id: a461
+- **mote / large_stdin**: PASS — final='DONE'
+- **mote / sigint**: PASS — sigint_sent=True exit=1 wall=0.854s
+- **mote / concurrent**: PASS — exit=0 wall=0.841s / exit=0 wall=0.697s
 - **niya / version**: PASS — niya 0.8.6
 - **niya / help**: PASS — 4706 chars
 - **niya / unknown_flag**: PASS — Unknown option: --definitely-not-a-flag (run `niya --help` for usage)

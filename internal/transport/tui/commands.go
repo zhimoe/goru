@@ -7,9 +7,9 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/security"
-	"github.com/zhimoe/goru/internal/version"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/security"
+	"github.com/zhimoe/mote/internal/version"
 )
 
 func shortID(id string) string {
@@ -438,7 +438,7 @@ func (m *model) cmdTrust(arg string) {
 	}
 	allow := arg == "allow" || arg == "true" || arg == "yes"
 	label := "Allow project trust"
-	desc := "Persist trust and load project .goru config/plugins/MCP after restart"
+	desc := "Persist trust and load project .mote config/plugins/MCP after restart"
 	if !allow {
 		label = "Remove project trust"
 		desc = "Remove this workspace from the trust list"
@@ -462,7 +462,7 @@ func (m *model) cmdTrust(arg string) {
 			return nil
 		}
 		if ok {
-			return m.showToast("Workspace trusted · restart goru to load project config", false)
+			return m.showToast("Workspace trusted · restart mote to load project config", false)
 		}
 		return m.showToast("Workspace trust removed", false)
 	})

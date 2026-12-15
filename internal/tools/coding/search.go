@@ -17,9 +17,9 @@ import (
 
 	"github.com/bmatcuk/doublestar/v4"
 	"github.com/dlclark/regexp2"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/tools"
-	"github.com/zhimoe/goru/internal/workspace"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/tools"
+	"github.com/zhimoe/mote/internal/workspace"
 )
 
 const maxGrepFileBytes = 16 << 20

@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zhimoe/goru/internal/core/runtime"
-	"github.com/zhimoe/goru/internal/llm"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/transport/rpc"
+	"github.com/zhimoe/mote/internal/core/runtime"
+	"github.com/zhimoe/mote/internal/llm"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/transport/rpc"
 )
 
 type rpcHarness struct {
@@ -185,8 +185,8 @@ func (p *scriptedProvider) Stream(_ context.Context, req llm.Request, emit func(
 
 func TestRPCDesktopHostCapabilitiesSessionsDiffRewindAndSearch(t *testing.T) {
 	ws := t.TempDir()
-	t.Setenv("GORU_DATA_DIR", t.TempDir())
-	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
+	t.Setenv("MOTE_DATA_DIR", t.TempDir())
+	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
 	t.Setenv("DEEPSEEK_API_KEY", "sk-secret-do-not-leak-12345")
 
 	prov := &scriptedProvider{steps: []scriptedStep{
@@ -341,8 +341,8 @@ func TestRPCDesktopHostCapabilitiesSessionsDiffRewindAndSearch(t *testing.T) {
 
 func TestRPCStructuredAskStateAndFollowUpQueue(t *testing.T) {
 	ws := t.TempDir()
-	t.Setenv("GORU_DATA_DIR", t.TempDir())
-	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
+	t.Setenv("MOTE_DATA_DIR", t.TempDir())
+	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
 
 	var seenPrompts []string
 	var mu sync.Mutex

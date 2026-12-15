@@ -1,17 +1,17 @@
-"""Example Python business-agent web glue using GoruHTTPClient or GoruSubprocessClient.
+"""Example Python business-agent web glue using MoteHTTPClient or MoteSubprocessClient.
 
-Start Goru server first:
-    goru serve --port 4096
+Start Mote server first:
+    mote serve --port 4096
 
 Then run this example:
     PYTHONPATH=sdk/python python3 sdk/python/examples/webapp_glue.py
 """
 
-from goru_sdk import GoruHTTPClient
+from mote_sdk import MoteHTTPClient
 
 
 def main() -> None:
-    client = GoruHTTPClient("http://127.0.0.1:4096")
+    client = MoteHTTPClient("http://127.0.0.1:4096")
     print("Doctor:", client.doctor())
     sess = client.create_session(title="Business Agent Task")
     print("Created session:", sess["id"])

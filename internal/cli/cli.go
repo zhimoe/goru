@@ -24,22 +24,22 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/zhimoe/goru/internal/config"
-	"github.com/zhimoe/goru/internal/core/runtime"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/security"
-	"github.com/zhimoe/goru/internal/transport/acp"
-	"github.com/zhimoe/goru/internal/transport/headless"
-	"github.com/zhimoe/goru/internal/transport/httpapi"
-	"github.com/zhimoe/goru/internal/transport/rpc"
-	"github.com/zhimoe/goru/internal/transport/tui"
-	"github.com/zhimoe/goru/internal/version"
-	"github.com/zhimoe/goru/internal/workspace"
+	"github.com/zhimoe/mote/internal/config"
+	"github.com/zhimoe/mote/internal/core/runtime"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/security"
+	"github.com/zhimoe/mote/internal/transport/acp"
+	"github.com/zhimoe/mote/internal/transport/headless"
+	"github.com/zhimoe/mote/internal/transport/httpapi"
+	"github.com/zhimoe/mote/internal/transport/rpc"
+	"github.com/zhimoe/mote/internal/transport/tui"
+	"github.com/zhimoe/mote/internal/version"
+	"github.com/zhimoe/mote/internal/workspace"
 )
 
 const Version = version.Version
 
-// Run is the main CLI dispatcher for `goru`.
+// Run is the main CLI dispatcher for `mote`.
 func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -53,7 +53,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		printHelp(stdout)
 		return 0
 	case "version", "--version", "-v":
-		fmt.Fprintf(stdout, "goru %s\n", Version)
+		fmt.Fprintf(stdout, "mote %s\n", Version)
 		return 0
 	case "login":
 		if err := runLogin(args[1:], stdin, stdout, stderr); err != nil {
@@ -112,7 +112,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			}
 			return runTUI(ctx, args, stderr)
 		}
-		fmt.Fprintf(stderr, "unknown command %q (run `goru --help`)\n", args[0])
+		fmt.Fprintf(stderr, "unknown command %q (run `mote --help`)\n", args[0])
 		return 2
 	}
 }
@@ -141,7 +141,7 @@ func bindCommonFlags(fs *flag.FlagSet) *commonFlags {
 	fs.BoolVar(&c.noNet, "no-net", false, "Disable network inside OS sandbox")
 	fs.BoolVar(&c.noSession, "no-session", false, "Use ephemeral in-memory session store")
 	fs.BoolVar(&c.noMCP, "no-mcp", false, "Disable MCP servers")
-	fs.BoolVar(&c.trustProject, "trust", false, "Trust project-local .goru config/plugins")
+	fs.BoolVar(&c.trustProject, "trust", false, "Trust project-local .mote config/plugins")
 	return c
 }
 
@@ -296,11 +296,11 @@ func loadHeadlessImages(workspaceDir string, paths []string) ([]protocol.ImageAt
 
 func printHeadlessHelp(w io.Writer) {
 	fmt.Fprint(w, `Usage:
-  goru -p "prompt" [flags]
-  goru --print "prompt" [flags]
-  goru run [flags] "prompt"
+  mote -p "prompt" [flags]
+  mote --print "prompt" [flags]
+  mote run [flags] "prompt"
 
-The prompt is positional. If it is omitted, goru reads stdin (bounded to 2 MiB).
+The prompt is positional. If it is omitted, mote reads stdin (bounded to 2 MiB).
 --prompt and -p=... are not supported.
 
 Flags:
@@ -313,7 +313,7 @@ Flags:
   --no-net                 Disable network inside OS sandbox
   --no-session             Use an ephemeral in-memory session store
   --no-mcp                 Disable MCP servers
-  --trust                  Trust project-local .goru config/plugins
+  --trust                  Trust project-local .mote config/plugins
   --session ID             Session ID
   --image FILE             Attach a workspace PNG/JPEG/GIF/WebP (repeatable, max 4)
   --json                   Alias for --output-format json
@@ -367,14 +367,14 @@ func runServe(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	if !portSet {
 		bindPort = cmp.Or(rt.Config.Server.Port, 4096)
 	}
-	authToken, generated, err := resolveServeAuthToken(bindHost, *token, os.Getenv("GORU_SERVE_TOKEN"), rt.Config.Server.BearerToken)
+	authToken, generated, err := resolveServeAuthToken(bindHost, *token, os.Getenv("MOTE_SERVE_TOKEN"), rt.Config.Server.BearerToken)
 	if err != nil {
 		fmt.Fprintf(stderr, "serve auth error: %v\n", err)
 		return 1
 	}
 
 	if *enableFiles && (generated || authToken == "") {
-		fmt.Fprintln(stderr, "--files requires an explicit server token (set GORU_SERVE_TOKEN)")
+		fmt.Fprintln(stderr, "--files requires an explicit server token (set MOTE_SERVE_TOKEN)")
 		return 2
 	}
 	// A second worker cannot route approvals or cancellation to the first.
@@ -401,7 +401,7 @@ func runServe(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 			return 1
 		}
 		if !locked {
-			fmt.Fprintln(stderr, "another goru serve process owns this workspace and database")
+			fmt.Fprintln(stderr, "another mote serve process owns this workspace and database")
 			return 1
 		}
 		defer lock.Close()
@@ -489,15 +489,15 @@ func resolveServeAuthToken(bindHost, flagToken, envToken, cfgToken string) (toke
 
 func logServeStartup(stdout io.Writer, urlStr string, authEnabled, generated bool) {
 	if authEnabled {
-		fmt.Fprintf(stdout, "Goru Agent Server listening on %s\n", urlStr)
+		fmt.Fprintf(stdout, "Mote Agent Server listening on %s\n", urlStr)
 		if generated {
-			fmt.Fprintln(stdout, "Bearer authentication enabled (auto-generated ephemeral token; configure --token or GORU_SERVE_TOKEN for a fixed credential).")
+			fmt.Fprintln(stdout, "Bearer authentication enabled (auto-generated ephemeral token; configure --token or MOTE_SERVE_TOKEN for a fixed credential).")
 		} else {
 			fmt.Fprintln(stdout, "Bearer authentication enabled.")
 		}
 		return
 	}
-	fmt.Fprintf(stdout, "Goru Agent Server + Web Terminal UI listening on %s\n", urlStr)
+	fmt.Fprintf(stdout, "Mote Agent Server + Web Terminal UI listening on %s\n", urlStr)
 }
 
 func runRPC(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -560,7 +560,7 @@ func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		fmt.Fprintln(stdout, string(b))
 		return 0
 	}
-	fmt.Fprintf(stdout, "Goru Doctor (v%s)\n", Version)
+	fmt.Fprintf(stdout, "Mote Doctor (v%s)\n", Version)
 	fmt.Fprintf(stdout, "  Workspace:        %s (trusted=%v)\n", rep.Workspace, rep.TrustedWorkspace)
 	fmt.Fprintf(stdout, "  Provider/Model:   %s / %s (key=%v)\n", rep.Provider, rep.Model, rep.APIKeyConfigured)
 	fmt.Fprintf(stdout, "  Approval Mode:    %s\n", rep.ApprovalMode)
@@ -606,7 +606,7 @@ func runSessions(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		}
 	case "delete":
 		if len(rest) < 2 {
-			fmt.Fprintln(stderr, "usage: goru sessions delete <session_id>")
+			fmt.Fprintln(stderr, "usage: mote sessions delete <session_id>")
 			return 2
 		}
 		if err := rt.DeleteSession(ctx, rest[1]); err != nil {
@@ -616,7 +616,7 @@ func runSessions(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		fmt.Fprintf(stdout, "Deleted session %s\n", rest[1])
 	case "fork":
 		if len(rest) < 2 {
-			fmt.Fprintln(stderr, "usage: goru sessions fork <session_id>")
+			fmt.Fprintln(stderr, "usage: mote sessions fork <session_id>")
 			return 2
 		}
 		f, err := rt.Engine.Fork(ctx, rest[1], "", "")
@@ -627,7 +627,7 @@ func runSessions(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		fmt.Fprintf(stdout, "Forked session: %s\n", f.ID)
 	case "rewind":
 		if len(rest) < 3 {
-			fmt.Fprintln(stderr, "usage: goru sessions rewind <session_id> <message_id>")
+			fmt.Fprintln(stderr, "usage: mote sessions rewind <session_id> <message_id>")
 			return 2
 		}
 		n, err := rt.Engine.Rewind(ctx, rest[1], rest[2])
@@ -707,27 +707,27 @@ func runInspect(ctx context.Context, what string, args []string, stdout, stderr 
 }
 
 func printHelp(w io.Writer) {
-	fmt.Fprintf(w, `Goru v%s — Unified Go Agent Kernel & Terminal Coding CLI
+	fmt.Fprintf(w, `Mote v%s — Unified Go Agent Kernel & Terminal Coding CLI
 
 Usage:
-  goru                          Launch interactive Terminal Coding TUI
-  goru login                    Provider setup (DeepSeek / OpenAI / Anthropic / custom)
-  goru -p "prompt" [flags]      Headless one-shot execution (text / json / stream-json)
-  goru --print "prompt" [flags] Headless one-shot execution
-  goru run [flags] "prompt"     Headless one-shot execution
-  goru serve [flags]            HTTP + SSE + WebSocket Agent Server + Embedded Web Terminal UI
-  goru rpc [flags]              Bidirectional JSON-RPC 2.0 over stdio (for Python SDK)
-  goru acp [flags]              Agent Client Protocol (ACP v1/v2) over stdio (Zed/editors)
-  goru doctor [--json]          Check providers, OS sandbox, agent-browser, tools, MCP, plugins
-  goru trust [path]             Trust project-local .goru config/plugins/MCP
-  goru sessions <subcommand>    list | fork | rewind | delete
-  goru audit [flags]            Inspect append-only security audit log
-  goru mcp | skills | plugins   Inspect configured MCP servers, Agent Skills, MoeJS plugins
+  mote                          Launch interactive Terminal Coding TUI
+  mote login                    Provider setup (DeepSeek / OpenAI / Anthropic / custom)
+  mote -p "prompt" [flags]      Headless one-shot execution (text / json / stream-json)
+  mote --print "prompt" [flags] Headless one-shot execution
+  mote run [flags] "prompt"     Headless one-shot execution
+  mote serve [flags]            HTTP + SSE + WebSocket Agent Server + Embedded Web Terminal UI
+  mote rpc [flags]              Bidirectional JSON-RPC 2.0 over stdio (for Python SDK)
+  mote acp [flags]              Agent Client Protocol (ACP v1/v2) over stdio (Zed/editors)
+  mote doctor [--json]          Check providers, OS sandbox, agent-browser, tools, MCP, plugins
+  mote trust [path]             Trust project-local .mote config/plugins/MCP
+  mote sessions <subcommand>    list | fork | rewind | delete
+  mote audit [flags]            Inspect append-only security audit log
+  mote mcp | skills | plugins   Inspect configured MCP servers, Agent Skills, MoeJS plugins
 
 Approval modes: ask | auto | plan | yolo  (override with --approval)
 Headless flags: -p/--print, --image FILE, --json, --output-format, --output-schema
 
-Providers (configure with `+"`goru login`"+`, the TUI /login wizard, or env vars):
+Providers (configure with `+"`mote login`"+`, the TUI /login wizard, or env vars):
   deepseek (%s), openai (%s), anthropic (%s); any OpenAI-compatible base URL
 `, Version, config.BuiltinProviders[0].EnvVar, config.BuiltinProviders[1].EnvVar, config.BuiltinProviders[2].EnvVar)
 }

@@ -8,8 +8,8 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/zhimoe/goru/internal/clipboard"
-	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/mote/internal/clipboard"
+	"github.com/zhimoe/mote/internal/protocol"
 )
 
 func (m *model) pasteImage() tea.Cmd {

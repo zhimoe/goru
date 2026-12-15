@@ -1,7 +1,7 @@
 package coding
 
 import (
-	"github.com/zhimoe/goru/internal/tools"
+	"github.com/zhimoe/mote/internal/tools"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,8 +20,8 @@ func TestCommandScope(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		return
 	}
-	t.Setenv("GORU_SERVE_TOKEN", "sentinel")
-	if out, _ := shell.Execute(t.Context(), map[string]any{"command": "echo $GORU_SERVE_TOKEN"}); strings.Contains(out, "sentinel") {
+	t.Setenv("MOTE_SERVE_TOKEN", "sentinel")
+	if out, _ := shell.Execute(t.Context(), map[string]any{"command": "echo $MOTE_SERVE_TOKEN"}); strings.Contains(out, "sentinel") {
 		t.Error("inherited token")
 	}
 }

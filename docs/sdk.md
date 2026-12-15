@@ -2,22 +2,22 @@
 
 ## Go 嵌入
 
-[Go SDK](../pkg/goru/sdk.go)提供会话创建、查询、历史消息、分支、压缩、回退和诊断。上传、产物列表和下载需要设置 `EnableFiles` 并保留内置工具。可运行的外部模块示例见 [SDK 测试](../pkg/goru/sdk_test.go)。
+[Go SDK](../pkg/mote/sdk.go)提供会话创建、查询、历史消息、分支、压缩、回退和诊断。上传、产物列表和下载需要设置 `EnableFiles` 并保留内置工具。可运行的外部模块示例见 [SDK 测试](../pkg/mote/sdk_test.go)。
 
 ## Python 同步接入
 
-需要 Python 3.10 或更高版本。在仓库根目录运行 `python -m pip install ./sdk/python`。同步客户端无额外运行时依赖。HTTP 示例连接默认本机服务，子进程示例从仓库根目录启动 `goru rpc`。按应用的部署方式选择其中一种。
+需要 Python 3.10 或更高版本。在仓库根目录运行 `python -m pip install ./sdk/python`。同步客户端无额外运行时依赖。HTTP 示例连接默认本机服务，子进程示例从仓库根目录启动 `mote rpc`。按应用的部署方式选择其中一种。
 
 ```python
-from goru_sdk import GoruHTTPClient, GoruSubprocessClient
+from mote_sdk import MoteHTTPClient, MoteSubprocessClient
 
-# Option A: Drive `goru serve` over HTTP + SSE from FastAPI / Flask / Django
-client = GoruHTTPClient("http://127.0.0.1:4096")
+# Option A: Drive `mote serve` over HTTP + SSE from FastAPI / Flask / Django
+client = MoteHTTPClient("http://127.0.0.1:4096")
 session = client.create_session(title="Support Agent")
 res = client.run_turn(session["id"], "Analyze today's logs", wait=True)
 
-# Option B: Embed `goru rpc` as a subprocess with a Python approval callback
-with GoruSubprocessClient(binary="./bin/goru", on_approval=lambda req: req["risk_level"] == "read") as agent:
+# Option B: Embed `mote rpc` as a subprocess with a Python approval callback
+with MoteSubprocessClient(binary="./bin/mote", on_approval=lambda req: req["risk_level"] == "read") as agent:
     sess = agent.create_session("Embedded Task")
     agent.run_turn(sess["id"], "Check repo status", on_event=print)
 ```
@@ -28,10 +28,10 @@ with GoruSubprocessClient(binary="./bin/goru", on_approval=lambda req: req["risk
 
 ```python
 from contextlib import aclosing
-from goru_sdk import AsyncGoruHTTPClient
+from mote_sdk import AsyncMoteHTTPClient
 
 async def submit(url, token, sid, prompt, key, cursor):
-    async with AsyncGoruHTTPClient(url, token) as api:
+    async with AsyncMoteHTTPClient(url, token) as api:
         reply = await api.run_turn(sid, prompt, queue_mode="enqueue", idempotency_key=key)
         tid = reply["trace"]["turn_id"]
         async with aclosing(api.stream_events(sid, str(cursor))) as events:

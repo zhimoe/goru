@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/tools"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/tools"
 )
 
 func (r *Runtime) registerAgentTools() {

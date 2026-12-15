@@ -5,7 +5,7 @@ import (
 	"errors"
 	"sync/atomic"
 
-	"github.com/zhimoe/goru/internal/llm"
+	"github.com/zhimoe/mote/internal/llm"
 )
 
 // TurnBudget controls a root turn and all its descendants, even when a child

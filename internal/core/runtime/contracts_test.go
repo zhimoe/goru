@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zhimoe/goru/internal/core/engine"
-	"github.com/zhimoe/goru/internal/llm"
-	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/mote/internal/core/engine"
+	"github.com/zhimoe/mote/internal/llm"
+	"github.com/zhimoe/mote/internal/protocol"
 )
 
 type contractProvider struct {
@@ -41,7 +41,7 @@ func (p *capturingProvider) Stream(_ context.Context, r llm.Request, _ func(llm.
 
 func TestSystemPromptIncludesRuntimeContext(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("GORU_CONFIG_DIR", dir)
+	t.Setenv("MOTE_CONFIG_DIR", dir)
 	provider := &capturingProvider{}
 	rt, err := New(t.Context(), Options{
 		Workspace: dir, InMemoryStore: true, DisableMCP: true,
@@ -84,7 +84,7 @@ func TestNestedEventsAndProfile(t *testing.T) {
 	for _, name := range []string{"codemode", "spawn_agent"} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
-			t.Setenv("GORU_CONFIG_DIR", dir)
+			t.Setenv("MOTE_CONFIG_DIR", dir)
 			if err := os.Mkdir(filepath.Join(dir, "agents"), 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -133,7 +133,7 @@ func TestNestedEventsAndProfile(t *testing.T) {
 
 func TestDefaultDeferredToolsAndActivation(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("GORU_CONFIG_DIR", dir)
+	t.Setenv("MOTE_CONFIG_DIR", dir)
 	provider := &capturingProvider{}
 	rt, err := New(t.Context(), Options{
 		Workspace: dir, InMemoryStore: true, DisableMCP: true,

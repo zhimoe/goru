@@ -6,8 +6,8 @@ import (
 	"context"
 	"os/exec"
 
-	"github.com/zhimoe/goru/internal/proc"
-	"github.com/zhimoe/goru/internal/sandbox"
+	"github.com/zhimoe/mote/internal/proc"
+	"github.com/zhimoe/mote/internal/sandbox"
 )
 
 func buildShellCommand(ctx context.Context, sb *sandbox.Sandbox, command string) (*exec.Cmd, error) {

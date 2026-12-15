@@ -18,7 +18,7 @@ func Read(ctx context.Context) (Image, error) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 
-	f, err := os.CreateTemp("", "goru-clipboard-*.png")
+	f, err := os.CreateTemp("", "mote-clipboard-*.png")
 	if err != nil {
 		return Image{}, err
 	}

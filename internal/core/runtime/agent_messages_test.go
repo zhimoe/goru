@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zhimoe/goru/internal/core/engine"
-	"github.com/zhimoe/goru/internal/llm"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/security"
-	"github.com/zhimoe/goru/internal/store"
+	"github.com/zhimoe/mote/internal/core/engine"
+	"github.com/zhimoe/mote/internal/llm"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/security"
+	"github.com/zhimoe/mote/internal/store"
 )
 
 type messageProvider struct {
@@ -100,8 +100,8 @@ func (p *messageProvider) Stream(ctx context.Context, req llm.Request, _ func(ll
 
 func messageOptions(t *testing.T, p llm.Provider) Options {
 	t.Helper()
-	t.Setenv("GORU_DATA_DIR", t.TempDir())
-	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
+	t.Setenv("MOTE_DATA_DIR", t.TempDir())
+	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
 	return Options{Workspace: t.TempDir(), DisableMCP: true, ApprovalMode: "yolo", CustomProvider: p}
 }
 

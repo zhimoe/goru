@@ -15,9 +15,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zhimoe/goru/internal/config"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/tools"
+	"github.com/zhimoe/mote/internal/config"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/tools"
 	"golang.org/x/net/html"
 )
 
@@ -118,7 +118,7 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, allowPrivate bool)
 				if err != nil {
 					return "", err
 				}
-				req.Header.Set("User-Agent", "goru-agent/2.0")
+				req.Header.Set("User-Agent", "mote-agent/2.0")
 				resp, err := client.Do(req)
 				if err != nil {
 					return "", err
@@ -297,7 +297,7 @@ func searchDuckDuckGo(ctx context.Context, client *http.Client, q string, limit 
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; goru/2.0)")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; mote/2.0)")
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", err

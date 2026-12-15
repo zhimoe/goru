@@ -15,10 +15,10 @@ import (
 	"charm.land/glamour/v2/styles"
 	"charm.land/lipgloss/v2"
 	xansi "github.com/charmbracelet/x/ansi"
-	"github.com/zhimoe/goru/internal/config"
-	"github.com/zhimoe/goru/internal/core/runtime"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/version"
+	"github.com/zhimoe/mote/internal/config"
+	"github.com/zhimoe/mote/internal/core/runtime"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/version"
 )
 
 type entryKind int
@@ -224,7 +224,7 @@ func buildBanner(rt *runtime.Runtime, sessionID string, width int) []string {
 	// stay on a single line instead of wrapping under the label column.
 	bw := max(8, width)
 	rule := bannerRuleStyle.Render(strings.Repeat("─", bw))
-	title := brandStyle.Render("◈ goru") + textStyle.Render(" · v"+versionString())
+	title := brandStyle.Render("◈ mote") + textStyle.Render(" · v"+versionString())
 	const slogan = "Go-native agent kernel"
 	subtitle := "Terminal coding agent · workspace-scoped tools · approval-gated actions"
 

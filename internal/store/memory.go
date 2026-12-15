@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/mote/internal/protocol"
 )
 
 // MemoryStore is an in-memory Store implementation for tests, --no-session, and embedded short tasks.

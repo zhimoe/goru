@@ -35,7 +35,7 @@ func (s *Server) ready(ctx context.Context) bool {
 	if s.rt.Config.Workspace == "" {
 		return false
 	}
-	f, err := os.CreateTemp(s.rt.Config.Workspace, ".goru-ready-*")
+	f, err := os.CreateTemp(s.rt.Config.Workspace, ".mote-ready-*")
 	if err != nil {
 		return false
 	}

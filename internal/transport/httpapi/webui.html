@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Goru Web Terminal</title>
+<title>Mote Web Terminal</title>
 <style>
   :root {
     --bg: #0c0f14; --panel: #131822; --border: #232c3d; --fg: #e2e8f0;
@@ -55,7 +55,7 @@
 </head>
 <body>
 <header>
-  <div><span class="brand">GORU // WEB TERMINAL</span><span id="meta" style="margin-left:12px;color:var(--muted)">loading...</span></div>
+  <div><span class="brand">MOTE // WEB TERMINAL</span><span id="meta" style="margin-left:12px;color:var(--muted)">loading...</span></div>
   <div>
     <button class="pill" onclick="runSlash('/doctor')">Doctor</button>
     <button class="pill" onclick="runSlash('/audit')">Audit</button>
@@ -74,7 +74,7 @@
     <div id="queue" aria-live="polite" style="max-height:8em;overflow:auto"></div>
     <div class="composer">
       <button id="retry" class="btn" hidden>Retry interrupted turn</button>
-      <span class="prompt-sym">goru&gt;</span>
+      <span class="prompt-sym">mote&gt;</span>
       <input id="input" placeholder="Ask anything, /help, /mode auto, /audit, or press Enter..." autocomplete="off">
       <button class="btn btn-always" onclick="sendInput()">Send</button>
     </div>
@@ -93,10 +93,10 @@
 <script>
 const params = new URLSearchParams(location.hash.slice(1));
 if (params.get('token')) {
-  localStorage.setItem('goru_token', params.get('token'));
+  localStorage.setItem('mote_token', params.get('token'));
   history.replaceState(null, '', location.pathname);
 }
-const token = () => localStorage.getItem('goru_token') || '';
+const token = () => localStorage.getItem('mote_token') || '';
 const headers = () => token() ? { 'Authorization': 'Bearer ' + token(), 'Content-Type': 'application/json' } : { 'Content-Type': 'application/json' };
 
 let currentSession = null, ws = null, activeAsstEl = null, activeThinkEl = null;
@@ -261,7 +261,7 @@ async function selectSession(id) {
     renderQueue(state);
     showRetry(state);
     for (const m of (data.messages || [])) {
-      if (m.role === 'user') appendLine('msg-user', `goru> ${m.content}`);
+      if (m.role === 'user') appendLine('msg-user', `mote> ${m.content}`);
       else if (m.role === 'assistant' && m.content) appendLine('msg-asst', m.content);
     }
     if (data.draft) activeAsstEl = appendLine('msg-asst', data.draft);
@@ -545,7 +545,7 @@ function sendInput() {
     return;
   }
   inp.value = '';
-  appendLine('msg-user', `goru> ${txt}`);
+  appendLine('msg-user', `mote> ${txt}`);
   if (txt.startsWith('/')) { runSlash(txt).catch((err) => setStatus(err.message)); return; }
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify({ type: 'prompt', prompt: txt, queue_mode: 'enqueue' }));

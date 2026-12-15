@@ -12,10 +12,10 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/zhimoe/goru/internal/core/runtime"
-	"github.com/zhimoe/goru/internal/llm"
-	"github.com/zhimoe/goru/internal/protocol"
-	"github.com/zhimoe/goru/internal/store"
+	"github.com/zhimoe/mote/internal/core/runtime"
+	"github.com/zhimoe/mote/internal/llm"
+	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/store"
 )
 
 type heldProvider struct{ started, release chan struct{} }
@@ -38,8 +38,8 @@ func (p *heldProvider) Stream(ctx context.Context, _ llm.Request, _ func(llm.Del
 func queueRuntime(t *testing.T, memory bool, p llm.Provider) *runtime.Runtime {
 	t.Helper()
 	home := t.TempDir()
-	t.Setenv("GORU_CONFIG_DIR", home)
-	t.Setenv("GORU_DATA_DIR", home)
+	t.Setenv("MOTE_CONFIG_DIR", home)
+	t.Setenv("MOTE_DATA_DIR", home)
 	rt, err := runtime.New(t.Context(), runtime.Options{Workspace: filepath.Join(home, "."), DisableMCP: true, InMemoryStore: memory, CustomProvider: p})
 	if err != nil {
 		t.Fatal(err)
@@ -310,7 +310,7 @@ func TestWebQueueReconnect(t *testing.T) {
 	r.Header.Set("Authorization", "Bearer secret")
 	w := httptest.NewRecorder()
 	s.Handler().ServeHTTP(w, r)
-	if !strings.Contains(w.Body.String(), "goru_queue_depth 1\n") || !strings.Contains(w.Body.String(), "goru_active_turns 1\n") {
+	if !strings.Contains(w.Body.String(), "mote_queue_depth 1\n") || !strings.Contains(w.Body.String(), "mote_active_turns 1\n") {
 		t.Fatal(w.Body)
 	}
 }

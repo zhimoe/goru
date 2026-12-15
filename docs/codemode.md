@@ -1,4 +1,4 @@
-# Goru Codemode 完整教程与实战 Demo
+# Mote Codemode 完整教程与实战 Demo
 
 ## 1. 什么是 Codemode？为什么需要它？
 
@@ -11,7 +11,7 @@
 
 内置工具 `codemode` 借鉴了 `pi-codemode` 与 `oi` 的设计。 [Codemode 实现](../internal/tools/codemode/codemode.go)
 - 模型在**单次工具调用**中编写一小段 JavaScript / TypeScript 代码；
-- Goru 在全新隔离的 **MoeJS 沙箱**中执行该脚本，并通过 `callTool(name, args)` 串联调用当前轮次可用的内置工具、MCP 工具或插件工具；
+- Mote 在全新隔离的 **MoeJS 沙箱**中执行该脚本，并通过 `callTool(name, args)` 串联调用当前轮次可用的内置工具、MCP 工具或插件工具；
 - 中间数据全部在 JS 沙箱内存中过滤、聚合、计算，**只将精炼后的最终结果返回给 LLM 上下文**！
 
 ---
@@ -26,7 +26,7 @@
    - 触发插件 `before_tool` / `after_tool` 钩子；
    - 触发 `PolicyEngine` 权限判断与人类审批（`ask` / `auto` / `plan` / `yolo`）；
    - 触发敏感密钥脱敏（`Redactor`）与 `<untrusted-data>` 污点包裹；
-   - 记录内部调用的权限决定和执行结果。默认 SQLite 存储中的记录可用 `goru audit` 查询。
+   - 记录内部调用的权限决定和执行结果。默认 SQLite 存储中的记录可用 `mote audit` 查询。
 
 ---
 
@@ -99,14 +99,14 @@ return { changed_count: changedFiles.length, estimate: JSON.parse(estimate) };
 
 ```bash
 # 终端 TUI 或无头模式
-goru -p "请使用 codemode 工具统计本仓库 internal/ 下所有 Go 文件数量和最大文件，不要逐个 read_file"
+mote -p "请使用 codemode 工具统计本仓库 internal/ 下所有 Go 文件数量和最大文件，不要逐个 read_file"
 ```
 
 ### 方式 2：运行仓库内置的可执行 Demo（零 API Key 即可跑通！）
 
 示例使用模拟模型和内存存储。 [Go 示例源码](../examples/codemode/main.go)
 
-1. 初始化一个真实的 Goru Runtime（使用模拟 LLM 触发真实 `codemode` 工具，无需外部 API Key）；
+1. 初始化一个真实的 Mote Runtime（使用模拟 LLM 触发真实 `codemode` 工具，无需外部 API Key）；
 2. 动态加载 `git_guard.js` 示例插件。 [插件源码](../examples/plugins/git_guard.js)
 3. 在一轮 Turn 内让模型执行一段 TypeScript Codemode 脚本，串联调用 `glob` + `read_file` + 插件工具 `estimate_story_points`；
 4. 打印流式事件、Codemode 聚合结果及内存中的安全审计记录。

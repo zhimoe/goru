@@ -9,7 +9,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/zhimoe/goru/internal/config"
+	"github.com/zhimoe/mote/internal/config"
 )
 
 func reasoningServer(t *testing.T, bodies *[]string) *httptest.Server {

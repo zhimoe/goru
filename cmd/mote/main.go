@@ -3,7 +3,7 @@ package main
 import (
 	"os"
 
-	"github.com/zhimoe/goru/internal/cli"
+	"github.com/zhimoe/mote/internal/cli"
 )
 
 func main() {

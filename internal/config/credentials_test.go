@@ -3,7 +3,7 @@ package config
 import "testing"
 
 func TestRemoveProviderLogin(t *testing.T) {
-	t.Setenv("GORU_CONFIG_DIR", t.TempDir())
+	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
 	if err := SaveCredentials(&Credentials{
 		DefaultProvider: ProviderDeepSeek,
 		Providers: map[string]ProviderCredential{

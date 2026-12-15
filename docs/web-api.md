@@ -2,13 +2,13 @@
 
 ## 启动和认证
 
-默认在本机运行 `goru serve --port 4096`，浏览器打开 http://127.0.0.1:4096 。非回环地址未指定令牌时会生成临时令牌，日志不显示令牌值。通过 `GORU_SERVE_TOKEN`、`server.bearer_token` 或 `--token` 配置固定令牌。每个实例只服务一个受信任工作区，令牌持有者可操作全部会话。详见[部署边界](configuration.md#部署边界)。
+默认在本机运行 `mote serve --port 4096`，浏览器打开 http://127.0.0.1:4096 。非回环地址未指定令牌时会生成临时令牌，日志不显示令牌值。通过 `MOTE_SERVE_TOKEN`、`server.bearer_token` 或 `--token` 配置固定令牌。每个实例只服务一个受信任工作区，令牌持有者可操作全部会话。详见[部署边界](configuration.md#部署边界)。
 
-下面的命令假设服务端和当前终端已经设置同一个 `GORU_SERVE_TOKEN`。需要 `curl` 和 `jq`。先创建会话，再提交一轮异步请求并查状态。
+下面的命令假设服务端和当前终端已经设置同一个 `MOTE_SERVE_TOKEN`。需要 `curl` 和 `jq`。先创建会话，再提交一轮异步请求并查状态。
 
 ```sh
 api=http://127.0.0.1:4096/api/v1
-auth="Authorization: Bearer $GORU_SERVE_TOKEN"
+auth="Authorization: Bearer $MOTE_SERVE_TOKEN"
 sid=$(curl -fsS -H "$auth" -H 'Content-Type: application/json' \
   -d '{"title":"Demo"}' "$api/sessions" | jq -er .id)
 curl -fsS -H "$auth" -H 'Content-Type: application/json' \
@@ -51,29 +51,29 @@ prompt、turn.run 和 session/prompt 可带 output_schema，Go SDK 提供 RunStr
 
 ## 文件与月结报告
 
-文件路由默认关闭。通过环境注入固定 GORU_SERVE_TOKEN，运行 `goru serve --files --workspace /srv/work`。HTTP 使用 Authorization Bearer，Web Terminal 可通过 URL 片段 #token=... 初始化，凭据留在该站点的浏览器本地存储。禁止将工作区给不同租户共用。持有服务令牌的用户能访问该实例下的所有会话和模式设置。
+文件路由默认关闭。通过环境注入固定 MOTE_SERVE_TOKEN，运行 `mote serve --files --workspace /srv/work`。HTTP 使用 Authorization Bearer，Web Terminal 可通过 URL 片段 #token=... 初始化，凭据留在该站点的浏览器本地存储。禁止将工作区给不同租户共用。持有服务令牌的用户能访问该实例下的所有会话和模式设置。
 
 | 接口 | 契约 |
 |---|---|
 | POST /api/v1/sessions/{id}/uploads/register | JSON 示例 `{"path":"inputs/sales.xlsx","sha256":"完整的64位十六进制摘要"}`。仅支持 inputs 直属普通文件。返回 201 和输入记录。下载使用快照，工具读取挂载路径，平台须维持源文件不变。 |
-| DELETE /api/v1/sessions/{id}?purge_files=true | 需启用认证文件服务。删除会话后仅清理内容未变的托管上传及其空目录。204 响应头 Goru-Retained-Uploads 记录跳过或清理失败的托管项数。保留挂载源文件和所有用户工作区输出。省略参数不清理磁盘。 |
+| DELETE /api/v1/sessions/{id}?purge_files=true | 需启用认证文件服务。删除会话后仅清理内容未变的托管上传及其空目录。204 响应头 Mote-Retained-Uploads 记录跳过或清理失败的托管项数。保留挂载源文件和所有用户工作区输出。省略参数不清理磁盘。 |
 | POST /api/v1/sessions/{id}/uploads?name=sales.csv | 会话需已存在。请求体为原始字节，文件名用 URL 编码。201 返回输入记录和相对路径。只读模式拒绝上传。 |
 | GET /api/v1/sessions/{id}/artifacts | 返回 artifacts 数组。输入和输出默认每会话合计 32 个，单个默认最多 8 MiB。重复发布生成新 ID。 |
 | GET /api/v1/sessions/{id}/artifacts/{artifact} | 按记录读取快照字节，ETag 为带引号的 SHA-256。Web 面板以纯文本预览前 64 KiB 的 md、txt、csv、json、log 文件。 |
 
-上传文件在工作区的独立 goru-upload- 目录下。publish_artifact 是写风险工具，可将工作区内已有普通文件复制成输出快照。所有会话共享工作区，因此只在同一信任域内使用。CLI 的 `goru sessions delete` 会清除数据库内的产物；HTTP DELETE 提供相同的数据库清理。默认保留磁盘文件。显式 purge_files 只处理托管上传，生成目录由部署方管理。快照、日志和 SQLite 均应按敏感数据管理。文件回退仅跟踪内置编辑工具。
+上传文件在工作区的独立 mote-upload- 目录下。publish_artifact 是写风险工具，可将工作区内已有普通文件复制成输出快照。所有会话共享工作区，因此只在同一信任域内使用。CLI 的 `mote sessions delete` 会清除数据库内的产物；HTTP DELETE 提供相同的数据库清理。默认保留磁盘文件。显式 purge_files 只处理托管上传，生成目录由部署方管理。快照、日志和 SQLite 均应按敏感数据管理。文件回退仅跟踪内置编辑工具。
 
 ### 可选 Office MCP
 
-运行 `python3.13 -m venv /usr/local/goru-office` 与 `/usr/local/goru-office/bin/python -m pip install -r examples/office/requirements.txt`。以下为用户配置片段，请将三个绝对路径替换为实际值。最后一个参数必须与服务工作区相同。只启用审核过的本地进程，MCP 子进程默认只继承基础变量，额外变量写在服务的 env 中。Linux 请将程序和依赖放在沙箱可见的系统目录或工作区内。
+运行 `python3.13 -m venv /usr/local/mote-office` 与 `/usr/local/mote-office/bin/python -m pip install -r examples/office/requirements.txt`。以下为用户配置片段，请将三个绝对路径替换为实际值。最后一个参数必须与服务工作区相同。只启用审核过的本地进程，MCP 子进程默认只继承基础变量，额外变量写在服务的 env 中。Linux 请将程序和依赖放在沙箱可见的系统目录或工作区内。
 
 ```json
 {
   "mcp_servers": {
     "office": {
       "enabled": true,
-      "command": "/usr/local/goru-office/bin/python",
-      "args": ["-I", "/usr/local/goru/examples/office/server.py", "/srv/work"],
+      "command": "/usr/local/mote-office/bin/python",
+      "args": ["-I", "/usr/local/mote/examples/office/server.py", "/srv/work"],
       "require_confirmation": true
     }
   }
@@ -94,11 +94,11 @@ GET /healthz 检查 HTTP 存活。GET /readyz 检查服务未关闭、引擎已�
 
 | 指标 | 含义 |
 |---|---|
-| goru_active_turns | 进入执行阶段的 Web 轮次，含等待审批的轮次 |
-| goru_queue_depth | 等待执行的 followup 数量，不含 steer |
-| goru_llm_request_duration_seconds | Web 主轮次每步模型调用耗时，按 provider、model 输出 sum 和 count，含提供商内部重试 |
-| goru_llm_tokens_total | 按 provider、model 和 type 汇总模型上报用量，缓存和推理项可能与输入输出重叠 |
-| goru_tool_calls_total | 从结束轮次的工具记录按 tool、status 汇总 |
+| mote_active_turns | 进入执行阶段的 Web 轮次，含等待审批的轮次 |
+| mote_queue_depth | 等待执行的 followup 数量，不含 steer |
+| mote_llm_request_duration_seconds | Web 主轮次每步模型调用耗时，按 provider、model 输出 sum 和 count，含提供商内部重试 |
+| mote_llm_tokens_total | 按 provider、model 和 type 汇总模型上报用量，缓存和推理项可能与输入输出重叠 |
+| mote_tool_calls_total | 从结束轮次的工具记录按 tool、status 汇总 |
 
 服务在 stderr 写 JSON 轮次日志。通过 X-Request-ID 传入 1 到 128 位字母、数字、下划线、点、冒号或连字符。缺失、非法或命中脱敏规则时重新生成。HTTP 返回同名响应头。排队和执行日志可按 request_id、session_id、turn_id 关联。WS 同一连接复用握手请求 ID。
 
