@@ -93,7 +93,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT HUP TERM
 
-for cmd in go git gh; do
+for cmd in go git gh perl; do
   command -v "$cmd" >/dev/null 2>&1 || die "required command not found: $cmd"
 done
 if [ "$SKIP_TESTS" -eq 0 ]; then
@@ -217,10 +217,6 @@ if [ "$NEED_BUMP" -eq 1 ]; then
   git add internal/version/version.go sdk/python/pyproject.toml sdk/python/mote_sdk/__init__.py
   git commit -m "chore(release): bump version to $VERSION"
   COMMITTED_BUMP=1
-fi
-
-if [ "$(git rev-parse HEAD)" != "$(git rev-parse main 2>/dev/null || git rev-parse HEAD)" ]; then
-  die "HEAD moved away from main"
 fi
 
 if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null 2>&1; then

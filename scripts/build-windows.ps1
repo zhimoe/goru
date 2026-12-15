@@ -1,8 +1,5 @@
 param(
-    [ValidateSet("amd64", "arm64")]
-    [string]$Arch = "amd64",
-    [string]$OutDir = "dist",
-    [switch]$Strip
+    [string]$OutDir = "dist"
 )
 
 $ErrorActionPreference = "Stop"
@@ -15,18 +12,14 @@ if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
 
 $env:CGO_ENABLED = "0"
 $env:GOOS = "windows"
-$env:GOARCH = $Arch
+$env:GOARCH = "amd64"
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-$Output = Join-Path $OutDir "mote-windows-$Arch.exe"
+$Output = Join-Path $OutDir "mote-windows-amd64.exe"
 
-$BuildArgs = @("build", "-trimpath")
-if ($Strip) {
-    $BuildArgs += @("-ldflags", "-s -w")
-}
-$BuildArgs += @("-o", $Output, "./cmd/mote")
+$BuildArgs = @("build", "-trimpath", "-ldflags", "-s -w", "-o", $Output, "./cmd/mote")
 
-Write-Host "Building $Output (GOOS=windows GOARCH=$Arch CGO_ENABLED=0)"
+Write-Host "Building $Output (GOOS=windows GOARCH=amd64 CGO_ENABLED=0)"
 & go @BuildArgs
 if ($LASTEXITCODE -ne 0) {
     throw "go build failed with exit code $LASTEXITCODE"

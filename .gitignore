@@ -10,4 +10,5 @@
 
 /bin/
 __pycache__/
+.mypy_cache/
 *.py[cod]
