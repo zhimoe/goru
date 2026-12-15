@@ -253,7 +253,13 @@ func (s *Server) handleListQueue(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRemoveQueueItem(w http.ResponseWriter, r *http.Request) {
 	sid := r.PathValue("id")
+	broker := s.brokerFor(sid)
+	broker.Lock()
 	removed, err := s.rt.RemoveQueued(r.Context(), sid, r.PathValue("itemID"))
+	if err == nil && removed {
+		s.publishQueueLocked(broker, sid)
+	}
+	broker.Unlock()
 	if err != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(err, store.ErrNotFound) {
@@ -262,19 +268,19 @@ func (s *Server) handleRemoveQueueItem(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return
 	}
-	if removed {
-		s.brokerFor(sid).publish(protocol.Event{
-			SessionID: sid,
-			Type:      protocol.EventQueueUpdate,
-			Payload:   s.rt.QueueUpdatePayload(r.Context(), sid),
-		})
-	}
 	writeJSON(w, http.StatusOK, map[string]any{"removed": removed})
 }
 
 func (s *Server) handleClearQueue(w http.ResponseWriter, r *http.Request) {
 	sid := r.PathValue("id")
-	if err := s.rt.ClearQueue(r.Context(), sid); err != nil {
+	broker := s.brokerFor(sid)
+	broker.Lock()
+	err := s.rt.ClearQueue(r.Context(), sid)
+	if err == nil {
+		s.publishQueueLocked(broker, sid)
+	}
+	broker.Unlock()
+	if err != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(err, store.ErrNotFound) {
 			status = http.StatusNotFound
@@ -282,11 +288,6 @@ func (s *Server) handleClearQueue(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return
 	}
-	s.brokerFor(sid).publish(protocol.Event{
-		SessionID: sid,
-		Type:      protocol.EventQueueUpdate,
-		Payload:   s.rt.QueueUpdatePayload(r.Context(), sid),
-	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

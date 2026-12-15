@@ -22,6 +22,8 @@ import (
 	"github.com/zhimoe/goru/internal/core/engine"
 	"github.com/zhimoe/goru/internal/core/runtime"
 	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/goru/internal/security"
+	"github.com/zhimoe/goru/internal/tools"
 )
 
 const defaultInputPlaceholder = "Ask anything · /login · /help · !shell · Ctrl+J newline"
@@ -38,6 +40,10 @@ type approvalPromptMsg struct {
 type askPromptMsg struct {
 	req   protocol.AskRequest
 	reply chan protocol.AskResponse
+}
+type shellDelta struct {
+	idx  int
+	text string
 }
 type shellDone struct {
 	output string
@@ -70,6 +76,7 @@ var slashCommands = []slashCommand{
 	{"name", "<title>", "Rename the current session"},
 	{"new", "", "Start a new session"},
 	{"resume", "[id]", "Resume a saved session"},
+	{"changes", "[reject] <id> [hunks]", "Review or reject file changes"},
 	{"rewind", "[message-id]", "Restore files and transcript to an earlier message"},
 	{"diff", "[staged|path]", "Show the workspace git diff"},
 	{"copy", "[last|user|tool|selection|code]", "Copy transcript text to the clipboard"},
@@ -78,8 +85,8 @@ var slashCommands = []slashCommand{
 	{"logout", "[provider]", "Remove a provider credential"},
 	{"plan", "[task|approve|off]", "Enter read-only plan mode or approve a plan"},
 	{"review", "[staged|path]", "Review the current diff in a read-only turn"},
-	{"tasks", "[list|log <id>|stop <id>|run <cmd>]", "Manage background shell jobs"},
-	{"agents", "[list|report|wait|send|answer|stop|steer]", "Manage child subagent sessions"},
+	{"tasks", "[list|log <id> [page]|stop|run|tty|send|eof]", "Manage background shell jobs"},
+	{"agents", "[list|report|wait|send|answer|stop|steer|diff|merge|discard]", "Manage child subagent sessions"},
 	{"search", "<query>", "Search the current session transcript"},
 	{"export", "[path.md|.jsonl|.html]", "Export the transcript into the workspace"},
 	{"paste", "[clear]", "Attach a PNG image from the clipboard"},
@@ -139,6 +146,8 @@ type model struct {
 	usage          protocol.Usage
 	contextTokens  int
 	toolEntries    map[string]int
+	watchedTasks   map[string]bool
+	taskCheck      time.Time
 
 	gitBranch   string
 	gitBranchAt time.Time
@@ -668,16 +677,21 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.layout()
 		return m, waitEvent(m.ctx, m.evCh)
 
+	case shellDelta:
+		if msg.idx >= 0 && msg.idx < len(m.entries) {
+			m.showLiveOutput(msg.idx, msg.text)
+		}
+		return m, waitEvent(m.ctx, m.evCh)
 	case shellDone:
 		m.shellCancel = nil
-		cleanOut := strings.TrimRight(sanitizeOutput(msg.output), "\n")
+		cleanOut := strings.TrimRight(sanitizeOutput(m.redact(msg.output)), "\n")
 		if msg.idx >= 0 && msg.idx < len(m.entries) {
 			e := &m.entries[msg.idx]
 			e.running = false
 			e.isError = msg.err != nil
 			e.meta = formatDuration(msg.dur)
 			if msg.err != nil {
-				e.text = sanitizeOutput(msg.err.Error())
+				e.text = sanitizeOutput(m.redact(msg.err.Error()))
 			} else if strings.TrimSpace(cleanOut) != "" {
 				e.text = cleanOut
 				e.expanded = true
@@ -685,7 +699,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			e.invalidate()
 		}
 		if msg.err != nil {
-			m.appendError(msg.err.Error())
+			m.appendError(m.redact(msg.err.Error()))
 		} else {
 			m.refreshViewport(false)
 		}
@@ -732,7 +746,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tickMsg:
 		m.clearExpiredToast(time.Now())
-		if !m.busy && m.shellCancel == nil && m.asyncOp == "" && m.toast == "" {
+		if time.Since(m.taskCheck) >= time.Second {
+			m.pollTasks()
+		}
+		if len(m.watchedTasks) == 0 && !m.busy && m.shellCancel == nil && m.asyncOp == "" && m.toast == "" {
 			return m, nil
 		}
 		if m.streamPending && time.Since(m.lastStreamDraw) >= 80*time.Millisecond {
@@ -841,6 +858,12 @@ func (m *model) handleEvent(ev protocol.Event) tea.Cmd {
 			m.toolEntries[callID] = len(m.entries) - 1
 		}
 		m.refreshViewport(false)
+	case protocol.EventToolOutputDelta:
+		id, _ := ev.Payload["call_id"].(string)
+		if idx, ok := m.toolEntries[id]; ok && idx >= 0 && idx < len(m.entries) {
+			text, _ := ev.Payload["text"].(string)
+			m.showLiveOutput(idx, text)
+		}
 	case protocol.EventToolCallResult:
 		name, _ := ev.Payload["tool_name"].(string)
 		callID, _ := ev.Payload["call_id"].(string)
@@ -1396,6 +1419,16 @@ func (m *model) nextPrompt() {
 	m.queue = m.queue[1:]
 }
 
+func (m *model) showLiveOutput(idx int, text string) {
+	e := &m.entries[idx]
+	e.text += sanitizeOutput(text)
+	if len(e.text) > 8192 {
+		e.text = strings.ToValidUTF8(e.text[len(e.text)-8192:], "")
+	}
+	e.invalidate()
+	m.refreshViewport(false)
+}
+
 func (m *model) runShellEscape(command string) tea.Cmd {
 	tool, ok := m.rt.Registry.Get("run_command")
 	if !ok {
@@ -1410,7 +1443,20 @@ func (m *model) runShellEscape(command string) tea.Cmd {
 	m.shellCancel = cancel
 	go func() {
 		defer cancel()
-		out, err := tool.Execute(ctx, map[string]any{"command": command})
+		streams := map[string]*security.Stream{"stdout": m.rt.Redactor.Stream(), "stderr": m.rt.Redactor.Stream()}
+		send := func(text string) {
+			if text != "" {
+				select {
+				case m.evCh <- shellDelta{idx, text}:
+				case <-ctx.Done():
+				}
+			}
+		}
+		runCtx := tools.WithOutput(ctx, func(name, text string) { send(streams[name].Push(text)) })
+		out, err := tool.Execute(runCtx, map[string]any{"command": command})
+		for _, stream := range streams {
+			send(stream.Flush())
+		}
 		select {
 		case m.evCh <- shellDone{output: out, err: err, idx: idx, dur: time.Since(started)}:
 		case <-m.ctx.Done():
@@ -1627,6 +1673,8 @@ func (m *model) handleSlash(line string) (quit bool) {
 		m.cmdNew()
 	case "/resume":
 		m.cmdResume(arg)
+	case "/changes":
+		m.cmdChanges(arg)
 	case "/rewind":
 		m.cmdRewind(arg)
 	case "/diff":
@@ -1852,6 +1900,7 @@ func helpLines(width int) []string {
 			{"/name <title>", "Rename the current session"},
 			{"/new", "Start a new session"},
 			{"/resume [id]", "Resume a saved session"},
+			{"/changes [reject] <id> [hunks]", "Review file changes"},
 			{"/rewind [message-id]", "Restore files and transcript"},
 			{"/clear", "Clear the transcript"},
 			{"/compact", "Summarize older turns to free context"},
@@ -1872,8 +1921,8 @@ func helpLines(width int) []string {
 			{"/trust [status|allow|deny]", "Show or update workspace trust"},
 			{"/plan [task|approve|off]", "Read-only planning and approval"},
 			{"/review [staged|path]", "Read-only diff review"},
-			{"/tasks [list|log|stop|run]", "Manage background shell jobs"},
-			{"/agents [list|report|wait|send|answer|stop|steer]", "Manage child subagent sessions"},
+			{"/tasks [list|log|stop|run|tty|send|eof]", "Manage background shell jobs"},
+			{"/agents [list|report|wait|send|answer|stop|steer|diff|merge|discard]", "Manage child subagent sessions"},
 			{"/search <query>", "Search the current transcript"},
 			{"/export [path]", "Export Markdown, JSONL, or HTML"},
 			{"/paste [clear]", "Attach or clear clipboard images"},

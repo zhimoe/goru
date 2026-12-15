@@ -138,3 +138,45 @@ def fixture(home):
         finally:
             server.shutdown()
             thread.join()
+
+
+class TestAsyncHTTP(unittest.IsolatedAsyncioTestCase):
+    async def test_queue_approval_replay(self):
+        import asyncio
+        from contextlib import aclosing
+        from importlib.util import find_spec
+        from goru_sdk import AsyncGoruHTTPClient
+
+        if not find_spec("httpx"):
+            self.skipTest("install goru-sdk[async]")
+        with tempfile.TemporaryDirectory() as home, fixture(home), serve(home) as sync:
+            async with AsyncGoruHTTPClient(sync.base_url, sync.bearer_token) as api:
+                sid = (await api.create_session())["id"]
+                file = await api.upload(sid, "销售.csv", b"one")
+                self.assertEqual(await api.download(sid, file["id"]), b"one")
+                # Cursor zero is live-only. Establish a replay position before
+                # the approval can arrive, even on a fast local provider.
+                await api.run_turn(sid, "hello", wait=True)
+                start = (await api.state(sid))["last_seq"]
+                self.assertGreater(start, 0)
+                await api.run_turn(sid, "write")
+                async with aclosing(api.stream_events(sid, str(start))) as stream:
+                    while True:
+                        event = await asyncio.wait_for(anext(stream), 5)
+                        if event["type"] == "approval_required":
+                            break
+                cursor = event["seq"]
+                next_run = await api.run_turn(sid, "hello", queue_mode="enqueue", idempotency_key="q1")
+                tid = next_run["trace"]["turn_id"]
+                drop = await api.run_turn(sid, "drop", queue_mode="enqueue")
+                self.assertTrue(await api.withdraw(sid, drop["trace"]["turn_id"]))
+                self.assertEqual([i["id"] for i in (await api.queue(sid))["followup"]], [tid])
+                await api.approve(event["payload"]["approval_id"], False)
+                async with aclosing(api.stream_events(sid, str(cursor))) as stream:
+                    while True:
+                        event = await asyncio.wait_for(anext(stream), 5)
+                        self.assertGreater(event["seq"], cursor)
+                        if event["type"] == "done" and event["turn_id"] == tid:
+                            break
+                self.assertEqual((await api.run_status(sid, tid))["status"], "finished")
+                self.assertFalse(Path(home, "out.txt").exists())

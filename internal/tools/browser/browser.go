@@ -175,7 +175,9 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, ws string, allowPr
 				cmd.Stdout = buf
 				cmd.Stderr = buf
 				if err = cmd.Start(); err == nil {
-					_ = proc.AttachGroup(cmd)
+					if attachErr := proc.AttachGroup(cmd); attachErr != nil {
+						return "", errors.Join(fmt.Errorf("attach browser process group: %w", attachErr), proc.KillGroup(cmd), cmd.Wait())
+					}
 					err = cmd.Wait()
 					proc.ReleaseGroup(cmd)
 				}

@@ -44,6 +44,8 @@ type socketTicket struct {
 
 // Server exposes the Goru Agent Kernel over HTTP + SSE + WebSocket and serves the embedded Web Terminal UI.
 type Server struct {
+	metrics     serverMetrics
+	logger      *slog.Logger
 	rate        rateBudget
 	jobs        store.JobStore
 	workers     chan struct{}
@@ -71,11 +73,15 @@ type Server struct {
 }
 
 func NewServer(rt *runtime.Runtime, bearerToken string, enableWebUI bool) *Server {
+	return NewServerWithLogger(rt, bearerToken, enableWebUI, slog.Default())
+}
+
+func NewServerWithLogger(rt *runtime.Runtime, bearerToken string, enableWebUI bool, logger *slog.Logger) *Server {
 	if rt.Redactor != nil {
 		rt.Redactor.AddSecrets(bearerToken)
 	}
 	lifetime, stop := context.WithCancel(context.Background())
-	s := &Server{workers: make(chan struct{}, 8),
+	s := &Server{logger: logger, workers: make(chan struct{}, 8),
 		rt:          rt,
 		bearerToken: strings.TrimSpace(bearerToken),
 		enableWebUI: enableWebUI,
@@ -137,6 +143,10 @@ func (s *Server) brokerFor(sessionID string) *sessionBroker {
 // Handler builds the HTTP router using Go 1.27 method-aware ServeMux patterns.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	s.probes(mux)
+	if s.bearerToken != "" {
+		mux.HandleFunc("GET /metrics", s.auth(s.handleMetrics))
+	}
 
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "version": version.Version})
@@ -164,6 +174,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/sessions/{id}/traces", s.auth(s.handleListTraces))
 	mux.HandleFunc("GET /api/v1/sessions/{id}/state", s.auth(s.handleSessionState))
 	mux.HandleFunc("GET /api/v1/sessions/{id}/runs/{turnID}", s.auth(s.handleTurnRun))
+	mux.HandleFunc("POST /api/v1/sessions/{id}/runs/{turnID}/retry", s.auth(s.handleRetry))
 	mux.HandleFunc("POST /api/v1/sessions/{id}/prompt", s.auth(s.handlePrompt))
 	mux.HandleFunc("POST /api/v1/sessions/{id}/steer", s.auth(s.handleSteer))
 	mux.HandleFunc("POST /api/v1/sessions/{id}/cancel", s.auth(s.handleCancel))
@@ -205,6 +216,9 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 			}
 		}
 		if s.admit(w, r) {
+			id := s.requestID(r.Header.Get("X-Request-ID"))
+			r.Header.Set("X-Request-ID", id)
+			w.Header().Set("X-Request-ID", id)
 			next(w, r)
 		}
 	}

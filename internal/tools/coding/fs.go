@@ -84,6 +84,7 @@ func intArg(args map[string]any, key string, def int) int {
 func RegisterFilesystem(reg *tools.Registry, opts Options) {
 	ws := opts.Workspace
 	var mu sync.Mutex
+	registerPatch(reg, opts, &mu)
 	apply := func(ctx context.Context, changes []workspace.Change, commit func() error) error {
 		if err := ctx.Err(); err != nil {
 			return err

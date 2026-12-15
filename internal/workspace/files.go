@@ -45,6 +45,10 @@ func Relative(root, name string) (string, error) {
 
 // Read uses the same open directory handle as the subsequent change.
 func Read(root *os.Root, name string) (Image, error) {
+	return ReadLimited(root, name, MaxFileBytes)
+}
+
+func ReadLimited(root *os.Root, name string, limit int) (Image, error) {
 	info, err := root.Lstat(name)
 	if errors.Is(err, os.ErrNotExist) {
 		return Image{}, nil
@@ -60,23 +64,27 @@ func Read(root *os.Root, name string) (Image, error) {
 		return Image{}, err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, MaxFileBytes+1))
+	data, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
 	if err != nil {
 		return Image{}, err
 	}
-	if len(data) > MaxFileBytes {
-		return Image{}, fmt.Errorf("%s exceeds %d bytes", name, MaxFileBytes)
+	if len(data) > limit {
+		return Image{}, fmt.Errorf("%s exceeds %d bytes", name, limit)
 	}
 	return Image{Data: data, Exists: true, Mode: info.Mode().Perm()}, nil
 }
 
 // Replace uses a sibling temporary file, so a failed write never truncates the target.
 func Replace(root *os.Root, name string, img Image) error {
+	return ReplaceLimited(root, name, img, MaxFileBytes)
+}
+
+func ReplaceLimited(root *os.Root, name string, img Image, limit int) error {
 	if !img.Exists {
 		return root.Remove(name)
 	}
-	if len(img.Data) > MaxFileBytes {
-		return fmt.Errorf("file exceeds %d bytes", MaxFileBytes)
+	if len(img.Data) > limit {
+		return fmt.Errorf("file exceeds %d bytes", limit)
 	}
 	dir := filepath.Dir(name)
 	if err := root.MkdirAll(dir, 0755); err != nil {

@@ -13,6 +13,7 @@ import (
 // Only immutable delegation constraints survive a turn. Never retain the
 // parent's stream, interactive callbacks, prompt, or request context.
 type agentScope struct {
+	tree     *agentTree
 	budget   *engine.TurnBudget
 	allowed  []string
 	mode     string
@@ -105,11 +106,14 @@ func (r *Runtime) SendAgent(ctx context.Context, parentID, id, message string, a
 	}
 	scope.mode = narrowerMode(scope.mode, mode, sess.PermissionMode)
 	scope.allowed = intersectTools(intersectTools(scope.allowed, allowed), prof.AllowedTools)
-	scope.readOnly = scope.readOnly || prof.ReadOnly || tc.readOnly
+	scope.readOnly = scope.readOnly || prof.ReadOnly || tc.readOnly || scope.tree == nil
 	in := engine.TurnInput{
 		SessionID: id, Prompt: message, Model: sess.Model, SystemExtra: prof.SystemPrompt,
 		MaxTurns: cmp.Or(prof.MaxTurns, 15), Depth: scope.depth,
 		ReadOnly: scope.readOnly, AllowedTools: scope.allowed, ApprovalMode: scope.mode,
+	}
+	if scope.tree != nil {
+		scope.tree.bind(&in)
 	}
 	r.startAgentLocked(scope.budget, in, release)
 	return nil

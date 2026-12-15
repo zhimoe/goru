@@ -64,6 +64,7 @@ type DoctorReport struct {
 	Sandbox          sandbox.Status       `json:"sandbox"`
 	BrowserAvailable bool                 `json:"browser_available"`
 	BrowserPath      string               `json:"browser_path,omitempty"`
+	FileLimits       config.FileLimits    `json:"file_limits"`
 	FilesEnabled     bool                 `json:"files_enabled"`
 	ActiveTools      int                  `json:"active_tools"`
 	DeferredTools    int                  `json:"deferred_tools"`
@@ -97,6 +98,7 @@ type Runtime struct {
 	filesEnabled bool
 	disableMCP   bool
 	disableTools bool
+	uploadMu     sync.RWMutex
 	reloadMu     sync.Mutex
 	modeMu       sync.Mutex
 	baseCtx      context.Context
@@ -105,6 +107,7 @@ type Runtime struct {
 	agentWG      sync.WaitGroup
 	background   map[string]*backgroundRun
 	agentScopes  map[string]agentScope
+	retiredTrees map[string]*agentTree
 }
 
 type turnCtxKey struct{}
@@ -167,6 +170,7 @@ func (r *Runtime) DeleteSession(ctx context.Context, id string) error {
 	for _, sid := range append(children, id) {
 		cleanup = errors.Join(cleanup, r.Browsers.CloseSession(sid))
 		r.Shells.CloseSession(sid)
+		r.releaseTree(sid)
 	}
 	if cleanup != nil {
 		return cleanup
@@ -426,6 +430,7 @@ func (r *Runtime) registerBuiltinTools() {
 			"type": "object",
 			"properties": map[string]any{
 				"profile":    map[string]any{"type": "string", "description": "Subagent profile name (default: general)"},
+				"isolation":  map[string]any{"type": "string", "enum": []string{"worktree"}, "description": "Start a detached Git HEAD worktree. Automatic for writable background tasks in Git. Review with agent_changes. Parent must merge explicitly."},
 				"task":       map[string]any{"type": "string", "description": "Clear task prompt for the subagent"},
 				"background": map[string]any{"type": "boolean", "description": "Run without blocking the parent turn. Use ask_parent for clarification. No interactive approvals."},
 			},
@@ -472,6 +477,23 @@ func (r *Runtime) registerBuiltinTools() {
 			}()
 			allowed := intersectTools(parentTC.allowed, prof.AllowedTools)
 			childReadOnly := parentTC.readOnly || prof.ReadOnly
+			isolation, _ := args["isolation"].(string)
+			if isolation != "" && isolation != "worktree" {
+				return "", errors.New("unknown agent isolation")
+			}
+			var tree *agentTree
+			if !childReadOnly && !config.IsReadOnlyMode(parent.Mode) && (background || isolation == "worktree") {
+				if _, err := os.Lstat(filepath.Join(r.Config.Workspace, ".git")); err == nil || isolation == "worktree" {
+					tree, err = r.newAgentTree(ctx)
+					if err != nil {
+						return "", err
+					}
+				} else {
+					childReadOnly = true
+				}
+			} else if isolation != "" {
+				return "", errors.New("worktree requires a writable agent")
+			}
 			childID := "sub-" + uuid.New().String()
 			input := engine.TurnInput{
 				SessionID:    childID,
@@ -492,20 +514,32 @@ func (r *Runtime) registerBuiltinTools() {
 				depth:        nextDepth,
 			}
 
-			if err := r.prepareAgent(ctx, parent, parentTC.sessionID, prof.Name, input, background, release); err != nil {
+			if tree != nil {
+				tree.bind(&input)
+			}
+			if err := r.prepareAgent(ctx, parent, parentTC.sessionID, prof.Name, input, background, release, tree); err != nil {
+				if tree != nil {
+					err = errors.Join(err, tree.remove())
+				}
 				return "", err
 			}
 			if background {
 				detached = true
 				r.Registry.Activate(ctx, "list_agents", "wait_agent", "answer_agent", "send_agent", "cancel_agent")
-				return fmt.Sprintf("Started background subagent %s (%s)", childID, prof.Name), nil
+				suffix := ""
+				if tree != nil {
+					suffix = " in detached worktree; review with agent_changes before merging"
+				} else if childReadOnly {
+					suffix = " (read-only)"
+				}
+				return fmt.Sprintf("Started background subagent %s (%s)%s", childID, prof.Name, suffix), nil
 			}
 
 			var finalBuf strings.Builder
 			childCtx := withTurnContext(ctx, childTurn)
 			child, err := r.Engine.RunTurn(childCtx, input, func(ev protocol.Event) {
 				switch ev.Type {
-				case protocol.EventToolCallStart, protocol.EventToolCallResult, protocol.EventError, protocol.EventUsage, protocol.EventPlanUpdated, protocol.EventNotice:
+				case protocol.EventToolCallStart, protocol.EventToolOutputDelta, protocol.EventToolCallResult, protocol.EventError, protocol.EventUsage, protocol.EventPlanUpdated, protocol.EventNotice:
 					ev.Payload["subagent_id"] = childID
 					ev.Payload["depth"] = nextDepth
 					ev.Payload["subagent_turn_id"] = ev.TurnID
@@ -533,11 +567,11 @@ func (r *Runtime) registerBuiltinTools() {
 	// Defer specialized and low-frequency tools so default turns keep a lean
 	// tool schema. They remain callable via tool_search or context-aware activation.
 	r.Registry.Defer(
-		"bash_output", "kill_shell",
+		"apply_patch", "bash_output", "kill_shell", "write_stdin",
 		"git_log", "git_commit", "update_plan",
 		"web_fetch", "web_search", "browser", "codemode",
 		"ask_question", "spawn_agent",
-		"list_agents", "wait_agent", "ask_parent", "answer_agent", "send_agent", "cancel_agent",
+		"agent_changes", "merge_agent", "list_agents", "wait_agent", "ask_parent", "answer_agent", "send_agent", "cancel_agent",
 	)
 }
 
@@ -559,6 +593,7 @@ func (r *Runtime) buildSystemPromptLocked() string {
 	b.WriteString("Be concise, accurate, and verify changes with tools before concluding.\n")
 	b.WriteString(`
 # Working style
+- Use tool_search for apply_patch (multi-file unified diff), and agent_changes to review isolated background work before merge_agent.
 - Inspect the relevant files before editing; do not guess.
 - Make the smallest correct change. Leave unrelated code and tests untouched.
 - Do not modify tests, specs, or fixtures unless the user explicitly asks.
@@ -593,6 +628,12 @@ func (r *Runtime) RunTurn(ctx context.Context, in engine.TurnInput, emit func(pr
 		sessionID = uuid.New().String()
 	}
 	in.SessionID = sessionID
+	r.agentMu.Lock()
+	scope, child := r.agentScopes[sessionID]
+	r.agentMu.Unlock()
+	if child && scope.tree != nil {
+		return protocol.TurnTrace{}, errors.New("isolated agents accept follow-ups through send_agent only")
+	}
 
 	if in.ExpandMentions {
 		expanded, meta, notices := r.expandMentions(sessionID, in.Prompt)
@@ -853,6 +894,7 @@ func (r *Runtime) Doctor() DoctorReport {
 		BrowserAvailable: bOK,
 		BrowserPath:      bPath,
 		ActiveTools:      len(active),
+		FileLimits:       cfg.Files,
 		FilesEnabled:     r.filesEnabled,
 		DeferredTools:    len(deferred),
 		SkillsCount:      len(skillsMgr.List()),
@@ -868,6 +910,7 @@ func (r *Runtime) Close() error {
 		r.baseCancel()
 		r.agentMu.Unlock()
 		r.agentWG.Wait()
+		r.closeTrees()
 	}
 	if r.MCP != nil {
 		r.MCP.Close()

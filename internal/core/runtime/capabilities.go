@@ -21,10 +21,12 @@ const ProtocolVersion = 1
 
 // CapabilitiesLimits exposes key server/runtime bounds for host clients.
 type CapabilitiesLimits struct {
-	MaxImages         int `json:"max_images"`
-	MaxFileBytes      int `json:"max_file_bytes"`
-	EventRingSize     int `json:"event_ring_size"`
-	EventPersistLimit int `json:"event_persist_limit"`
+	MaxImages           int `json:"max_images"`
+	MaxUploadBytes      int `json:"max_upload_bytes"`
+	MaxSessionArtifacts int `json:"max_session_artifacts"`
+	MaxFileBytes        int `json:"max_file_bytes"`
+	EventRingSize       int `json:"event_ring_size"`
+	EventPersistLimit   int `json:"event_persist_limit"`
 }
 
 // CapabilitiesReport describes the live runtime capabilities for host negotiation.
@@ -128,10 +130,12 @@ func (r *Runtime) Capabilities() CapabilitiesReport {
 		Sandbox:          r.Sandbox.Probe(),
 		Features:         features,
 		Limits: CapabilitiesLimits{
-			MaxImages:         4,
-			MaxFileBytes:      workspace.MaxFileBytes,
-			EventRingSize:     512,
-			EventPersistLimit: 8192,
+			MaxImages:           4,
+			MaxUploadBytes:      cfg.Files.MaxUploadBytes,
+			MaxSessionArtifacts: cfg.Files.MaxSessionArtifacts,
+			MaxFileBytes:        workspace.MaxFileBytes,
+			EventRingSize:       512,
+			EventPersistLimit:   8192,
 		},
 	}
 }

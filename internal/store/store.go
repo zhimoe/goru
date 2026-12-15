@@ -42,7 +42,7 @@ type Store interface {
 	FinishSnapshots(ctx context.Context, sessionID string, ids []string, applied bool) error
 	ListFileSnapshots(ctx context.Context, sessionID string) ([]protocol.FileSnapshot, error)
 
-	SaveArtifact(ctx context.Context, a protocol.Artifact, data []byte) error
+	SaveArtifact(ctx context.Context, a protocol.Artifact, data []byte, limit int) error
 	ListArtifacts(ctx context.Context, sid string) ([]protocol.Artifact, error)
 	GetArtifact(ctx context.Context, sid, id string) (protocol.Artifact, []byte, error)
 

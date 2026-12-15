@@ -42,7 +42,7 @@ type RunStatus string
 
 func (v RunStatus) Validate() error {
 	switch v {
-	case "running", "finished", "interrupted":
+	case "queued", "running", "finished", "interrupted":
 		return nil
 	}
 	return fmt.Errorf("invalid RunStatus %q", v)

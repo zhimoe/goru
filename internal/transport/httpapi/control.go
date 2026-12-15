@@ -11,8 +11,9 @@ import (
 	"github.com/zhimoe/goru/internal/protocol"
 	"github.com/zhimoe/goru/internal/store"
 	"io"
-	"log/slog"
 	"net/http"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -40,7 +41,7 @@ func (b *rateBudget) allow(heavy bool) bool {
 	return b.requests <= 128 && (!heavy || b.heavy <= 12)
 }
 func (s *Server) admit(w http.ResponseWriter, r *http.Request) bool {
-	heavy := strings.HasSuffix(r.Pattern, "/compact") || strings.HasSuffix(r.Pattern, "/reload") || strings.HasSuffix(r.Pattern, "/prompt")
+	heavy := strings.HasSuffix(r.Pattern, "/retry") || strings.HasSuffix(r.Pattern, "/compact") || strings.HasSuffix(r.Pattern, "/reload") || strings.HasSuffix(r.Pattern, "/prompt")
 	if !s.rate.allow(heavy) {
 		w.Header().Set("Retry-After", "1")
 		writeJSON(w, 429, map[string]string{"error": "rate limit exceeded"})
@@ -88,10 +89,21 @@ func deliver[T any](mu *sync.Mutex, pending map[string]pendingReply[T], id, sid 
 }
 
 func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
+	purge := r.URL.Query().Get("purge_files") == "true"
+	if purge && (s.bearerToken == "" || !s.rt.FilesEnabled()) {
+		fileError(w, os.ErrPermission)
+		return
+	}
+	var retained int
 	id := r.PathValue("id")
 	err := s.bus.CloseSession(id, func() error {
 		if _, err := s.rt.Store.GetSession(r.Context(), id); err != nil {
 			return store.ErrNotFound
+		}
+		if purge {
+			var err error
+			retained, err = s.rt.DeleteAndPurge(r.Context(), id)
+			return err
 		}
 		return s.rt.DeleteSession(r.Context(), id)
 	})
@@ -109,6 +121,9 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 	s.keyMu.Lock()
 	delete(s.keys, id)
 	s.keyMu.Unlock()
+	if purge {
+		w.Header().Set("Goru-Retained-Uploads", strconv.Itoa(retained))
+	}
 	w.WriteHeader(204)
 }
 
@@ -120,13 +135,29 @@ func (s *Server) recoverQueue(q store.JobStore) {
 	jobs, err := q.RecoverJobs(s.lifetime)
 	if err != nil {
 		if s.lifetime.Err() == nil {
-			slog.Error("recover turn jobs", "error", err)
+			s.logger.Error("recover turn jobs", "error", err)
 		}
 		return
 	}
 	for _, job := range jobs {
 		if _, _, err := s.startTurn(s.lifetime, job, false); err != nil && s.lifetime.Err() == nil {
-			slog.Warn("resume queued turn", "error", err)
+			s.logger.Warn("resume queued turn", "error", err)
+		}
+	}
+	if db, ok := q.(interface {
+		WaitingSessions(context.Context) ([]string, error)
+	}); ok {
+		ids, err := db.WaitingSessions(s.lifetime)
+		if err != nil {
+			if s.lifetime.Err() == nil {
+				s.logger.Error("list waiting sessions", "error", err)
+			}
+			return
+		}
+		for _, sid := range ids {
+			b := s.brokerFor(sid)
+			b.Lock()
+			s.advanceLocked(b, sid, false)
 		}
 	}
 }

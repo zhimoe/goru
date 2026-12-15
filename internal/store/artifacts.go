@@ -10,8 +10,6 @@ import (
 	"github.com/zhimoe/goru/internal/protocol"
 )
 
-const maxArtifacts = 32
-
 var ErrArtifactLimit = errors.New("session artifact limit reached")
 
 type artifactData struct {
@@ -19,7 +17,7 @@ type artifactData struct {
 	data []byte
 }
 
-func (m *MemoryStore) SaveArtifact(ctx context.Context, a protocol.Artifact, data []byte) error {
+func (m *MemoryStore) SaveArtifact(ctx context.Context, a protocol.Artifact, data []byte, limit int) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -28,7 +26,7 @@ func (m *MemoryStore) SaveArtifact(ctx context.Context, a protocol.Artifact, dat
 	if _, ok := m.sessions[a.SessionID]; !ok {
 		return ErrNotFound
 	}
-	if len(m.artifacts[a.SessionID]) >= maxArtifacts {
+	if len(m.artifacts[a.SessionID]) >= limit {
 		return ErrArtifactLimit
 	}
 	for _, entry := range m.artifacts[a.SessionID] {
@@ -64,7 +62,7 @@ func (m *MemoryStore) GetArtifact(_ context.Context, sid, id string) (protocol.A
 	return protocol.Artifact{}, nil, ErrNotFound
 }
 
-func (s *SQLiteStore) SaveArtifact(ctx context.Context, a protocol.Artifact, data []byte) error {
+func (s *SQLiteStore) SaveArtifact(ctx context.Context, a protocol.Artifact, data []byte, limit int) error {
 	if err := s.checkOwner(ctx, a.SessionID); err != nil {
 		return err
 	}
@@ -76,7 +74,7 @@ func (s *SQLiteStore) SaveArtifact(ctx context.Context, a protocol.Artifact, dat
 	res, err := s.db.ExecContext(ctx, `INSERT INTO artifacts(id,session_id,metadata,content)
     SELECT ?,id,?,? FROM sessions WHERE id=? AND (?='' OR workspace=?)
     AND (SELECT count(*) FROM artifacts WHERE session_id=?)<?`,
-		a.ID, string(meta), data, a.SessionID, s.workspace, s.workspace, a.SessionID, maxArtifacts)
+		a.ID, string(meta), data, a.SessionID, s.workspace, s.workspace, a.SessionID, limit)
 	if err != nil {
 		return err
 	}

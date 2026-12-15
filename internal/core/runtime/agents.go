@@ -99,7 +99,7 @@ type backgroundRun struct {
 
 // Publishing the session and registering cancellation must be atomic with
 // respect to the deletion snapshot. No model or tool runs under this lock.
-func (r *Runtime) prepareAgent(ctx context.Context, parent *engine.TurnState, parentID, profile string, in engine.TurnInput, background bool, release func()) error {
+func (r *Runtime) prepareAgent(ctx context.Context, parent *engine.TurnState, parentID, profile string, in engine.TurnInput, background bool, release func(), tree *agentTree) error {
 	r.agentMu.Lock()
 	defer r.agentMu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -122,7 +122,7 @@ func (r *Runtime) prepareAgent(ctx context.Context, parent *engine.TurnState, pa
 	if r.agentScopes == nil {
 		r.agentScopes = make(map[string]agentScope)
 	}
-	r.agentScopes[id] = agentScope{budget: parent.Budget(), allowed: in.AllowedTools, mode: parent.Mode, readOnly: in.ReadOnly, depth: in.Depth}
+	r.agentScopes[id] = agentScope{tree: tree, budget: parent.Budget(), allowed: in.AllowedTools, mode: parent.Mode, readOnly: in.ReadOnly, depth: in.Depth}
 	if background {
 		r.startAgentLocked(parent.Budget(), in, release)
 	}
@@ -214,6 +214,12 @@ func (r *Runtime) cancelDescendants(ctx context.Context, root string) ([]string,
 		}
 	}
 	for _, id := range ids {
+		if scope := r.agentScopes[id]; scope.tree != nil {
+			if r.retiredTrees == nil {
+				r.retiredTrees = make(map[string]*agentTree)
+			}
+			r.retiredTrees[id] = scope.tree
+		}
 		delete(r.agentScopes, id)
 	}
 	return ids[1:], wait, nil

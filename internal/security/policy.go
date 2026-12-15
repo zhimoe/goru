@@ -188,6 +188,15 @@ func (p *PolicyEngine) EvaluateMode(mode, sessionID, toolName, riskLevel string,
 		}
 	}
 
+	if toolName == "write_stdin" {
+		text, _ := args["text"].(string)
+		if matchesAnyRule(p.denyRules, "run_command", map[string]any{"command": text}) {
+			return DecisionDeny, "matched shell deny rule"
+		}
+		if bad, matched := isDangerousShellCommand(text); matched {
+			return DecisionDeny, "input matches dangerous blocklist: " + bad
+		}
+	}
 	// 3. Explicit deny always wins.
 	if matchesAnyRule(p.denyRules, toolName, args) {
 		return DecisionDeny, "matched deny rule"
@@ -198,6 +207,13 @@ func (p *PolicyEngine) EvaluateMode(mode, sessionID, toolName, riskLevel string,
 		return DecisionDeny, "plan mode blocks mutating/exec tools"
 	}
 
+	// Input can itself be a command, even when the process was already approved.
+	if toolName == "write_stdin" {
+		text, _ := args["text"].(string)
+		if matchesAnyRule(p.askRules, "run_command", map[string]any{"command": text}) || needsShellReview(strings.TrimSpace(text)) {
+			return DecisionAsk, "interactive command requires review"
+		}
+	}
 	// 5. Explicit ask > allow rules.
 	if matchesAnyRule(p.askRules, toolName, args) {
 		return DecisionAsk, "matched ask rule"
@@ -349,6 +365,16 @@ func (p *PolicyEngine) isInsideWorkspace(target string) bool {
 
 func extractPathArgs(args map[string]any) []string {
 	var paths []string
+	if patch, ok := args["patch"].(string); ok {
+		for line := range strings.SplitSeq(patch, "\n") {
+			if strings.HasPrefix(line, "--- ") || strings.HasPrefix(line, "+++ ") {
+				name, _, _ := strings.Cut(line[4:], "\t")
+				if name != "/dev/null" {
+					paths = append(paths, name, strings.TrimPrefix(name, "a/"), strings.TrimPrefix(name, "b/"))
+				}
+			}
+		}
+	}
 	if names, ok := args["paths"].([]string); ok {
 		paths = append(paths, names...)
 	}

@@ -67,6 +67,9 @@ func (e *Engine) Journal(ctx context.Context, sid string, changes []workspace.Ch
 	if err == nil {
 		err = apply()
 	}
+	if errors.Is(err, workspace.ErrRollback) {
+		return err
+	}
 	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if finalize := e.store.FinishSnapshots(finishCtx, sid, ids, err == nil); finalize != nil {
@@ -75,10 +78,7 @@ func (e *Engine) Journal(ctx context.Context, sid string, changes []workspace.Ch
 	return err
 }
 
-// Rewind restores files modified after targetMsgID using atomic per-file replacement,
-// and resets session head to targetMsgID only if every restoration succeeds.
-// On partial failure, it returns the number of files restored so far along with the error,
-// leaving the session head unchanged so the caller can diagnose and retry.
+// Rewind verifies the full set before changing disk and rolls back on failure.
 func (e *Engine) Rewind(ctx context.Context, sessionID, targetMsgID string) (int, error) {
 	release, err := e.ReserveSession(sessionID)
 	if err != nil {
@@ -148,6 +148,7 @@ func (e *Engine) Rewind(ctx context.Context, sessionID, targetMsgID string) (int
 		}
 	}()
 	restored := 0
+	var batch []workspace.Change
 	// Collapse repeated writes to one restore per path so retries also recognize
 	// the oldest preimage after a later file or head update failed.
 	oldest := map[string]restoreStep{}
@@ -159,7 +160,7 @@ func (e *Engine) Rewind(ctx context.Context, sessionID, targetMsgID string) (int
 	}
 	for _, step := range steps {
 		if err := ctx.Err(); err != nil {
-			return restored, err
+			return 0, err
 		}
 		last := step.snap
 		target, ok := oldest[last.Path]
@@ -169,11 +170,11 @@ func (e *Engine) Rewind(ctx context.Context, sessionID, targetMsgID string) (int
 		delete(oldest, last.Path)
 		rel, err := workspace.Relative(e.cfg.Workspace, last.Path)
 		if err != nil {
-			return restored, err
+			return 0, err
 		}
 		current, err := workspace.Read(root, rel)
 		if err != nil {
-			return restored, err
+			return 0, err
 		}
 		hash := ""
 		if current.Exists {
@@ -185,7 +186,7 @@ func (e *Engine) Rewind(ctx context.Context, sessionID, targetMsgID string) (int
 			continue
 		}
 		if (!last.AfterExist || last.AfterHash != "") && (current.Exists != last.AfterExist || hash != last.AfterHash) {
-			return restored, fmt.Errorf("rewind conflict: %s changed outside this turn", last.Path)
+			return 0, fmt.Errorf("rewind conflict: %s changed outside this turn", last.Path)
 		}
 		mode := os.FileMode(0600)
 		if first.BeforeMode != nil {
@@ -193,14 +194,15 @@ func (e *Engine) Rewind(ctx context.Context, sessionID, targetMsgID string) (int
 		} else if current.Exists {
 			mode = current.Mode
 		}
-		if err := workspace.Replace(root, rel, workspace.Image{Data: target.data, Exists: first.BeforeExist, Mode: mode}); err != nil {
-			return restored, fmt.Errorf("rewind %s: %w", last.Path, err)
-		}
+		batch = append(batch, workspace.Change{Path: rel, Before: current, After: workspace.Image{Data: target.data, Exists: first.BeforeExist, Mode: mode}})
 		restored++
 	}
 	sess.HeadEventID = targetMsgID
 	sess.UpdatedAt = time.Now().UTC()
-	return restored, e.store.UpdateSession(ctx, sess)
+	if err := workspace.ApplyBatch(ctx, root, batch, func() error { return e.store.UpdateSession(ctx, sess) }); err != nil {
+		return 0, err
+	}
+	return restored, nil
 }
 
 // PreviewRewind inspects the workspace and snapshots without modifying disk or
@@ -249,7 +251,11 @@ func (e *Engine) PreviewRewind(ctx context.Context, sessionID, targetMsgID strin
 	if err != nil {
 		return preview, err
 	}
-	defer func() { _ = root.Close() }()
+	defer func() {
+		if err := root.Close(); err != nil {
+			e.recordAudit(ctx, sessionID, "", "tool", "close_workspace", "error", protocol.RiskRead, err.Error(), nil)
+		}
+	}()
 
 	oldest := map[string]protocol.FileSnapshot{}
 	diverged := map[string]string{}
@@ -329,4 +335,37 @@ func (e *Engine) PreviewRewind(ctx context.Context, sessionID, targetMsgID strin
 		preview.Reason = "one or more files have rewind conflicts"
 	}
 	return preview, nil
+}
+
+// ApplyReviewed journals an explicit user action against the current checkpoint,
+// or the active tool call when the parent agent initiated it.
+func (e *Engine) ApplyReviewed(ctx context.Context, sid string, batch []workspace.Change) error {
+	if _, ok := ctx.Value(messageKey{}).(string); !ok {
+		release, err := e.ReserveSession(sid)
+		if err != nil {
+			return err
+		}
+		defer release()
+		sess, err := e.store.GetSession(ctx, sid)
+		if err != nil {
+			return err
+		}
+		if config.IsReadOnlyMode(sess.PermissionMode) {
+			return errors.New("session is read-only")
+		}
+		ctx = context.WithValue(ctx, messageKey{}, sess.HeadEventID)
+	}
+	if config.IsReadOnlyMode(e.policy.SessionMode(sid)) {
+		return errors.New("session is read-only")
+	}
+	root, err := os.OpenRoot(e.cfg.Workspace)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := root.Close(); err != nil {
+			e.recordAudit(ctx, sid, "", "tool", "close_workspace", "error", protocol.RiskRead, err.Error(), nil)
+		}
+	}()
+	return e.Journal(ctx, sid, batch, func() error { return workspace.ApplyBatch(ctx, root, batch, nil) })
 }

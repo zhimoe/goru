@@ -17,6 +17,15 @@ import (
 	"github.com/zhimoe/goru/internal/tools"
 )
 
+type registryKey struct{}
+
+func (e *Engine) turnRegistry(ctx context.Context) *tools.Registry {
+	if reg, ok := ctx.Value(registryKey{}).(*tools.Registry); ok {
+		return reg
+	}
+	return e.registry
+}
+
 // ExecuteToolGate runs a single tool call through plugins, policy, approval, redaction, and audit.
 // Also used by codemode so inner script calls are subject to the exact same security gate.
 func (e *Engine) ExecuteToolGate(
@@ -42,7 +51,7 @@ func (e *Engine) ExecuteToolGate(
 		Args:     maps.Clone(tc.Arguments),
 	}
 
-	tool, ok := e.registry.Get(tc.Name)
+	tool, ok := e.turnRegistry(ctx).Get(tc.Name)
 	if !ok || !tools.Allowed(ctx, tc.Name) {
 		errMsg := fmt.Sprintf("unknown tool %q", tc.Name)
 		tTrace.Status = "error"
@@ -159,6 +168,20 @@ func (e *Engine) ExecuteToolGate(
 		send(protocol.EventToolCallStart, protocol.CallPayload(tc, tool.RiskLevel()))
 	}
 
+	if tc.Name == "run_command" && send != nil {
+		streams := map[string]*security.Stream{"stdout": e.redactor.Stream(), "stderr": e.redactor.Stream()}
+		publish := func(channel, text string) {
+			if text != "" {
+				send(protocol.EventToolOutputDelta, map[string]any{"call_id": tc.ID, "stream": channel, "text": text})
+			}
+		}
+		ctx = tools.WithOutput(ctx, func(channel, text string) { publish(channel, streams[channel].Push(text)) })
+		defer func() {
+			for channel, stream := range streams {
+				publish(channel, stream.Flush())
+			}
+		}()
+	}
 	var out tools.Output
 	var execErr error
 	if st, ok := tool.(tools.StructuredTool); ok {
@@ -268,10 +291,10 @@ func (e *Engine) executeToolBatch(
 			continue
 		}
 		// Group consecutive parallel-safe read-only tools.
-		if t, ok := e.registry.Get(calls[i].Name); ok && t.ParallelSafe() && t.RiskLevel() == protocol.RiskRead {
+		if t, ok := e.turnRegistry(ctx).Get(calls[i].Name); ok && t.ParallelSafe() && t.RiskLevel() == protocol.RiskRead {
 			j := i
 			for j < len(calls) {
-				if tj, ok := e.registry.Get(calls[j].Name); ok && tj.ParallelSafe() && tj.RiskLevel() == protocol.RiskRead {
+				if tj, ok := e.turnRegistry(ctx).Get(calls[j].Name); ok && tj.ParallelSafe() && tj.RiskLevel() == protocol.RiskRead {
 					j++
 				} else {
 					break

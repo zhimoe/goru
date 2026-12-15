@@ -382,6 +382,7 @@ func (m *MemoryStore) RemoveFollowUp(_ context.Context, sid, id string) (bool, e
 	if idx < 0 {
 		return false, nil
 	}
+	m.cancelWaiting(sid, id)
 	m.followUps[sid] = slices.Delete(list, idx, idx+1)
 	return true, nil
 }
@@ -389,6 +390,57 @@ func (m *MemoryStore) RemoveFollowUp(_ context.Context, sid, id string) (bool, e
 func (m *MemoryStore) ClearFollowUps(_ context.Context, sid string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.cancelWaiting(sid, "")
 	delete(m.followUps, sid)
 	return nil
+}
+
+func (m *MemoryStore) cancelWaiting(sid, id string) {
+	for i, r := range m.runs[sid] {
+		if r.Status == protocol.TurnRunQueued && (id == "" || id == r.TurnID) {
+			r.Status = protocol.TurnRunFinished
+			r.StopReason = "cancelled"
+			r.FinishedAt = time.Now().UTC()
+			m.runs[sid][i] = r
+		}
+	}
+}
+
+// SaveQueuedJob couples follow-up changes to the run status under one lock.
+func (m *MemoryStore) SaveQueuedJob(j Job) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := j.Run
+	sid := r.SessionID
+	if _, ok := m.sessions[sid]; !ok {
+		return ErrNotFound
+	}
+	if j.FromQueue {
+		list := m.followUps[sid]
+		if len(list) == 0 || list[0].ID != r.TurnID {
+			return ErrJobBusy
+		}
+		m.followUps[sid] = slices.Delete(list, 0, 1)
+		for i, prev := range m.runs[sid] {
+			if prev.TurnID == r.TurnID {
+				r.CreatedAt = prev.CreatedAt
+				m.runs[sid][i] = r
+				return nil
+			}
+		}
+	} else {
+		m.followUps[sid] = append(m.followUps[sid], protocol.QueuedPrompt{ID: r.TurnID, SessionID: sid, Kind: "followup", Text: j.Prompt, Images: slices.Clone(j.Images), Schema: j.Schema, RequestID: j.RequestID})
+	}
+	m.runs[sid] = append(m.runs[sid], r)
+	return nil
+}
+
+func (m *MemoryStore) QueueDepth(context.Context) (int, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	n := 0
+	for _, items := range m.followUps {
+		n += len(items)
+	}
+	return n, nil
 }

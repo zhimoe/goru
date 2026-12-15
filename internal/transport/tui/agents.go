@@ -37,6 +37,8 @@ func (m *model) cmdAgents(arg string) {
 			return
 		}
 		m.pickAgents()
+	case "diff", "merge", "discard":
+		m.reviewAgent(action, id)
 	case "send":
 		if id == "" || instruction == "" {
 			m.appendError("Usage: /agents send <id> <message>")
@@ -99,7 +101,7 @@ func (m *model) cmdAgents(arg string) {
 		}
 		m.nextCmd = m.showToast("Steered agent "+shortID(id), false)
 	default:
-		m.appendError("Usage: /agents [list|report|wait|send|answer|stop|steer]")
+		m.appendError("Usage: /agents [list|report|wait|send|answer|stop|steer|diff|merge|discard]")
 	}
 }
 

@@ -26,6 +26,17 @@ func (r *Runtime) registerAgentTools() {
 		})
 	}
 	arg := func(args map[string]any, key string) string { v, _ := args[key].(string); return v }
+	register("agent_changes", "Preview one isolated child's changes and get a review digest.", protocol.RiskRead, []string{"agent_id"}, func(ctx context.Context, args map[string]any) (string, error) {
+		preview, key, err := r.AgentChanges(ctx, sessionIDFromCtx(ctx), arg(args, "agent_id"))
+		return "Review digest: " + key + "\n" + preview, err
+	})
+	register("merge_agent", "Merge the reviewed child changes into the current workspace. Requires the exact digest from agent_changes. Conflicts abort the whole batch.", protocol.RiskWrite, []string{"agent_id", "digest"}, func(ctx context.Context, args map[string]any) (string, error) {
+		err := r.ResolveAgent(ctx, sessionIDFromCtx(ctx), arg(args, "agent_id"), arg(args, "digest"), true)
+		if err != nil {
+			return "", err
+		}
+		return "Merged reviewed changes", nil
+	})
 	register("list_agents", "List direct child IDs, status and pending questions. Use wait_agent to retrieve a report.", protocol.RiskRead, []string{}, func(ctx context.Context, args map[string]any) (string, error) {
 		sessions, err := r.ListAgents(ctx, sessionIDFromCtx(ctx))
 		if err != nil {

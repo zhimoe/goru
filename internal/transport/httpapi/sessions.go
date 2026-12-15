@@ -137,10 +137,11 @@ func (s *Server) getTurnRun(ctx context.Context, sid, turnID string) (protocol.T
 func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 	sid := r.PathValue("id")
 	var body struct {
-		Prompt string                     `json:"prompt"`
-		Wait   bool                       `json:"wait"`
-		Schema any                        `json:"output_schema"`
-		Images []protocol.ImageAttachment `json:"images"`
+		QueueMode string                     `json:"queue_mode"`
+		Prompt    string                     `json:"prompt"`
+		Wait      bool                       `json:"wait"`
+		Schema    any                        `json:"output_schema"`
+		Images    []protocol.ImageAttachment `json:"images"`
 	}
 	if err := json.UnmarshalRead(r.Body, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -156,12 +157,30 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	switch body.QueueMode {
+	case "", "reject":
+	case "enqueue":
+		if body.Wait {
+			writeJSON(w, 400, map[string]string{"error": "enqueue requires wait=false"})
+			return
+		}
+	case "steer":
+		if body.Wait || len(body.Images) > 0 || body.Schema != nil || r.Header.Get("Idempotency-Key") != "" || strings.TrimSpace(body.Prompt) == "" {
+			writeJSON(w, 400, map[string]string{"error": "steer accepts a text prompt only"})
+			return
+		}
+		s.steer(w, r, body.Prompt)
+		return
+	default:
+		writeJSON(w, 400, map[string]string{"error": "invalid queue_mode"})
+		return
+	}
 	schema := engine.SchemaText(body.Schema)
 	if _, err := engine.ResolveSchema(schema); err != nil {
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
-	trace, status, err := s.startTurn(r.Context(), store.Job{Schema: schema, Run: protocol.TurnRun{SessionID: sid}, Prompt: body.Prompt, Images: body.Images, Key: r.Header.Get("Idempotency-Key")}, body.Wait)
+	trace, status, err := s.startTurn(r.Context(), store.Job{RequestID: r.Header.Get("X-Request-ID"), AllowQueue: body.QueueMode == "enqueue", Schema: schema, Run: protocol.TurnRun{SessionID: sid}, Prompt: body.Prompt, Images: body.Images, Key: r.Header.Get("Idempotency-Key")}, body.Wait)
 	if err != nil {
 		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return
@@ -170,7 +189,6 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSteer(w http.ResponseWriter, r *http.Request) {
-	sid := r.PathValue("id")
 	var body struct {
 		Instruction string `json:"instruction"`
 		Text        string `json:"text"`
@@ -179,7 +197,11 @@ func (s *Server) handleSteer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	item, err := s.rt.QueueSteer(r.Context(), sid, cmp.Or(body.Instruction, body.Text))
+	s.steer(w, r, cmp.Or(body.Instruction, body.Text))
+}
+func (s *Server) steer(w http.ResponseWriter, r *http.Request, text string) {
+	sid := r.PathValue("id")
+	item, err := s.rt.QueueSteer(r.Context(), sid, text)
 	if err != nil {
 		writeJSON(w, 409, map[string]string{"error": "could not queue steer"})
 		return

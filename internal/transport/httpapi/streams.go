@@ -118,6 +118,13 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	broker := s.brokerFor(sid)
 	ch, replay, resync, state, unsub := broker.subscribe(lastSeq)
 	defer unsub()
+	if s.rt.Engine != nil {
+		if steering, follow, err := s.rt.ListQueue(ctx, sid); err == nil {
+			state.Steering = steering
+			state.FollowUp = follow
+			state.PendingQueueCount = len(steering) + len(follow)
+		}
+	}
 	if !state.Busy {
 		if run, err := s.getTurnRun(ctx, sid, ""); err == nil {
 			state.LatestRun = &run
@@ -173,6 +180,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var cmd struct {
+			QueueMode   string `json:"queue_mode"`
 			Type        string `json:"type"`
 			Prompt      string `json:"prompt"`
 			Instruction string `json:"instruction"`
@@ -191,10 +199,17 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		}
 		switch cmd.Type {
 		case "prompt":
-			if _, status, err := s.startTurn(ctx, store.Job{Run: protocol.TurnRun{SessionID: sid}, Prompt: cmd.Prompt}, false); err != nil && status == http.StatusConflict {
-				if err := s.rt.Engine.QueueSteer(ctx, sid, cmd.Prompt); err != nil {
-					_ = sendJSON(map[string]any{"type": "command_error", "error": "steer rejected"})
+			if cmd.QueueMode != "enqueue" && cmd.QueueMode != "reject" && cmd.QueueMode != "" {
+				_ = sendJSON(map[string]any{"type": "command_error", "error": "invalid queue_mode"})
+				continue
+			}
+			job := store.Job{RequestID: r.Header.Get("X-Request-ID"), Run: protocol.TurnRun{SessionID: sid}, Prompt: cmd.Prompt, AllowQueue: cmd.QueueMode == "enqueue"}
+			if _, status, err := s.startTurn(ctx, job, false); err != nil {
+				// Older WS clients expect a busy prompt to steer the active turn.
+				if status == http.StatusConflict && cmd.QueueMode == "" && s.rt.Engine.QueueSteer(ctx, sid, cmd.Prompt) == nil {
+					continue
 				}
+				_ = sendJSON(map[string]any{"type": "command_error", "error": "prompt rejected"})
 			}
 		case "steer":
 			if err := s.rt.Engine.QueueSteer(ctx, sid, cmd.Instruction); err != nil {

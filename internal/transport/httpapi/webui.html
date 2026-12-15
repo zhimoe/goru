@@ -71,19 +71,21 @@
   <section class="term-wrap">
     <div id="output"></div>
     <div id="pending" aria-label="Pending approvals and questions"></div>
+    <div id="queue" aria-live="polite" style="max-height:8em;overflow:auto"></div>
     <div class="composer">
+      <button id="retry" class="btn" hidden>Retry interrupted turn</button>
       <span class="prompt-sym">goru&gt;</span>
       <input id="input" placeholder="Ask anything, /help, /mode auto, /audit, or press Enter..." autocomplete="off">
       <button class="btn btn-always" onclick="sendInput()">Send</button>
     </div>
     <div class="status">
       <span id="statusLeft">Ready</span>
-      <span id="statusRight">Enter to send · Esc to cancel</span>
+      <span id="statusRight">Enter to send or queue · Esc to cancel active turn</span>
     </div>
   </section>
   <section id="files" hidden>
     <h2>Workspace files</h2>
-    <label id="drop" for="upload">Drop or choose a file · 8 MiB<input hidden type="file" id="upload"></label>
+    <label id="drop" for="upload">Drop or choose a file · <span id="fileLimits"></span><input hidden type="file" id="upload"></label>
     <div id="artifacts"></div>
     <pre id="preview"></pre>
   </section>
@@ -195,6 +197,8 @@ document.getElementById('drop').ondrop = e => { e.preventDefault(); upload(e.dat
 async function refreshDoctor() {
   const d = await api('/api/v1/doctor');
   files.hidden = !d.files_enabled;
+  if (d.file_limits) document.getElementById('fileLimits').textContent =
+    d.file_limits.max_upload_bytes.toLocaleString() + ' bytes/file · ' + d.file_limits.max_session_artifacts + ' files/session';
   refreshFiles();
   document.getElementById('meta').textContent = `${d.provider}/${d.model} · mode:${d.approval_mode} · sandbox:${d.sandbox?.mode || 'off'} · tools:${d.active_tools}`;
 }
@@ -254,6 +258,8 @@ async function selectSession(id) {
     document.getElementById('pending').replaceChildren();
     pendingCards.clear();
     restorePending(state);
+    renderQueue(state);
+    showRetry(state);
     for (const m of (data.messages || [])) {
       if (m.role === 'user') appendLine('msg-user', `goru> ${m.content}`);
       else if (m.role === 'assistant' && m.content) appendLine('msg-asst', m.content);
@@ -316,6 +322,8 @@ async function connectWS(id) {
       lastSeq = state.last_seq;
       reconnectDelay = 250;
       restorePending(state);
+      renderQueue(state);
+      showRetry(state);
       if (state.busy) setStatus('Turn running');
       else if (state.latest_run?.status === 'interrupted') setStatus('Interrupted');
       else if (state.latest_run?.status === 'finished') setStatus(`Done (${state.latest_run.stop_reason})`);
@@ -334,7 +342,11 @@ async function connectWS(id) {
 function handleEvent(ev) {
   const p = ev.payload || {};
   switch (ev.type) {
+    case 'queue_update':
+      renderQueue(p);
+      break;
     case 'turn_start':
+      document.getElementById('retry').hidden = true;
       activeAsstEl = null; activeThinkEl = null;
       document.getElementById('statusLeft').textContent = `Running (${p.provider}/${p.model})...`;
       break;
@@ -383,6 +395,52 @@ function handleEvent(ev) {
 function removePending(id) {
   pendingCards.get(id)?.remove();
   pendingCards.delete(id);
+}
+
+function renderQueue(state) {
+  const queue = document.getElementById('queue');
+  const sid = currentSession;
+  queue.replaceChildren();
+  for (const item of [...(state.steering || []), ...(state.followup || [])]) {
+    const row = document.createElement('div');
+    const remove = document.createElement('button');
+    remove.className = 'pill';
+    remove.textContent = 'Withdraw';
+    remove.onclick = async () => {
+      remove.disabled = true;
+      try {
+        const result = await api(sessionURL(sid, 'queue/' + encodeURIComponent(item.id)), {method:'DELETE'});
+        if (sid === currentSession && !result.removed) row.remove();
+      } catch (err) {
+        remove.disabled = false;
+        if (sid === currentSession) setStatus(err.message);
+      }
+    };
+    row.append(remove, ' ' + (item.kind === 'steer' ? 'Steering' : 'Queued') + ' · ' + item.text.slice(0, 120));
+    queue.append(row);
+  }
+}
+
+function showRetry(state) {
+  const button = document.getElementById('retry');
+  const sid = currentSession;
+  const run = state.latest_run;
+  button.hidden = state.busy || run?.status !== 'interrupted';
+  if (button.hidden) return;
+  const key = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+  button.disabled = false;
+  button.onclick = async () => {
+    if (!confirm('Start a new turn with the original request? Earlier changes may already have been applied.')) return;
+    button.disabled = true;
+    try {
+      await api(sessionURL(sid, 'runs/' + encodeURIComponent(run.turn_id) + '/retry'), {
+        method:'POST', headers:{'Idempotency-Key':key}
+      });
+      if (sid === currentSession) button.hidden = true;
+    } catch (err) {
+      if (sid === currentSession) { button.disabled = false; setStatus(err.message); }
+    }
+  };
 }
 
 function restorePending(state) {
@@ -490,7 +548,7 @@ function sendInput() {
   appendLine('msg-user', `goru> ${txt}`);
   if (txt.startsWith('/')) { runSlash(txt).catch((err) => setStatus(err.message)); return; }
   if (ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify({ type: 'prompt', prompt: txt }));
+    ws.send(JSON.stringify({ type: 'prompt', prompt: txt, queue_mode: 'enqueue' }));
   }
 }
 

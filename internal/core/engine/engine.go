@@ -27,6 +27,10 @@ var ErrSessionBusy = errors.New("session is already running a turn")
 
 // TurnInput specifies a single turn executed by Engine.
 type TurnInput struct {
+	Registry      *tools.Registry
+	ToolWorkspace string
+	// ObserveRequest measures a model step, excluding time spent executing tools.
+	ObserveRequest   func(provider, model string, duration time.Duration, usage protocol.Usage)
 	ExpectedProvider string
 	ApprovalMode     string
 	OutputSchema     string

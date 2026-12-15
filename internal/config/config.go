@@ -92,6 +92,7 @@ type ProviderProfile struct {
 
 // MCPServerConfig configures a single MCP server connection.
 type MCPServerConfig struct {
+	Required            bool              `json:"required,omitzero"`
 	Enabled             bool              `json:"enabled"`
 	Transport           string            `json:"transport"` // "stdio" | "http" | "sse"
 	Command             string            `json:"command,omitempty"`
@@ -165,8 +166,14 @@ type ServerConfig struct {
 	EnableWebUI bool   `json:"enable_web_ui"`
 }
 
+type FileLimits struct {
+	MaxUploadBytes      int `json:"max_upload_bytes"`
+	MaxSessionArtifacts int `json:"max_session_artifacts"`
+}
+
 // Config is the root configuration object for Goru.
 type Config struct {
+	Files           FileLimits                 `json:"files"`
 	DefaultProvider ProviderType               `json:"default_provider"`
 	Workspace       string                     `json:"workspace,omitempty"`
 	DataDir         string                     `json:"data_dir,omitempty"`
@@ -421,6 +428,16 @@ func PermissionModeNames() []string {
 
 // Validate checks configuration bounds and normalizes enum fields.
 func (c *Config) Validate() error {
+	for name, server := range c.MCPServers {
+		if server.Required && !server.Enabled {
+			return fmt.Errorf("required MCP server %q must be enabled", name)
+		}
+	}
+	if c.Files.MaxUploadBytes < 0 || c.Files.MaxUploadBytes > 1<<30 || c.Files.MaxSessionArtifacts < 0 {
+		return errors.New("files: max_upload_bytes must be between 0 and 1 GiB and max_session_artifacts must be nonnegative")
+	}
+	c.Files.MaxUploadBytes = cmp.Or(c.Files.MaxUploadBytes, 8<<20)
+	c.Files.MaxSessionArtifacts = cmp.Or(c.Files.MaxSessionArtifacts, 32)
 	mode, err := ParsePermissionMode(c.Permissions.Mode)
 	if err != nil {
 		return err

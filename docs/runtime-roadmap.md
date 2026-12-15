@@ -77,7 +77,7 @@ GORU_REQUIRE_NATIVE=1 go test -count=1 -v ./internal/sandbox
 | 记忆与检索 | 跨会话长期记忆、语义/混合索引 | P1/P2 |
 | MCP 与扩展 | Resources/Prompts/Roots/Sampling/Elicitation、`tools/list_changed`、OAuth 2.1、插件 Manifest/权限/版本 | P1/P2 |
 | 多模态与业务闭环 | 通用资源内容块、内置 DOCX/XLSX/PPTX/PDF 解析、浏览器异常回收和接管、定时任务 | P1/P2 |
-| 模型与可观测性 | Gemini/Bedrock/Vertex、OTel/Prometheus、多租户/RBAC/审计导出 | P2 |
+| 模型与可观测性 | Gemini/Bedrock/Vertex、OTel、跨实例指标、多租户/RBAC/审计导出 | P2 |
 
 ## Manus 与 ChatGPT 能力对照
 
@@ -96,6 +96,10 @@ GORU_REQUIRE_NATIVE=1 go test -count=1 -v ./internal/sandbox
 | 接口 | 契约 |
 |---|---|
 | `POST /api/v1/sessions/{id}/prompt` | `wait: false` 返回 `202` 和 `trace.turn_id`。引擎工作与 HTTP 请求或 WebSocket 连接的结束解耦。运行记录写入成功后才接受任务，可以用现有 `/cancel` 取消。 |
+| `GET /api/v1/sessions/{id}/queue` | 返回 steering 和 followup。排队轮次的 item.id 即 trace.turn_id。 |
+| `DELETE /api/v1/sessions/{id}/queue/{itemID}` | 撤回待执行项，返回 removed。已开始的轮次使用 /cancel。 |
+| `POST /api/v1/sessions/{id}/queue/clear` | 清空待执行项。撤回的排队轮次记为 finished，stop_reason 为 cancelled。 |
+| `POST /api/v1/sessions/{id}/runs/{turnID}/retry` | SQLite 租约过期并归档后可显式重试，需新 Idempotency-Key。返回 202 和新的 trace.turn_id。 |
 | `GET /api/v1/sessions/{id}/runs/{turnID}` | 查询接受时间、运行状态和已记录的终止原因。正常关闭时取消活动轮次并等待写入终态。默认 SQLite 在进程重启后仍可查询。上一实例中未记录终态的轮次显示 `interrupted`，后续可以由用户发起新轮次。 |
 | `GET /api/v1/sessions/{id}/state` | 返回 `busy`、`active_turn_id`、`last_seq`、待审批、待回答，以及最新运行记录和已持久化的轮次摘要。 |
 | `GET /api/v1/sessions/{id}/events` | SSE 使用 `Last-Event-ID` 续传。服务端按实际发布顺序分配每个会话的游标，覆盖提问和计划等事件。 |
@@ -103,9 +107,13 @@ GORU_REQUIRE_NATIVE=1 go test -count=1 -v ./internal/sandbox
 | `DELETE /api/v1/sessions/{id}` | 空闲会话删除成功返回 204，运行中返回 409。不会删除工作区文件。 |
 | `POST /api/v1/model` 和 `POST /api/v1/mode` | JSON 中指定已有 session_id，分别配置 provider/model 或 mode。已开始的轮次保留原设置。 |
 
-prompt 可带 `Idempotency-Key`。同会话同键重试复用 turn_id，内容不同返回 409。每个会话只接受一个未完成任务，服务内有 8 个执行槽。SQLite 写入任务后才受理，Worker 领取后每 15 秒续租，租约 60 秒。重启后恢复未领取任务。已领取任务中断后不重放工具副作用，租约过期后清除占用。单个 SQLite 工作区只运行一个服务实例。
+HTTP prompt 的 queue_mode 默认 reject，忙时返回 409。传 `{"prompt":"整理结论","queue_mode":"enqueue","wait":false}` 时，空闲立即启动，忙时返回 202 并保存 queued 轮次。按入队顺序执行，出队时采用当时的模型和权限设置。取消当前轮次不会取消后续显式排队项。queue_mode 为 steer 时只接受文本，不支持 wait=true、图片、Schema 和幂等键，语义同 /steer。旧版 /followup 仍在上一轮成功后消费。内嵌 Web 显式发送 enqueue。旧 WebSocket 客户端省略模式时保留忙时插话行为。
 
-SSE 与 WebSocket 先查 512 条内存记录，较早游标从持久日志恢复，每会话约 8192 条。历史快照返回 last_seq 和 draft。待审批、提问以 session_state 为准，重复或过期回复返回 409。JSON 上限 1 MiB，prompt 为 2 MiB。单实例每秒最多 128 次请求或命令，其中 prompt、reload 和 compact 合计 12 次。HTTP 超限返回 429。
+中断重试会在当前会话新开一轮，使用原始提示词、图片和 Schema。请先核对已经生效的写操作。原轮次保留 interrupted，已领取的轮次不会自动重放。租约未过期、缺少原始请求或使用内存存储时返回 409。已中断请求在会话删除前保留于 SQLite，按敏感数据管理。
+
+prompt 可带 `Idempotency-Key`。同会话同键重试复用 turn_id，内容不同返回 409。每个会话同时只执行一个任务，可显式排队，服务内有 8 个执行槽。SQLite 写入任务后才受理，Worker 领取后每 15 秒续租，租约 60 秒。重启后恢复未领取任务。已领取任务中断后不重放工具副作用，租约过期后清除占用。单个 SQLite 工作区只运行一个服务实例。
+
+SSE 与 WebSocket 先查 512 条内存记录，较早游标从持久日志恢复，每会话约 8192 条。历史快照返回 last_seq 和 draft。待审批、提问以 session_state 为准，重复或过期回复返回 409。JSON 上限 1 MiB，prompt 为 2 MiB。单实例每秒最多 128 次请求或命令，其中 prompt、retry、reload 和 compact 合计 12 次。HTTP 超限返回 429。
 
 prompt、turn.run 和 session/prompt 可带 output_schema，Go SDK 提供 RunStructured，Python run_turn 支持 output_schema。CLI 仍支持内联 Schema 或文件。引擎在首次验证失败后带错误信息纠正一次，最终答案通过校验后才输出。
 
@@ -117,11 +125,13 @@ prompt、turn.run 和 session/prompt 可带 output_schema，Go SDK 提供 RunStr
 
 | 接口 | 契约 |
 |---|---|
+| POST /api/v1/sessions/{id}/uploads/register | JSON 示例 `{"path":"inputs/sales.xlsx","sha256":"完整的64位十六进制摘要"}`。仅支持 inputs 直属普通文件。返回 201 和输入记录。下载使用快照，工具读取挂载路径，平台须维持源文件不变。 |
+| DELETE /api/v1/sessions/{id}?purge_files=true | 需启用认证文件服务。删除会话后仅清理内容未变的托管上传及其空目录。204 响应头 Goru-Retained-Uploads 记录跳过或清理失败的托管项数。保留挂载源文件和所有用户工作区输出。省略参数不清理磁盘。 |
 | POST /api/v1/sessions/{id}/uploads?name=sales.csv | 会话需已存在。请求体为原始字节，文件名用 URL 编码。201 返回输入记录和相对路径。只读模式拒绝上传。 |
-| GET /api/v1/sessions/{id}/artifacts | 返回 artifacts 数组。输入和输出共享每会话 32 个记录限额，单个最多 8 MiB。重复发布生成新 ID。 |
+| GET /api/v1/sessions/{id}/artifacts | 返回 artifacts 数组。输入和输出默认每会话合计 32 个，单个默认最多 8 MiB。重复发布生成新 ID。 |
 | GET /api/v1/sessions/{id}/artifacts/{artifact} | 按记录读取快照字节，ETag 为带引号的 SHA-256。Web 面板以纯文本预览前 64 KiB 的 md、txt、csv、json、log 文件。 |
 
-上传文件在工作区的独立 goru-upload- 目录下。publish_artifact 是写风险工具，可将工作区内已有普通文件复制成输出快照。所有会话共享工作区，因此只在同一信任域内使用。CLI 的 `goru sessions delete` 会清除数据库内的产物；HTTP DELETE 提供相同的数据库清理。磁盘上的输入和生成目录由部署方管理。快照、日志和 SQLite 均应按敏感数据管理。文件回退仅跟踪内置编辑工具。
+上传文件在工作区的独立 goru-upload- 目录下。publish_artifact 是写风险工具，可将工作区内已有普通文件复制成输出快照。所有会话共享工作区，因此只在同一信任域内使用。CLI 的 `goru sessions delete` 会清除数据库内的产物；HTTP DELETE 提供相同的数据库清理。默认保留磁盘文件。显式 purge_files 只处理托管上传，生成目录由部署方管理。快照、日志和 SQLite 均应按敏感数据管理。文件回退仅跟踪内置编辑工具。
 
 ### 可选 Office MCP
 
@@ -160,3 +170,41 @@ prompt、turn.run 和 session/prompt 可带 output_schema，Go SDK 提供 RunStr
 1. 给用户插件引入清单、命名空间、版本和权限，保留兼容的本地 JS/TS 加载路径。先支持本地安装、启停与 MCP 重载恢复，再建设工作区级 Web 管理和扩展来源管理。
 2. 对齐 Go SDK 和 Python SDK 的交互、逐轮配置及诊断接口，稳定 HTTP/RPC 事件契约。
 3. 完成任务指标、审计导出、故障定位、运维手册和多节点执行前的容量压测。
+
+### 文件容量与服务探针
+
+配置 files.max_upload_bytes 控制上传、挂载注册和发布，files.max_session_artifacts 控制会话内输入输出总数。0 使用默认值，负值无效，单文件配置最多 1 GiB。/api/v1/doctor 的 file_limits 返回生效值。文件在内存中读取并由存储层保存完整快照，按并发数预留内存及磁盘。编辑、回退和 TUI 导出的上限仍为 8 MiB。
+
+GET /healthz 检查 HTTP 存活。GET /readyz 检查服务未关闭、引擎已初始化、SQLite 可连接、工作区允许创建和删除临时文件，以及每个配置了 required=true 的 MCP 能列出工具。成功返回 200，未就绪返回 503。两个端点免认证且无正文，建议仅对内部探针开放。就绪检查不验证模型凭据或远端推理。原 /health 保留。
+
+### 运行指标与请求关联
+
+设置服务令牌后用 Bearer 访问 GET /metrics。未配置令牌时不注册此路由。每个实例独立统计，进程重启后计数器重新累计。队列深度直接读取当前工作区。
+
+| 指标 | 含义 |
+|---|---|
+| goru_active_turns | 进入执行阶段的 Web 轮次，含等待审批的轮次 |
+| goru_queue_depth | 等待执行的 followup 数量，不含 steer |
+| goru_llm_request_duration_seconds | Web 主轮次每步模型调用耗时，按 provider、model 输出 sum 和 count，含提供商内部重试 |
+| goru_llm_tokens_total | 按 provider、model 和 type 汇总模型上报用量，缓存和推理项可能与输入输出重叠 |
+| goru_tool_calls_total | 从结束轮次的工具记录按 tool、status 汇总 |
+
+服务在 stderr 写 JSON 轮次日志。通过 X-Request-ID 传入 1 到 128 位字母、数字、下划线、点、冒号或连字符。缺失、非法或命中脱敏规则时重新生成。HTTP 返回同名响应头。排队和执行日志可按 request_id、session_id、turn_id 关联。WS 同一连接复用握手请求 ID。
+
+### Python 异步接入
+
+在仓库根目录执行 `python -m pip install './sdk/python[async]'`。同步客户端仍可无依赖使用。异步 run_turn 默认 wait=False。长连接提前退出时用 aclosing 释放连接。重连时传入最后成功处理的 seq。审批和提问可在另一协程调用 approve 和 answer。
+
+```python
+from contextlib import aclosing
+from goru_sdk import AsyncGoruHTTPClient
+
+async def submit(url, token, sid, prompt, key, cursor):
+    async with AsyncGoruHTTPClient(url, token) as api:
+        reply = await api.run_turn(sid, prompt, queue_mode="enqueue", idempotency_key=key)
+        tid = reply["trace"]["turn_id"]
+        async with aclosing(api.stream_events(sid, str(cursor))) as events:
+            async for event in events:
+                if event.get("turn_id") == tid and event["type"] == "done":
+                    return await api.run_status(sid, tid)
+```

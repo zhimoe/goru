@@ -22,7 +22,14 @@ func (r *Runtime) FilesEnabled() bool { return r.filesEnabled }
 
 var ErrInvalidFilename = errors.New("expected a plain filename")
 
+func validUploadName(name string) bool {
+	return len(name) <= 180 && strings.TrimSpace(name) != "" && !strings.HasPrefix(name, ".") &&
+		!strings.ContainsAny(name, "/\\:") && strings.IndexFunc(name, unicode.IsControl) < 0 && filepath.IsLocal(name)
+}
+
 func (r *Runtime) Upload(ctx context.Context, sid, name string, data []byte) (protocol.Artifact, error) {
+	r.uploadMu.RLock()
+	defer r.uploadMu.RUnlock()
 	var a protocol.Artifact
 	if !r.filesEnabled || config.IsReadOnlyMode(r.Policy.SessionMode(sid)) {
 		return a, os.ErrPermission
@@ -30,11 +37,11 @@ func (r *Runtime) Upload(ctx context.Context, sid, name string, data []byte) (pr
 	if _, err := r.Store.GetSession(ctx, sid); err != nil {
 		return a, err
 	}
-	if len(name) > 180 || strings.TrimSpace(name) == "" || strings.HasPrefix(name, ".") || strings.ContainsAny(name, "/\\:") || strings.IndexFunc(name, unicode.IsControl) >= 0 || !filepath.IsLocal(name) {
+	if !validUploadName(name) {
 		return a, ErrInvalidFilename
 	}
-	if len(data) > workspace.MaxFileBytes {
-		return a, fmt.Errorf("upload exceeds %d bytes", workspace.MaxFileBytes)
+	if len(data) > r.Config.Files.MaxUploadBytes {
+		return a, fmt.Errorf("upload exceeds %d bytes", r.Config.Files.MaxUploadBytes)
 	}
 	root, err := os.OpenRoot(r.Config.Workspace)
 	if err != nil {
@@ -50,8 +57,8 @@ func (r *Runtime) Upload(ctx context.Context, sid, name string, data []byte) (pr
 	}
 	path := filepath.Join(dir, name)
 	a = protocol.Artifact{ID: id, SessionID: sid, Name: name, Path: filepath.ToSlash(path), Kind: "input", Size: len(data), SHA256: store.HashBytes(data), CreatedAt: time.Now().UTC()}
-	if err = workspace.Replace(root, path, workspace.Image{Exists: true, Mode: 0600, Data: data}); err == nil {
-		err = r.Store.SaveArtifact(ctx, a, data)
+	if err = workspace.ReplaceLimited(root, path, workspace.Image{Exists: true, Mode: 0600, Data: data}, r.Config.Files.MaxUploadBytes); err == nil {
+		err = r.Store.SaveArtifact(ctx, a, data, r.Config.Files.MaxSessionArtifacts)
 	}
 	if err != nil {
 		_ = root.Remove(path)
@@ -80,7 +87,7 @@ func (r *Runtime) registerArtifactTool() {
 				return "", err
 			}
 			defer root.Close()
-			img, err := workspace.Read(root, rel)
+			img, err := workspace.ReadLimited(root, rel, r.Config.Files.MaxUploadBytes)
 			if err != nil {
 				return "", err
 			}
@@ -88,10 +95,129 @@ func (r *Runtime) registerArtifactTool() {
 				return "", os.ErrNotExist
 			}
 			a := protocol.Artifact{ID: uuid.New().String(), SessionID: sid, Name: filepath.Base(rel), Path: filepath.ToSlash(rel), Kind: "output", Size: len(img.Data), SHA256: store.HashBytes(img.Data), CreatedAt: time.Now().UTC()}
-			if err := r.Store.SaveArtifact(ctx, a, img.Data); err != nil {
+			if err := r.Store.SaveArtifact(ctx, a, img.Data, r.Config.Files.MaxSessionArtifacts); err != nil {
 				return "", err
 			}
 			return protocol.MarshalJSONString(a), nil
 		},
 	})
+}
+
+var ErrInvalidInput = errors.New("expected a regular inputs/<filename> file and matching SHA-256")
+var ErrUploadSize = errors.New("input exceeds file limit")
+
+// RegisterInput keeps the mounted path for tools and snapshots the verified bytes
+// for downloads, just like an HTTP upload. The mount remains platform-owned.
+func (r *Runtime) RegisterInput(ctx context.Context, sid, path, digest string) (protocol.Artifact, error) {
+	r.uploadMu.RLock()
+	defer r.uploadMu.RUnlock()
+	var a protocol.Artifact
+	if !r.filesEnabled || config.IsReadOnlyMode(r.Policy.SessionMode(sid)) {
+		return a, os.ErrPermission
+	}
+	if _, err := r.Store.GetSession(ctx, sid); err != nil {
+		return a, err
+	}
+	name, ok := strings.CutPrefix(path, "inputs/")
+	if !ok || !validUploadName(name) || len(digest) != 64 {
+		return a, ErrInvalidInput
+	}
+	root, err := os.OpenRoot(r.Config.Workspace)
+	if err != nil {
+		return a, err
+	}
+	defer root.Close()
+	inputs, err := openPlainDir(root, "inputs")
+	if err != nil {
+		return a, ErrInvalidInput
+	}
+	defer inputs.Close()
+	info, err := inputs.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() {
+		return a, ErrInvalidInput
+	}
+	if info.Size() > int64(r.Config.Files.MaxUploadBytes) {
+		return a, ErrUploadSize
+	}
+	img, err := workspace.ReadLimited(inputs, name, r.Config.Files.MaxUploadBytes)
+	if err != nil || !img.Exists {
+		return a, ErrInvalidInput
+	}
+	hash := store.HashBytes(img.Data)
+	if !strings.EqualFold(hash, digest) {
+		return a, ErrInvalidInput
+	}
+	a = protocol.Artifact{ID: uuid.New().String(), SessionID: sid, Name: name, Path: path, Kind: "input", Size: len(img.Data), SHA256: hash, CreatedAt: time.Now().UTC()}
+	return a, r.Store.SaveArtifact(ctx, a, img.Data, r.Config.Files.MaxSessionArtifacts)
+}
+
+func openPlainDir(root *os.Root, name string) (*os.Root, error) {
+	info, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, os.ErrInvalid
+	}
+	dir, err := root.OpenRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	actual, err := dir.Stat(".")
+	if err != nil || !os.SameFile(info, actual) {
+		dir.Close()
+		return nil, os.ErrInvalid
+	}
+	return dir, nil
+}
+
+// DeleteAndPurge excludes concurrent upload commits between listing and deletion.
+// Return a count of retained managed files so cleanup failures are visible.
+func (r *Runtime) DeleteAndPurge(ctx context.Context, sid string) (int, error) {
+	r.uploadMu.Lock()
+	defer r.uploadMu.Unlock()
+	items, err := r.Store.ListArtifacts(ctx, sid)
+	if err != nil {
+		return 0, err
+	}
+	root, err := os.OpenRoot(r.Config.Workspace)
+	if err != nil {
+		return 0, err
+	}
+	defer root.Close()
+	if err := r.DeleteSession(ctx, sid); err != nil {
+		return 0, err
+	}
+	retained := 0
+	for _, a := range items {
+		dir := "goru-upload-" + a.ID
+		if a.Kind != "input" || !validUploadName(a.Name) || !validUploadName(dir) || a.Path != dir+"/"+a.Name {
+			continue
+		}
+		if err := purgeUpload(root, dir, a); err != nil && !errors.Is(err, os.ErrNotExist) {
+			retained++
+		}
+	}
+	return retained, nil
+}
+
+func purgeUpload(root *os.Root, dir string, a protocol.Artifact) error {
+	d, err := openPlainDir(root, dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	img, err := workspace.ReadLimited(d, a.Name, a.Size)
+	if err != nil {
+		return err
+	}
+	if img.Exists {
+		if store.HashBytes(img.Data) != a.SHA256 {
+			return os.ErrInvalid
+		}
+		if err := d.Remove(a.Name); err != nil {
+			return err
+		}
+	}
+	return root.Remove(dir)
 }

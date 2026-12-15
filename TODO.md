@@ -1,5 +1,16 @@
 # Goru 工程 TODO
 
+## [Local TUI 与 Web Agent 开发清单](docs/plans/2026-12-15-cloud-agent.md)
+
+## 本地 Agent 交付（2026-12-15）
+
+- [x] P0-03 [多文件补丁](internal/tools/coding/patch.go)、[批次预检与失败回滚](internal/workspace/batch.go)。每轮沿用用户消息检查点。/changes 支持按文件或编号代码块撤销，/rewind 回退整个分支。已覆盖冲突、中途失败、外部改动、失效快照和连续回退。
+- [x] P0-04 [终端](internal/tools/coding/terminal.go) 支持前台输出事件、交互管道、Unix PTY、输入与 EOF、任务日志分页、完成提醒和会话归属校验。Windows 原生 ConPTY 仍属平台扩展。
+- [x] A04 [Git 工作树隔离](internal/core/runtime/worktree.go) 和父会话审查。已覆盖两代理同文件冲突、脏工作区、摘要变化、拒绝、清理失败和回退。
+- [ ] LSP 暂缓。先统计现有 grep、局部读取和编译验证难以解决的定位任务，再评估按需接入。暂不增加独立符号工具组。
+
+详见 [TUI 命令](docs/tui-commands.md)。下面为较早版本的对照记录。
+
 ## CLI 与 Agent 对齐复核（2026-12-13）
 
 复核基线 `14c765a`。Goru 已覆盖单轮脚本、交互式计划和审查、会话分支、同步委派与后台任务管理。后台任务已有结果回收与父子问答。下一步优先解决**并行写入隔离**，再扩展批量委派。下面的清单维护当前进度，[原里程碑](docs/plans/2026-12-12-cli-tui-parity.md)保留历史设计。
@@ -27,7 +38,7 @@
 
 ### 下一轮待办与验收
 
-- [ ] **P1 A04 隔离写入**。先支持可选 worktree 和独立变更预览，再开放批量写任务。覆盖脏工作区、冲突、拒绝合并和清理失败。默认不得覆盖用户未提交文件。
+- [x] **P1 A04 隔离写入**。先支持可选 worktree 和独立变更预览，再开放批量写任务。覆盖脏工作区、冲突、拒绝合并和清理失败。默认不得覆盖用户未提交文件。
 - [ ] **P1 C05 脚本与会话**。增加工作区内继续最近主会话、无交互只读 review、单次预算和主代理选择。验证空工作区、排除子代理、参数冲突、退出码及 stdout 只含约定格式。保留现有 JSON 与 JSONL 区分。
 - [ ] **P1 C06 恢复一致性**。覆盖重启后的模型选择、工具禁用列表、子代理原始授权范围、计划草稿与原审批模式。显式覆盖和凭据缺失须有确定行为。测试 TUI、headless、ACP 在切换会话后互不串用配置。
 - [ ] **P2 C07 交互与平台**。分开验收 ACP 图片能力协商、Windows 原生控制台粘贴与取消、大会话搜索性能。Windows 沙箱后端另立里程碑，不能用 CMD smoke 代替隔离验收。
@@ -144,8 +155,8 @@
 
 | 能力域 | review 说法 | 核实结果 |
 |---|---|---|
-| 代码理解与编辑 | 缺 LSP、Tree-sitter/AST、多文件原子 Patch/Unified Diff、Git worktree/PR | 代码中均无实现；`internal/diff` 只用于审批预览，不负责应用 |
-| 终端与执行 | 缺 PTY、实时 stdout/stderr 流式推送、Windows 原生沙箱 | `run_command` 只有结束后的有界输出和后台轮询；无 PTY/流式事件；Windows 无沙箱 |
+| 代码理解与编辑 | 缺 LSP、Tree-sitter/AST、多文件原子 Patch/Unified Diff、Git worktree/PR | 已支持文本补丁、冲突检测和 Git 工作树。LSP、AST、PR 自动化留待评估 |
+| 终端与执行 | 缺 PTY、实时 stdout/stderr 流式推送、Windows 原生沙箱 | 已支持 Unix PTY 和实时输出。Windows 原生沙箱和 ConPTY 待做 |
 | 记忆与检索 | 缺跨会话长期记忆、语义/混合索引 | 只有会话内 SQLite 历史 + 压缩摘要；`tool_search` 已支持多词匹配与授权范围内的 BM25 排序 |
 | MCP 与扩展 | 缺 Resources/Prompts/Roots/Sampling/Elicitation、`tools/list_changed`、OAuth 2.1、插件 Manifest/权限/版本 | `internal/mcp/manager.go` 只做 `ListTools` 和静态 Header；插件只有 JS/TS 文件与 `PluginInfo` |
 | 多模态与业务闭环 | 缺通用资源块；缺内置 DOCX/XLSX/PPTX/PDF 解析；缺浏览器人工接管；缺定时任务 | 工具已支持文本与图片；Go 侧无 Office 解析；浏览器在会话删除和运行时关闭时回收；无调度器 |

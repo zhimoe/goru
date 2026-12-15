@@ -570,6 +570,10 @@ func renderToolEntry(e *entry, width int) []string {
 	if e.meta != "" {
 		row += dimStyle.Render(" (" + e.meta + ")")
 	}
+	if e.running && e.text != "" {
+		lines := outputLines(e.text, width, false, 200)
+		return append([]string{fitLine(row, width)}, lines[max(0, len(lines)-5):]...)
+	}
 	expandable := !e.running && strings.TrimSpace(e.text) != ""
 	if e.expanded {
 		row = appendHint(row, "Ctrl+O to collapse", width)

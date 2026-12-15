@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	ws "github.com/zhimoe/goru/internal/workspace"
+	"io"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -17,6 +17,7 @@ import (
 	"github.com/zhimoe/goru/internal/protocol"
 	"github.com/zhimoe/goru/internal/sandbox"
 	"github.com/zhimoe/goru/internal/tools"
+	ws "github.com/zhimoe/goru/internal/workspace"
 )
 
 // CommandError carries structured status, exit code, and bounded output for failed shell commands.
@@ -45,6 +46,9 @@ const (
 )
 
 type bgJob struct {
+	input      io.WriteCloser
+	inputMu    sync.Mutex
+	tty        bool
 	owner      string
 	id         string
 	command    string
@@ -62,6 +66,7 @@ type bgJob struct {
 // ShellManager tracks background shell jobs with bounded output and finished-job retention.
 type ShellManager struct {
 	background     sync.WaitGroup
+	closed         bool
 	second         time.Duration
 	mu             sync.Mutex
 	jobs           map[string]*bgJob
@@ -115,12 +120,13 @@ func (m *ShellManager) pruneCompletedLocked() {
 
 func (m *ShellManager) CloseAll() {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.closed = true
 	for _, j := range m.jobs {
 		j.cancel()
-		_ = proc.KillGroup(j.cmd)
 	}
 	clear(m.jobs)
+	m.mu.Unlock()
+	m.background.Wait()
 }
 
 // RegisterShell registers run_command, bash_output, and kill_shell with OS sandbox support.
@@ -129,6 +135,7 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 		mgr = NewShellManager()
 	}
 
+	registerInput(reg, mgr)
 	reg.MustRegister(&tools.FuncTool{
 		ToolName: "run_command",
 		ToolDesc: "Execute a shell command inside the workspace (respecting the active OS sandbox). Foreground by default; use background=true only for servers, watchers, or commands that do not finish. Supports optional timeout_sec.",
@@ -138,6 +145,8 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 				"command":     map[string]any{"type": "string", "description": "Shell command to execute"},
 				"cwd":         map[string]any{"type": "string", "description": "Working directory (default workspace)"},
 				"timeout_sec": map[string]any{"type": "integer", "description": "Timeout in seconds (default 60)"},
+				"interactive": map[string]any{"type": "boolean", "description": "Keep stdin open for write_stdin (background only)"},
+				"tty":         map[string]any{"type": "boolean", "description": "Use an interactive PTY (Unix background only). Run sh -i for a persistent shell."},
 				"background":  map[string]any{"type": "boolean", "description": "Run in background and return job_id"},
 			},
 			"required": []string{"command"},
@@ -171,6 +180,11 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 			timeout := time.Duration(timeoutSec) * mgr.second
 			bg, _ := args["background"].(bool)
 
+			tty, _ := args["tty"].(bool)
+			interactive, _ := args["interactive"].(bool)
+			if !bg && (tty || interactive) {
+				return "", errors.New("tty and interactive require background=true")
+			}
 			if bg {
 				bgCtx, cancel := context.WithTimeout(context.Background(), timeout)
 				cmd, err := buildShellCommand(bgCtx, sb, command)
@@ -179,25 +193,49 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 					return "", err
 				}
 				cmd.Dir = cwd
-				outBuf := proc.NewBoundedBuffer(mgr.outputLimit())
+				outBuf := proc.NewTailBuffer(mgr.outputLimit())
 				job := &bgJob{owner: tools.SessionID(ctx), id: uuid.New().String(), command: command, cmd: cmd, cancel: cancel, buf: outBuf, startedAt: time.Now().UTC()}
-				cmd.Stdout = outBuf
-				cmd.Stderr = outBuf
-				if err := cmd.Start(); err != nil {
+				cmd.WaitDelay = time.Second
+				closeTerminal := func() {}
+				if tty {
+					job.tty = true
+					job.input, closeTerminal, err = startTerminal(cmd, outBuf)
+				} else {
+					cmd.Stdout = outBuf
+					cmd.Stderr = outBuf
+					if interactive {
+						job.input, err = cmd.StdinPipe()
+					}
+					if err == nil {
+						err = cmd.Start()
+					}
+				}
+				if err != nil {
+					if job.input != nil {
+						job.input.Close()
+					}
 					cancel()
 					return "", err
 				}
 				_ = proc.AttachGroup(cmd)
 				mgr.mu.Lock()
+				if mgr.closed {
+					mgr.mu.Unlock()
+					cancel()
+					_ = cmd.Wait()
+					closeTerminal()
+					proc.ReleaseGroup(cmd)
+					return "", errors.New("shell manager closed")
+				}
 				mgr.jobs[job.id] = job
 				mgr.pruneCompletedLocked()
-				mgr.mu.Unlock()
 				mgr.background.Go(func() {
 					defer proc.ReleaseGroup(cmd)
 					err := cmd.Wait()
 					timedOut := errors.Is(bgCtx.Err(), context.DeadlineExceeded)
 					cancel()
 					_ = proc.KillGroup(cmd)
+					closeTerminal()
 					job.mu.Lock()
 					job.done = true
 					job.timedOut = timedOut
@@ -208,7 +246,8 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 					mgr.pruneCompletedLocked()
 					mgr.mu.Unlock()
 				})
-				reg.Activate(ctx, "bash_output", "kill_shell")
+				mgr.mu.Unlock()
+				reg.Activate(ctx, "bash_output", "kill_shell", "write_stdin")
 				return fmt.Sprintf("Started background job %s", job.id), nil
 			}
 
@@ -220,11 +259,13 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 			}
 			cmd.Dir = cwd
 			outBuf := proc.NewBoundedBuffer(mgr.outputLimit())
-			cmd.Stdout = outBuf
-			cmd.Stderr = outBuf
+			cmd.WaitDelay = time.Second
+			finishOutput := streamCommand(ctx, cmd, outBuf)
+			defer finishOutput()
 			if err = cmd.Start(); err == nil {
 				_ = proc.AttachGroup(cmd)
 				err = cmd.Wait()
+				_ = proc.KillGroup(cmd)
 				proc.ReleaseGroup(cmd)
 			}
 			outStr := outBuf.String()
@@ -252,11 +293,12 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 
 	reg.MustRegister(&tools.FuncTool{
 		ToolName: "bash_output",
-		ToolDesc: "Read output and status of a background shell job.",
+		ToolDesc: "Read output and status of a background shell job. Optional offset and limit in bytes.",
 		ToolParams: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"job_id": map[string]any{"type": "string", "description": "Background job ID"},
+				"offset": map[string]any{"type": "integer", "minimum": 0}, "limit": map[string]any{"type": "integer", "minimum": 1},
 			},
 			"required": []string{"job_id"},
 		},
@@ -282,7 +324,10 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 					status = "exited (0)"
 				}
 			}
-			return fmt.Sprintf("Job %s [%s]:\n%s", id, status, job.buf.String()), nil
+			out := job.buf.String()
+			start := min(len(out), max(0, intArg(args, "offset", 0)))
+			end := start + min(len(out)-start, max(1, intArg(args, "limit", len(out))))
+			return fmt.Sprintf("Job %s [%s]:\n%s", id, status, strings.ToValidUTF8(out[start:end], "")), nil
 		},
 	})
 
@@ -307,7 +352,6 @@ func RegisterShell(reg *tools.Registry, workspace string, sb *sandbox.Sandbox, m
 				return "", fmt.Errorf("unknown job_id %q", id)
 			}
 			job.cancel()
-			_ = proc.KillGroup(job.cmd)
 			return fmt.Sprintf("Killed job %s", id), nil
 		},
 	})
@@ -402,7 +446,6 @@ func (m *ShellManager) KillJob(owner, id string) error {
 		return fmt.Errorf("unknown job_id %q", id)
 	}
 	job.cancel()
-	_ = proc.KillGroup(job.cmd)
 	return nil
 }
 

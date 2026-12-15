@@ -1,0 +1,259 @@
+package runtime
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/zhimoe/goru/internal/config"
+	"github.com/zhimoe/goru/internal/core/engine"
+	"github.com/zhimoe/goru/internal/diff"
+	"github.com/zhimoe/goru/internal/proc"
+	"github.com/zhimoe/goru/internal/protocol"
+	"github.com/zhimoe/goru/internal/sandbox"
+	"github.com/zhimoe/goru/internal/security"
+	"github.com/zhimoe/goru/internal/store"
+	"github.com/zhimoe/goru/internal/tools"
+	"github.com/zhimoe/goru/internal/tools/coding"
+	"github.com/zhimoe/goru/internal/workspace"
+)
+
+// A detached tree has a private tool catalog. Never fall back to extensions
+// whose working directory or writable resources belong to the parent.
+type agentTree struct {
+	parent, dir string
+	registry    *tools.Registry
+	mu          sync.Mutex
+	changes     map[string]workspace.Change
+}
+
+func (t *agentTree) git(ctx context.Context, args ...string) error {
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-C", t.parent}, args...)...)
+	cmd.Env = append(sandbox.Environment(), "GIT_TERMINAL_PROMPT=0")
+	cmd.WaitDelay = time.Second
+	proc.ConfigureGroup(cmd)
+	output := proc.NewBoundedBuffer(4096)
+	cmd.Stderr = output
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("git worktree: %w: %s", err, output.String())
+	}
+	return nil
+}
+
+func (r *Runtime) newAgentTree(ctx context.Context) (*agentTree, error) {
+	if _, err := os.Lstat(filepath.Join(r.Config.Workspace, ".git")); err != nil {
+		return nil, errors.New("isolation requires a Git workspace root with a commit")
+	}
+	base, err := os.MkdirTemp("", "goru-agent-*")
+	if err != nil {
+		return nil, err
+	}
+	t := &agentTree{parent: r.Config.Workspace, dir: filepath.Join(base, "tree"), changes: make(map[string]workspace.Change), registry: tools.NewRegistry()}
+	if err := t.git(ctx, "worktree", "add", "--detach", t.dir, "HEAD"); err != nil {
+		if _, statErr := os.Lstat(filepath.Join(t.dir, ".git")); statErr == nil {
+			err = errors.Join(err, t.remove())
+		} else {
+			_ = os.Remove(base)
+		}
+		return nil, err
+	}
+	coding.RegisterFilesystem(t.registry, coding.Options{Workspace: t.dir, Journal: t.journal})
+	coding.RegisterSearch(t.registry, t.dir)
+	for _, name := range []string{"ask_parent", "update_plan"} {
+		if tool, ok := r.Registry.Get(name); ok {
+			t.registry.MustRegister(tool)
+		}
+	}
+	// Only permit validation commands when the OS can enforce read-only access.
+	cfg := r.Config.Sandbox
+	cfg.Mode = "read-only"
+	cfg.Require = true
+	cfg.WriteRoots = nil
+	sb := sandbox.New(t.dir, cfg)
+	if sb.Detect().Available {
+		coding.RegisterShell(t.registry, t.dir, sb, r.Shells)
+	}
+	return t, nil
+}
+
+func (t *agentTree) bind(in *engine.TurnInput) {
+	in.Registry = t.registry
+	in.ToolWorkspace = t.dir
+	in.SystemExtra += "\nDetached Git HEAD worktree. Use relative paths. Edit through file tools only. The parent will review and merge your changes."
+}
+
+func (t *agentTree) journal(ctx context.Context, changes []workspace.Change, apply func() error) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	next := maps.Clone(t.changes)
+	for _, c := range changes {
+		name, err := workspace.Relative(t.dir, c.Path)
+		if err != nil {
+			return err
+		}
+		if strings.EqualFold(strings.Split(filepath.ToSlash(name), "/")[0], ".git") {
+			return errors.New("worktree metadata is read-only")
+		}
+		if prev, ok := next[name]; ok {
+			c.Before = prev.Before
+		}
+		c.Path = filepath.Join(t.parent, name)
+		next[name] = c
+	}
+	if err := apply(); err != nil {
+		return err
+	}
+	t.changes = next
+	return nil
+}
+
+func (t *agentTree) review() ([]workspace.Change, string, string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var out, hash strings.Builder
+	var batch []workspace.Change
+	for _, name := range slices.Sorted(maps.Keys(t.changes)) {
+		c := t.changes[name]
+		if c.Before.Exists == c.After.Exists && bytes.Equal(c.Before.Data, c.After.Data) && c.Before.Mode == c.After.Mode {
+			continue
+		}
+		batch = append(batch, c)
+		fmt.Fprintf(&hash, "%q %t %o %s %t %o %s\n", name, c.Before.Exists, c.Before.Mode, store.HashBytes(c.Before.Data), c.After.Exists, c.After.Mode, store.HashBytes(c.After.Data))
+		fmt.Fprintf(&out, "%s (%t → %t)\n%s", name, c.Before.Exists, c.After.Exists, diff.Unified(name, string(c.Before.Data), string(c.After.Data)))
+	}
+	return batch, out.String(), store.HashBytes([]byte(hash.String()))
+}
+
+func (t *agentTree) remove() error {
+	// Restore only known agent edits. A normal Git removal then refuses
+	// unreviewed files, unlike a forced removal of a dirty checkout.
+	var undo []workspace.Change
+	for name, c := range t.changes {
+		if !c.After.Exists && !c.Before.Exists {
+			continue
+		}
+		undo = append(undo, workspace.Change{Path: name, Before: c.After, After: c.Before})
+	}
+	root, err := os.OpenRoot(t.dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	err = workspace.ApplyBatch(context.Background(), root, undo, func() error {
+		return t.git(context.Background(), "worktree", "remove", t.dir)
+	})
+	if err != nil {
+		return err
+	}
+	return os.Remove(filepath.Dir(t.dir))
+}
+
+func (t *agentTree) close(id string) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(t.changes) > 0 {
+		slog.Warn("unmerged worktree retained", "agent", id, "path", t.dir)
+		return
+	}
+	if err := t.remove(); err != nil {
+		slog.Warn("remove worktree", "error", err)
+	}
+}
+
+func (r *Runtime) releaseTree(id string) {
+	r.agentMu.Lock()
+	tree := r.retiredTrees[id]
+	delete(r.retiredTrees, id)
+	r.agentMu.Unlock()
+	tree.close(id)
+}
+
+func (r *Runtime) closeTrees() {
+	r.agentMu.Lock()
+	defer r.agentMu.Unlock()
+	for id, scope := range r.agentScopes {
+		scope.tree.close(id)
+	}
+	for id, t := range r.retiredTrees {
+		t.close(id)
+	}
+	clear(r.retiredTrees)
+	clear(r.agentScopes)
+}
+
+func (r *Runtime) agentTreeLocked(ctx context.Context, parent, id string) (*agentTree, error) {
+	if _, err := r.agentSession(ctx, parent, id); err != nil {
+		return nil, err
+	}
+	tree := r.agentScopes[id].tree
+	if tree == nil {
+		return nil, errors.New("no pending worktree for this child")
+	}
+	if r.background[id] != nil || r.Engine.Running(id) {
+		return nil, engine.ErrSessionBusy
+	}
+	return tree, nil
+}
+
+func (r *Runtime) AgentChanges(ctx context.Context, parent, id string) (string, string, error) {
+	r.agentMu.Lock()
+	defer r.agentMu.Unlock()
+	tree, err := r.agentTreeLocked(ctx, parent, id)
+	if err != nil {
+		return "", "", err
+	}
+	_, preview, key := tree.review()
+	preview, _ = r.Redactor.RedactString(preview)
+	return preview, key, nil
+}
+
+func (r *Runtime) ResolveAgent(ctx context.Context, parent, id, key string, merge bool) error {
+	if config.IsReadOnlyMode(r.Policy.SessionMode(parent)) {
+		return errors.New("read-only session")
+	}
+	r.agentMu.Lock()
+	defer r.agentMu.Unlock()
+	tree, err := r.agentTreeLocked(ctx, parent, id)
+	if err != nil {
+		return err
+	}
+	batch, _, digest := tree.review()
+	if key != digest {
+		return errors.New("review is stale; inspect the latest changes")
+	}
+	if merge && len(batch) > 0 {
+		for _, c := range batch {
+			rel, err := workspace.Relative(tree.parent, c.Path)
+			if err != nil {
+				return err
+			}
+			if decision, reason := r.Policy.Evaluate(parent, "merge_agent", protocol.RiskWrite, map[string]any{"path": rel}); decision == security.DecisionDeny {
+				return errors.New(reason)
+			}
+		}
+		if err := r.Engine.ApplyReviewed(ctx, parent, batch); err != nil {
+			return err
+		}
+	}
+	r.Shells.CloseSession(id)
+	delete(r.agentScopes, id)
+	if err := tree.remove(); err != nil {
+		return fmt.Errorf("decision applied; worktree cleanup failed at %s: %w", tree.dir, err)
+	}
+	return nil
+}

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"github.com/gofrs/flock"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -405,7 +406,7 @@ func runServe(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		}
 		defer lock.Close()
 	}
-	apiSrv := httpapi.NewServer(rt, authToken, !*noWeb && rt.Config.Server.EnableWebUI)
+	apiSrv := httpapi.NewServerWithLogger(rt, authToken, !*noWeb && rt.Config.Server.EnableWebUI, slog.New(slog.NewJSONHandler(stderr, nil)))
 	addr := net.JoinHostPort(bindHost, fmt.Sprintf("%d", bindPort))
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {

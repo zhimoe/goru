@@ -151,7 +151,7 @@ func TestRewindFailureSemanticsAndRetry(t *testing.T) {
 		}
 	})
 
-	t.Run("second_file_failure_reports_partial_and_retries_cleanly", func(t *testing.T) {
+	t.Run("second_file_failure_preserves_workspace_and_retries_cleanly", func(t *testing.T) {
 		ws := t.TempDir()
 		eng, st := newTestEngineWithSQLite(t, ws)
 		m1, m2 := seedTwoMessageBranch(t, st, "s-partial")
@@ -193,8 +193,8 @@ func TestRewindFailureSemanticsAndRetry(t *testing.T) {
 		if err == nil {
 			t.Fatalf("expected failure on second file")
 		}
-		if restored != 1 {
-			t.Fatalf("expected partial progress restored=1, got %d", restored)
+		if data, readErr := os.ReadFile(f2); restored != 0 || readErr != nil || string(data) != "v2" {
+			t.Fatalf("preflight changed disk: %d %s %v", restored, data, readErr)
 		}
 		sess, _ := st.GetSession(t.Context(), "s-partial")
 		if sess.HeadEventID != m2 {

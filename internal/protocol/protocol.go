@@ -14,6 +14,7 @@ const (
 	EventTurnStart        EventType = "turn_start"
 	EventTextDelta        EventType = "text_delta"
 	EventThinkingDelta    EventType = "thinking_delta"
+	EventToolOutputDelta  EventType = "tool_output_delta"
 	EventToolCallStart    EventType = "tool_call_start"
 	EventToolCallProgress EventType = "tool_call_progress" // Reserved for wire compatibility.
 	EventToolCallResult   EventType = "tool_call_result"
@@ -190,6 +191,7 @@ type TurnRun struct {
 }
 
 const (
+	TurnRunQueued      = "queued"
 	TurnRunRunning     = "running"
 	TurnRunFinished    = "finished"
 	TurnRunInterrupted = "interrupted"
@@ -387,6 +389,8 @@ type SearchHit struct {
 
 // QueuedPrompt represents a pending mid-turn steer or post-turn follow-up message.
 type QueuedPrompt struct {
+	RequestID string            `json:"-"`
+	Schema    string            `json:"-"`
 	ID        string            `json:"id"`
 	SessionID string            `json:"session_id"`
 	Kind      string            `json:"kind"` // "steer" | "followup"

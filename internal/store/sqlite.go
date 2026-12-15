@@ -97,6 +97,13 @@ CREATE TABLE IF NOT EXISTS queued_steers(id TEXT PRIMARY KEY,session_id TEXT NOT
 CREATE INDEX IF NOT EXISTS idx_steer_session ON queued_steers(session_id);
 CREATE TABLE IF NOT EXISTS queued_followups(id TEXT PRIMARY KEY,session_id TEXT NOT NULL,prompt TEXT NOT NULL,images_json TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS idx_followup_session ON queued_followups(session_id);
+CREATE TABLE IF NOT EXISTS queued_metadata(id TEXT PRIMARY KEY REFERENCES queued_followups(id) ON DELETE CASCADE, schema_text TEXT NOT NULL, request_id TEXT NOT NULL);
+CREATE TRIGGER IF NOT EXISTS cancel_queued_run AFTER DELETE ON queued_followups
+BEGIN
+ UPDATE turn_runs SET status='finished',stop_reason='cancelled',finished_at=CAST(unixepoch('subsec')*1000000000 AS INTEGER)
+ WHERE session_id=OLD.session_id AND turn_id=OLD.id AND status='queued';
+END;
+CREATE TABLE IF NOT EXISTS interrupted_jobs(turn_id TEXT PRIMARY KEY REFERENCES turn_runs(turn_id) ON DELETE CASCADE, payload BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS turn_jobs(session_id TEXT PRIMARY KEY,turn_id TEXT UNIQUE NOT NULL,payload BLOB NOT NULL, owner TEXT NOT NULL DEFAULT '',lease INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS request_keys(session_id TEXT NOT NULL,request_key TEXT NOT NULL,digest TEXT NOT NULL,turn_id TEXT NOT NULL,PRIMARY KEY(session_id,request_key));
 CREATE TABLE IF NOT EXISTS audit_events (
@@ -912,7 +919,10 @@ func (s *SQLiteStore) SearchMessages(ctx context.Context, q string, limit int) (
 		if !ok {
 			continue
 		}
-		ts, _ := time.Parse(time.RFC3339Nano, created)
+		ts, err := time.Parse(time.RFC3339Nano, created)
+		if err != nil {
+			return nil, fmt.Errorf("parse message creation time: %w", err)
+		}
 		seen[sid] = true
 		out = append(out, protocol.SearchHit{
 			SessionID: sid,
@@ -925,4 +935,8 @@ func (s *SQLiteStore) SearchMessages(ctx context.Context, q string, limit int) (
 		}
 	}
 	return out, rows.Err()
+}
+
+func (s *SQLiteStore) Ping(ctx context.Context) error {
+	return s.db.PingContext(ctx)
 }

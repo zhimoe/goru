@@ -420,3 +420,28 @@ func (h headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 	}
 	return h.base.RoundTrip(clone)
 }
+
+// RequiredReady checks only explicit serving dependencies. Snapshot the sessions
+// before network I/O so a slow probe cannot hold up reload or shutdown.
+func (m *Manager) RequiredReady(ctx context.Context) bool {
+	m.mu.RLock()
+	var sessions []*mcpsdk.ClientSession
+	for name, cfg := range m.configs {
+		if !cfg.Required {
+			continue
+		}
+		ms := m.servers[name]
+		if ms == nil || ms.session == nil || ms.err != "" {
+			m.mu.RUnlock()
+			return false
+		}
+		sessions = append(sessions, ms.session)
+	}
+	m.mu.RUnlock()
+	for _, session := range sessions {
+		if _, err := session.ListTools(ctx, &mcpsdk.ListToolsParams{}); err != nil {
+			return false
+		}
+	}
+	return true
+}

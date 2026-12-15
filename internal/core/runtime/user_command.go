@@ -20,11 +20,20 @@ var ErrApprovalRequired = errors.New("command requires approval")
 // evaluating the same policy used for agent tool calls. approved bypasses only
 // the ask decision; deny rules, dangerous commands, and plan mode still win.
 func (r *Runtime) RunBackgroundCommand(ctx context.Context, sessionID, command string, approved bool) (string, error) {
+	return r.StartTerminal(ctx, sessionID, command, approved, false)
+}
+
+func (r *Runtime) StartTerminal(ctx context.Context, sessionID, command string, approved, tty bool) (string, error) {
 	command = strings.TrimSpace(command)
 	if command == "" {
 		return "", errors.New("command is required")
 	}
-	decision, reason := r.Policy.Evaluate(sessionID, "run_command", protocol.RiskExec, map[string]any{"command": command})
+	args := map[string]any{"command": command, "background": true}
+	if tty {
+		args["tty"] = true
+		args["timeout_sec"] = 3600
+	}
+	decision, reason := r.Policy.Evaluate(sessionID, "run_command", protocol.RiskExec, args)
 	switch decision {
 	case security.DecisionDeny:
 		r.recordUserCommandAudit(ctx, sessionID, "deny", reason)
@@ -39,7 +48,7 @@ func (r *Runtime) RunBackgroundCommand(ctx context.Context, sessionID, command s
 	if !ok {
 		return "", errors.New("run_command tool is not available")
 	}
-	out, err := tool.Execute(tools.WithScope(ctx, sessionID, nil), map[string]any{"command": command, "background": true})
+	out, err := tool.Execute(tools.WithScope(ctx, sessionID, nil), args)
 	outcome := "ok"
 	if err != nil {
 		outcome = "error"

@@ -1,4 +1,5 @@
 {
+  "files": {"max_upload_bytes": 8388608, "max_session_artifacts": 32},
   "default_provider": "deepseek",
   "show_thoughts": true,
   "profiles": {

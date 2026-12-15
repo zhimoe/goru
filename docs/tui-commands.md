@@ -24,6 +24,8 @@
 | `/name <title>` | 重命名当前 session。 |
 | `/new` | 新建 session；不删除旧 session。 |
 | `/resume [id]` | 打开最近 session picker，或直接恢复指定 ID。 |
+| `/changes [id]` | 列出当前分支每个文件的最新快照，传完整 ID 查看编号代码块。 |
+| `/changes reject <id> [编号…]` | 撤销快照中的选定代码块，省略编号撤销整个文件的这次改动。 |
 | `/rewind [message-id]` | 选择/指定消息，恢复文件快照并把 branch 移到该消息；plan mode 下禁用。 |
 | `/diff [staged\|path]` | 显示 git diff；使用 `--no-ext-diff --no-textconv --no-pager`。 |
 | `/copy [last\|user\|tool\|selection\|code]` | 复制 transcript/选中文本/最近代码块到 OSC52 + 系统剪贴板。 |
@@ -44,6 +46,10 @@
 | `/plan off` | 退出 plan mode，恢复原权限模式。 |
 | `/review [staged\|path]` | 生成 diff 并启动只读 review turn；不修改文件。 |
 | `/tasks [list\|log <id>\|stop <id>\|run <cmd>]` | 管理当前 session 的 background shell jobs；`run` 先走 policy（deny/ask/allow），ask 会弹确认。 |
+| `/tasks tty <命令>` | 启动 Unix 交互终端。 |
+| `/tasks send <id> <内容>`、`/tasks eof <id>` | 向本会话进程发送一行或 EOF。 |
+| `/agents diff <id>` | 查看空闲子代理的独立改动。 |
+| `/agents merge <id>`、`/agents discard <id>` | 确认合并或放弃子代理改动。默认选项为取消。 |
 | `/agents` 或 `/agents list` | 打开子代理选择器或列出完整 ID 与待答问题。只显示当前会话直接委派的代理，排除 fork。 |
 | `/agents report <id>` | 立即查看状态、待答问题或最新完成的报告。 |
 | `/agents wait <id> [秒]` | 异步等待报告或问题，默认 30 秒，范围 0–120 秒。超时不会停止代理。 |
@@ -54,7 +60,30 @@
 | `/search <query>` | 搜索当前 active branch；结果用 picker 展示。 |
 | `/export [path]` | 导出当前 branch 为 `.md`、`.jsonl` 或 `.html`；默认 `goru-session-<id8>.md`。 |
 
+## 本地修改与回退
+
+每次用户请求是一个可选的回退点。内置文件工具在落盘前保存修改意图和原始内容。模型可以通过 tool_search 加载 apply_patch，提交带行号的统一文本补丁。使用 `--- a/path` 和 `+++ b/path`，新建或删除的一侧用 `/dev/null`。上下文与原文必须准确匹配。单批最多 128 个文件，原文合计最多 64 MiB，补丁和单文件各限 8 MiB。重命名请用 move_file。
+
+修改默认保留。例如先执行 `/changes`，再用 `/changes <id>` 看改动。输入 `/changes reject <id> 2 4` 撤销第 2 和第 4 块，保留其余内容。操作会创建新快照，旧编号随之失效。创建、删除和大文件只支持按文件撤销。用 `/rewind` 选择用户消息可回退多轮。Shell 和外部工具的副作用不在快照内。
+
+补丁、合并和回退先预检整批内容，逐文件替换。若执行失败，逆序恢复已写文件。外部并发修改会阻止覆盖和回滚，应根据错误检查相关文件。中途崩溃可能留下部分改动和待核对的快照。其他进程仍可看到中间状态。
+
+## 交互终端
+
+前台 run_command 和 `!命令` 显示实时输出。每个通道最多推送 64 KiB，完成后显示有界结果。模型可用 background=true 加 interactive=true 启用输入管道，或在 Unix 上设 tty=true。write_stdin 原样发送，提交命令时应包含换行。请勿通过工具发送密码。PTY 合并两路输出并使用固定的 120×32 窗口。
+
+1. 输入 `/tasks tty sh -i`，通过审批后用 `/tasks list` 查看完整 ID。TUI 交互终端超时为 1 小时。
+2. 输入 `/tasks send <id> cd src`，再输入 `/tasks send <id> pwd`。两次命令运行在同一进程中。
+3. 用 `/tasks log <id>` 看最新输出，追加页码查看每页 16 KiB 的日志。只保留最新 256 KiB，窗口会随输出滚动。模型可用 bash_output 的 offset 和 limit。
+4. 用 `/tasks eof <id>` 发送 EOF，或用 `/tasks stop <id>` 终止任务。取消按进程组处理，自行创建新会话的外部进程可能逃离原组。
+
 ## 后台代理协作
+
+Git 根目录中的可写后台任务自动使用独立的 detached HEAD 工作树。起点为最近提交，不包含父目录未提交修改。只读代理保留只读约束。非 Git 目录的后台任务降为只读。同步委派保持原工作区，传 `isolation="worktree"` 可以显式隔离。需要工作树但创建失败时直接报错。
+
+隔离代理使用独立的文件、搜索和协作工具。仅在系统支持强制只读沙箱时提供命令验证；不继承绑定到父目录的插件或 MCP。主代理用 agent_changes 获得预览和摘要，再用 merge_agent 传入同一摘要。也可在 TUI 用 /agents diff、merge、discard。合并按文件校验父目录原始内容，冲突则整批拒绝，两个代理修改同一文件时需人工协调。合并进入父会话的回退记录，不自动提交。
+
+退出时清理空工作树，保留未解决的修改并记录临时路径。重启后不会自动恢复子代理权限。可用 `git worktree list` 查找保留的目录，及时保存需要的修改。工作树隔离写入，不能用于分隔不可信租户。
 
 例如，父代理委派了一次目录审查。输入 `/agents list` 找到子代理 ID，再用 `/agents wait <id>`。当子代理调用 `ask_parent` 时，状态变为 `waiting`，界面显示问题和带有两个 ID 的答复命令。将末尾的 `<answer>` 换为实际答案，提交后再次等待。报告完成后，可用 `/agents send <id> 追加检查测试覆盖率` 延续原会话。父轮次忙时也能查看和回答问题，发送新任务需等父轮次结束。
 

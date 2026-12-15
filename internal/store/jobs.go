@@ -5,13 +5,18 @@ import (
 	"database/sql"
 	"encoding/json/v2"
 	"errors"
-	"github.com/zhimoe/goru/internal/protocol"
 	"time"
+
+	"github.com/zhimoe/goru/internal/protocol"
 )
 
 // A workspace has one serving instance. Only jobs which have never started
 // can be redelivered. Replaying a claimed tool batch could duplicate writes.
 type Job struct {
+	RequestID                   string `json:",omitempty"`
+	FromQueue                   bool   `json:"-"`
+	AllowQueue                  bool   `json:"-"`
+	RetryOf                     string `json:",omitempty"`
 	Run                         protocol.TurnRun
 	Prompt, Schema, Key, Digest string
 	Mode, Provider, Model       string
@@ -59,7 +64,19 @@ func (s *SQLiteStore) Enqueue(ctx context.Context, j Job) (err error) {
 			err = errors.Join(err, e)
 		}
 	}()
-	res, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO turn_jobs(session_id,turn_id,payload) VALUES(?,?,?)", r.SessionID, r.TurnID, data)
+	var res sql.Result
+	if r.Status == protocol.TurnRunQueued {
+		images, e := json.Marshal(j.Images)
+		if e != nil {
+			return e
+		}
+		res, err = tx.ExecContext(ctx, "INSERT INTO queued_followups(id,session_id,prompt,images_json) VALUES(?,?,?,?)", r.TurnID, r.SessionID, j.Prompt, string(images))
+		if err == nil {
+			_, err = tx.ExecContext(ctx, "INSERT INTO queued_metadata VALUES(?,?,?)", r.TurnID, j.Schema, j.RequestID)
+		}
+	} else {
+		res, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO turn_jobs(session_id,turn_id,payload) VALUES(?,?,?)", r.SessionID, r.TurnID, data)
+	}
 	if err != nil {
 		return err
 	}
@@ -79,9 +96,30 @@ func (s *SQLiteStore) Enqueue(ctx context.Context, j Job) (err error) {
 			return ErrJobBusy
 		}
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO turn_runs VALUES(?,?,?,?,?,?)", r.TurnID, r.SessionID, r.Status, "", r.CreatedAt.UnixNano(), 0)
+	statement := "INSERT INTO turn_runs VALUES(?,?,?,?,?,?)"
+	if j.FromQueue {
+		statement += " ON CONFLICT(turn_id) DO UPDATE SET status='running' WHERE turn_runs.status='queued' AND turn_runs.session_id=excluded.session_id"
+	}
+	res, err = tx.ExecContext(ctx, statement, r.TurnID, r.SessionID, r.Status, "", r.CreatedAt.UnixNano(), 0)
 	if err != nil {
 		return err
+	}
+	if n, e := res.RowsAffected(); e != nil {
+		return e
+	} else if n == 0 {
+		return ErrJobBusy
+	}
+	if j.FromQueue {
+		// The head must still be pending. A concurrent withdrawal wins or loses atomically.
+		res, err = tx.ExecContext(ctx, "DELETE FROM queued_followups WHERE id=? AND rowid=(SELECT min(rowid) FROM queued_followups WHERE session_id=?)", r.TurnID, r.SessionID)
+		if err != nil {
+			return err
+		}
+		if n, e := res.RowsAffected(); e != nil {
+			return e
+		} else if n == 0 {
+			return ErrJobBusy
+		}
 	}
 	return tx.Commit()
 }
@@ -143,7 +181,11 @@ func (s *SQLiteStore) RecoverJobs(ctx context.Context) (result []Job, err error)
 	}()
 	const expired = "SELECT turn_id FROM turn_jobs JOIN sessions ON sessions.id=turn_jobs.session_id WHERE owner<>'' AND lease<? AND (?='' OR workspace=?)"
 	args := []any{time.Now().Unix(), s.workspace, s.workspace}
-	_, err = tx.ExecContext(ctx, "UPDATE turn_runs SET status='interrupted',stop_reason='lease_expired' WHERE turn_id IN ("+expired+")", args...)
+	_, err = tx.ExecContext(ctx, "INSERT INTO interrupted_jobs SELECT turn_id,payload FROM turn_jobs WHERE turn_id IN ("+expired+")", args...)
+	if err != nil {
+		return nil, err
+	}
+	_, err = tx.ExecContext(ctx, "UPDATE turn_runs SET status='interrupted',stop_reason='lease_expired',finished_at=unixepoch()*1000000000 WHERE turn_id IN ("+expired+")", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -266,7 +308,7 @@ func (s *SQLiteStore) ListFollowUps(ctx context.Context, sid string) (out []prot
 	if err := s.checkOwner(ctx, sid); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, "SELECT id,prompt,images_json FROM queued_followups WHERE session_id=? ORDER BY rowid", sid)
+	rows, err := s.db.QueryContext(ctx, "SELECT q.id,q.prompt,q.images_json,coalesce(s.schema_text,''),coalesce(s.request_id,'') FROM queued_followups q LEFT JOIN queued_metadata s ON q.id=s.id WHERE q.session_id=? ORDER BY q.rowid", sid)
 	if err != nil {
 		return nil, err
 	}
@@ -278,7 +320,7 @@ func (s *SQLiteStore) ListFollowUps(ctx context.Context, sid string) (out []prot
 	for rows.Next() {
 		var item protocol.QueuedPrompt
 		var imgJSON string
-		if err := rows.Scan(&item.ID, &item.Text, &imgJSON); err != nil {
+		if err := rows.Scan(&item.ID, &item.Text, &imgJSON, &item.Schema, &item.RequestID); err != nil {
 			return nil, err
 		}
 		item.SessionID = sid
@@ -307,7 +349,7 @@ func (s *SQLiteStore) PopFollowUp(ctx context.Context, sid string) (item protoco
 		}
 	}()
 	var imgJSON string
-	err = tx.QueryRowContext(ctx, "SELECT id,prompt,images_json FROM queued_followups WHERE session_id=? ORDER BY rowid LIMIT 1", sid).Scan(&item.ID, &item.Text, &imgJSON)
+	err = tx.QueryRowContext(ctx, "SELECT id,prompt,images_json FROM queued_followups WHERE rowid=(SELECT min(rowid) FROM queued_followups WHERE session_id=?) AND NOT EXISTS(SELECT 1 FROM turn_runs WHERE turn_id=queued_followups.id AND status='queued')", sid).Scan(&item.ID, &item.Text, &imgJSON)
 	if errors.Is(err, sql.ErrNoRows) {
 		return protocol.QueuedPrompt{}, false, nil
 	}
@@ -348,4 +390,49 @@ func (s *SQLiteStore) ClearFollowUps(ctx context.Context, sid string) error {
 	}
 	_, err := s.db.ExecContext(ctx, "DELETE FROM queued_followups WHERE session_id=?", sid)
 	return err
+}
+
+// WaitingSessions finds accepted HTTP work stranded between completion and promotion.
+// Plain TUI follow-ups alone must never start an unattended HTTP turn.
+func (s *SQLiteStore) WaitingSessions(ctx context.Context) (ids []string, err error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT r.session_id FROM turn_runs r
+ JOIN sessions s ON s.id=r.session_id JOIN queued_followups q ON q.id=r.turn_id
+ WHERE r.status='queued' AND (?='' OR s.workspace=?)
+ AND NOT EXISTS(SELECT 1 FROM turn_jobs j WHERE j.session_id=r.session_id)`, s.workspace, s.workspace)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, rows.Close()) }()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (s *SQLiteStore) InterruptedJob(ctx context.Context, sid, tid string) (Job, error) {
+	var j Job
+	if err := s.checkOwner(ctx, sid); err != nil {
+		return j, err
+	}
+	var data []byte
+	err := s.db.QueryRowContext(ctx, `SELECT i.payload FROM interrupted_jobs i JOIN turn_runs r ON r.turn_id=i.turn_id WHERE r.session_id=? AND r.turn_id=? AND r.status='interrupted'`, sid, tid).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return j, ErrNotFound
+	}
+	if err != nil {
+		return j, err
+	}
+	err = json.Unmarshal(data, &j)
+	return j, err
+}
+
+// QueueDepth counts pending follow-ups without loading their attachments.
+func (s *SQLiteStore) QueueDepth(ctx context.Context) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM queued_followups q JOIN sessions s ON s.id=q.session_id WHERE (?='' OR s.workspace=?)`, s.workspace, s.workspace).Scan(&n)
+	return n, err
 }

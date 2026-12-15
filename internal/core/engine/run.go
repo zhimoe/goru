@@ -53,6 +53,12 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 	if sessID == "" {
 		sessID = uuid.New().String()
 	}
+	if in.Registry != nil {
+		ctx = context.WithValue(ctx, registryKey{}, in.Registry)
+	}
+	if in.ToolWorkspace != "" {
+		sysPrompt = strings.ReplaceAll(sysPrompt, e.cfg.Workspace, in.ToolWorkspace)
+	}
 	timeoutSec := cmp.Or(e.cfg.Agent.TurnTimeoutSec, 600)
 	turnCtx, cancel := context.WithTimeout(tools.WithScope(ctx, sessID, in.AllowedTools), time.Duration(timeoutSec)*time.Second)
 
@@ -137,10 +143,10 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 	}
 	turnCtx = context.WithValue(turnCtx, stateKey{}, state)
 	if state.Mode == "plan" {
-		e.registry.Activate(turnCtx, "update_plan")
+		e.turnRegistry(turnCtx).Activate(turnCtx, "update_plan")
 	}
 	if in.AskHook != nil {
-		e.registry.Activate(turnCtx, "ask_question")
+		e.turnRegistry(turnCtx).Activate(turnCtx, "ask_question")
 	}
 	send(protocol.EventTurnStart, map[string]any{
 		"provider": provName,
@@ -235,7 +241,7 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 		}
 
 		// Auto-compaction if estimated tokens exceed threshold.
-		specs := e.registry.SpecsFor(turnCtx)
+		specs := e.turnRegistry(turnCtx).SpecsFor(turnCtx)
 		estimate := estimateTokens(history) + (len(sysPrompt)+len(protocol.MarshalJSONString(specs)))/4
 		if e.cfg.Agent.CompactThreshold > 0 && max(estimate, previousInput) > e.cfg.Agent.CompactThreshold {
 			newHead, err := e.compact(turnCtx, sess.ID, send)
@@ -284,12 +290,16 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 				send(kind, protocol.TextPayload(chunk))
 			}
 		}
+		requestStart := time.Now()
 		resp, err := state.budget.stream(turnCtx, prov, req, func(d llm.Delta) {
 			emitText(protocol.EventThinkingDelta, thinking.Push(d.Thinking))
 			if schema == nil {
 				emitText(protocol.EventTextDelta, text.Push(d.Text))
 			}
 		})
+		if in.ObserveRequest != nil && !errors.Is(err, errCostLimit) {
+			in.ObserveRequest(provName, model, time.Since(requestStart), resp.Usage)
+		}
 		emitText(protocol.EventThinkingDelta, thinking.Flush())
 		emitText(protocol.EventTextDelta, text.Flush())
 		if errors.Is(err, errCostLimit) {
