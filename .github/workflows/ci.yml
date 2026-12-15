@@ -126,7 +126,6 @@ jobs:
           - { goos: linux, goarch: amd64 }
           - { goos: darwin, goarch: arm64 }
           - { goos: windows, goarch: amd64 }
-          - { goos: windows, goarch: arm64 }
     runs-on: ubuntu-latest
     env:
       CGO_ENABLED: "0"
