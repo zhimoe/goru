@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/zhimoe/mote/internal/config"
 	"github.com/zhimoe/mote/internal/protocol"
 )
 
@@ -17,6 +18,16 @@ type planState struct {
 	entry    int
 }
 
+// approvalFallback clamps a stored mode to a writable approval mode,
+// defaulting to auto.
+func approvalFallback(mode string) string {
+	normalized, err := config.ParsePermissionMode(strings.TrimSpace(mode))
+	if err != nil || config.IsReadOnlyMode(normalized) {
+		return "auto"
+	}
+	return normalized
+}
+
 func (m *model) restorePlanMode(sess protocol.Session) {
 	m.plan = nil
 	mode := m.rt.Policy.SessionMode(m.sessionID)
@@ -25,10 +36,7 @@ func (m *model) restorePlanMode(sess protocol.Session) {
 		strings.TrimSpace(settings.PlanDraft) == "" && len(settings.PlanItems) == 0 {
 		return
 	}
-	prev := settings.PlanPrevMode
-	if prev == "" {
-		prev = "ask"
-	}
+	prev := approvalFallback(settings.PlanPrevMode)
 	m.plan = &planState{
 		active:   mode == "plan",
 		prevMode: prev,
@@ -67,10 +75,7 @@ func (m *model) inPlanMode() bool {
 }
 
 func (m *model) trackPlanMode(prev string) {
-	if prev == "" || prev == "plan" {
-		prev = "ask"
-	}
-	m.plan = &planState{active: true, prevMode: prev, entry: -1}
+	m.plan = &planState{active: true, prevMode: approvalFallback(prev), entry: -1}
 	m.savePlanState()
 }
 
@@ -78,10 +83,7 @@ func (m *model) enterPlanMode() {
 	if m.inPlanMode() {
 		return
 	}
-	prev := m.rt.Policy.SessionMode(m.sessionID)
-	if prev == "plan" {
-		prev = "ask"
-	}
+	prev := approvalFallback(m.rt.Policy.SessionMode(m.sessionID))
 	if _, err := m.rt.SetSessionMode(m.ctx, m.sessionID, "plan"); err != nil {
 		m.appendError(err.Error())
 		return
@@ -95,10 +97,7 @@ func (m *model) exitPlanMode() {
 	if m.plan == nil || !m.plan.active {
 		return
 	}
-	prev := m.plan.prevMode
-	if prev == "" {
-		prev = "ask"
-	}
+	prev := approvalFallback(m.plan.prevMode)
 	if _, err := m.rt.SetSessionMode(m.ctx, m.sessionID, prev); err != nil {
 		m.appendError(err.Error())
 		return
@@ -165,10 +164,7 @@ func (m *model) approvePlan() {
 		m.appendError("No plan to approve; run /plan <task> first")
 		return
 	}
-	prev := m.plan.prevMode
-	if prev == "" {
-		prev = "ask"
-	}
+	prev := approvalFallback(m.plan.prevMode)
 	if _, err := m.rt.SetSessionMode(m.ctx, m.sessionID, prev); err != nil {
 		m.appendError(err.Error())
 		return

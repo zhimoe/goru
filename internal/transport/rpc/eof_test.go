@@ -23,13 +23,13 @@ type writerProvider struct{}
 
 func (writerProvider) Name() string { return "write" }
 func (writerProvider) Stream(context.Context, llm.Request, func(llm.Delta)) (llm.Response, error) {
-	return llm.Response{ToolCalls: []protocol.ToolCall{{ID: "write", Name: "write_file", Arguments: map[string]any{"path": "a.txt", "content": "test"}}}}, nil
+	return llm.Response{ToolCalls: []protocol.ToolCall{{ID: "write", Name: "write_file", Arguments: map[string]any{"path": ".env", "content": "test"}}}}, nil
 }
 
 func TestEOFWhileWaitingForApproval(t *testing.T) {
 	for _, method := range []string{"turn.run", "session/prompt"} {
 		t.Run(method, func(t *testing.T) {
-			rt, err := runtime.New(t.Context(), runtime.Options{Workspace: t.TempDir(), InMemoryStore: true, DisableMCP: true, ApprovalMode: "ask", CustomProvider: writerProvider{}})
+			rt, err := runtime.New(t.Context(), runtime.Options{Workspace: t.TempDir(), InMemoryStore: true, DisableMCP: true, ApprovalMode: "auto", CustomProvider: writerProvider{}})
 			if err != nil {
 				t.Fatal(err)
 			}

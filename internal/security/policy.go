@@ -61,7 +61,7 @@ func NewPolicyEngine(workspace string, cfg config.PermissionsConfig) *PolicyEngi
 	}
 	mode, err := config.ParsePermissionMode(cfg.Mode)
 	if err != nil {
-		mode = "ask"
+		mode = "auto"
 	}
 	protected := make([]string, 0, len(cfg.ProtectedPaths))
 	for _, p := range cfg.ProtectedPaths {
@@ -146,6 +146,7 @@ func (p *PolicyEngine) Evaluate(sessionID, toolName, riskLevel string, args map[
 func (p *PolicyEngine) EvaluateTool(sessionID, toolName, riskLevel string, args map[string]any, skipDefault bool) (Decision, string) {
 	return p.EvaluateMode("", sessionID, toolName, riskLevel, args, skipDefault)
 }
+
 func (p *PolicyEngine) SetSessionMode(id, mode string) error {
 	if strings.TrimSpace(id) == "" {
 		return fmt.Errorf("session_id required")
@@ -159,6 +160,7 @@ func (p *PolicyEngine) SetSessionMode(id, mode string) error {
 	p.modes[id] = normalized
 	return nil
 }
+
 func (p *PolicyEngine) SessionMode(id string) string {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -167,6 +169,7 @@ func (p *PolicyEngine) SessionMode(id string) string {
 	}
 	return p.mode
 }
+
 func (p *PolicyEngine) EvaluateMode(mode, sessionID, toolName, riskLevel string, args map[string]any, skipDefault bool) (Decision, string) {
 	if _, err := protocol.ParseRiskLevel(riskLevel); err != nil {
 		return DecisionDeny, "invalid tool risk"
@@ -174,10 +177,19 @@ func (p *PolicyEngine) EvaluateMode(mode, sessionID, toolName, riskLevel string,
 	if mode == "" {
 		mode = p.SessionMode(sessionID)
 	}
+	normalized, err := config.ParsePermissionMode(mode)
+	if err != nil {
+		normalized = "auto"
+	}
+	mode = normalized
+
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 
-	// 1. Check protected paths on write/exec tools across all affected path args.
+	shellCmd := shellCommandArg(toolName, args)
+	shell := isShellTool(toolName)
+
+	// 1. Protected paths on write/exec tools across all affected path args.
 	if riskLevel == protocol.RiskWrite || riskLevel == protocol.RiskExec {
 		for _, target := range extractPathArgs(args) {
 			if p.isProtectedPath(target) {
@@ -186,51 +198,53 @@ func (p *PolicyEngine) EvaluateMode(mode, sessionID, toolName, riskLevel string,
 		}
 	}
 
-	// 2. Check dangerous shell commands.
-	if toolName == "run_command" {
-		if cmd, _ := args["command"].(string); cmd != "" {
-			if bad, matched := isDangerousShellCommand(cmd); matched {
-				return DecisionDeny, "command matches dangerous blocklist: " + bad
-			}
+	// 2. Catastrophic shell commands are denied in every mode.
+	if shell && shellCmd != "" {
+		if bad, matched := isDangerousShellCommand(shellCmd); matched {
+			return DecisionDeny, "command matches dangerous blocklist: " + bad
 		}
 	}
 
-	if toolName == "write_stdin" {
-		text, _ := args["text"].(string)
-		if matchesAnyRule(p.denyRules, "run_command", map[string]any{"command": text}) {
-			return DecisionDeny, "matched shell deny rule"
-		}
-		if bad, matched := isDangerousShellCommand(text); matched {
-			return DecisionDeny, "input matches dangerous blocklist: " + bad
-		}
-	}
-	// 3. Explicit deny always wins.
-	if matchesAnyRule(p.denyRules, toolName, args) {
-		return DecisionDeny, "matched deny rule"
+	// 3. Explicit deny rules always win.
+	if rule, ok := p.matchAnyRule(p.denyRules, toolName, args); ok {
+		return DecisionDeny, "matched deny rule: " + rule
 	}
 
-	// 4. Hard read-only mode boundary overrides ask/allow rules for mutating/exec tools.
+	// 4. Hard read-only boundary overrides ask/allow rules for mutating/exec tools.
 	if config.IsReadOnlyMode(mode) && !IsReadOnlyAllowed(riskLevel) {
 		return DecisionDeny, "plan mode blocks mutating/exec tools"
 	}
 
-	// Input can itself be a command, even when the process was already approved.
-	if toolName == "write_stdin" {
-		text, _ := args["text"].(string)
-		if matchesAnyRule(p.askRules, "run_command", map[string]any{"command": text}) || needsShellReview(strings.TrimSpace(text)) {
-			return DecisionAsk, "interactive command requires review"
+	// 5. Explicit ask rules.
+	if rule, ok := p.matchAnyRule(p.askRules, toolName, args); ok {
+		return DecisionAsk, "matched ask rule: " + rule
+	}
+
+	// 6. Sensitive paths and credential-access commands require approval in every
+	// mode, including yolo. Session grants do not bypass these checks.
+	if riskLevel == protocol.RiskWrite || riskLevel == protocol.RiskExec {
+		for _, target := range extractPathArgs(args) {
+			if sensitive, why := p.isSensitivePath(target); sensitive {
+				return DecisionAsk, "sensitive file: " + why
+			}
 		}
 	}
-	// 5. Explicit ask > allow rules.
-	if matchesAnyRule(p.askRules, toolName, args) {
-		return DecisionAsk, "matched ask rule"
-	}
-	if toolName == "run_command" {
-		cmd, _ := args["command"].(string)
-		if needsShellReview(cmd) && !p.hasSessionGrant(sessionID, toolName, args) {
-			return DecisionAsk, "compound command, interpreter or destructive operation"
+	if shell {
+		if why, sensitive := classifyCredentialCommand(shellCmd); sensitive {
+			return DecisionAsk, "sensitive command: " + why
 		}
 	}
+
+	// 7. Destructive shell commands (git reset --hard, force-push, ...) require
+	// approval in auto and are not waived by allow rules. Yolo skips them,
+	// matching its permissive shell contract.
+	if shell && mode != "yolo" && !p.hasSessionGrant(sessionID, toolName, args) {
+		if why, destructive := classifyDestructiveCommand(shellCmd); destructive {
+			return DecisionAsk, "destructive command: " + why
+		}
+	}
+
+	// 8. Browser eval and downloads always require confirmation (unless granted).
 	if toolName == "browser" && !p.hasSessionGrant(sessionID, toolName, args) {
 		switch args["action"] {
 		case "eval":
@@ -239,11 +253,13 @@ func (p *PolicyEngine) EvaluateMode(mode, sessionID, toolName, riskLevel string,
 			return DecisionAsk, "browser downloads write files from untrusted origins"
 		}
 	}
-	if matchesAnyRule(p.allowRules, toolName, args) {
-		return DecisionAllow, "matched allow rule"
+
+	// 9. Explicit allow rules.
+	if rule, ok := p.matchAnyRule(p.allowRules, toolName, args); ok {
+		return DecisionAllow, "matched allow rule: " + rule
 	}
 
-	// Mode-based evaluation.
+	// 10. Mode-based evaluation.
 	switch mode {
 	case "yolo":
 		return DecisionAllow, "yolo mode"
@@ -252,37 +268,39 @@ func (p *PolicyEngine) EvaluateMode(mode, sessionID, toolName, riskLevel string,
 			return DecisionAllow, "plan mode allows read tools"
 		}
 		return DecisionDeny, "plan mode blocks mutating/exec tools"
-	case "auto":
-		if riskLevel == protocol.RiskRead || riskLevel == protocol.RiskWrite {
-			// Still ask if any write target (source or destination) is outside workspace.
-			if riskLevel == protocol.RiskWrite {
-				for _, target := range extractPathArgs(args) {
-					if !p.isInsideWorkspace(target) {
-						return DecisionAsk, "write target outside workspace: " + target
-					}
-				}
-			}
+	default: // "auto"
+		if IsReadOnlyAllowed(riskLevel) {
 			return DecisionAllow, "auto mode"
 		}
-		if p.hasSessionGrant(sessionID, toolName, args) {
-			return DecisionAllow, "session grant"
+		if riskLevel == protocol.RiskWrite {
+			return p.evaluateAutoWrite(sessionID, toolName, args)
 		}
-		if skipDefault {
-			return DecisionAllow, "tool confirmation disabled"
-		}
-		return DecisionAsk, "exec requires approval in auto mode"
-	default: // "ask"
-		if riskLevel == protocol.RiskRead {
-			return DecisionAllow, "read-only tool"
-		}
-		if p.hasSessionGrant(sessionID, toolName, args) {
-			return DecisionAllow, "session grant"
-		}
-		if skipDefault {
-			return DecisionAllow, "tool confirmation disabled"
-		}
-		return DecisionAsk, "approval required"
+		return p.evaluateAutoExec(sessionID, toolName, args, skipDefault)
 	}
+}
+
+func (p *PolicyEngine) evaluateAutoWrite(sessionID, toolName string, args map[string]any) (Decision, string) {
+	if p.hasSessionGrant(sessionID, toolName, args) {
+		return DecisionAllow, "session grant"
+	}
+	targets := extractPathArgs(args)
+	for _, target := range targets {
+		if p.isInsideWorkspace(target) || isNewSystemTempFile(p.workspace, target) {
+			continue
+		}
+		return DecisionAsk, "write target outside workspace: " + target
+	}
+	return DecisionAllow, "auto mode allows workspace writes"
+}
+
+func (p *PolicyEngine) evaluateAutoExec(sessionID, toolName string, args map[string]any, skipDefault bool) (Decision, string) {
+	if p.hasSessionGrant(sessionID, toolName, args) {
+		return DecisionAllow, "session grant"
+	}
+	if skipDefault {
+		return DecisionAllow, "tool confirmation disabled"
+	}
+	return DecisionAllow, "auto mode allows " + toolName
 }
 
 func resolveCanonicalPath(workspace, target string) string {
@@ -341,6 +359,24 @@ func (p *PolicyEngine) isProtectedPath(target string) bool {
 		}
 	}
 	return false
+}
+
+func (p *PolicyEngine) isSensitivePath(target string) (bool, string) {
+	if target == "" {
+		return false, ""
+	}
+	lexical := config.ExpandHome(target)
+	if !filepath.IsAbs(lexical) && p.workspace != "" {
+		lexical = filepath.Join(p.workspace, lexical)
+	}
+	lexical = filepath.Clean(lexical)
+	canonical := resolveCanonicalPath(p.workspace, target)
+	for _, abs := range []string{lexical, canonical} {
+		if why, sensitive := sensitivePathReason(abs); sensitive {
+			return true, why
+		}
+	}
+	return false, ""
 }
 
 // Policy globs use slash separators in config on all platforms.
@@ -412,91 +448,8 @@ func extractPathArgs(args map[string]any) []string {
 	return paths
 }
 
-func matchesAnyRule(rules []string, toolName string, args map[string]any) bool {
-	for _, r := range rules {
-		r = strings.TrimSpace(r)
-		if r == "" {
-			continue
-		}
-		if r == toolName || r == "*" {
-			return true
-		}
-		// Pattern syntax: toolName(pattern)
-		if open := strings.IndexByte(r, '('); open > 0 && strings.HasSuffix(r, ")") {
-			rTool := r[:open]
-			pat := r[open+1 : len(r)-1]
-			if rTool != toolName {
-				continue
-			}
-			if toolName == "run_command" {
-				cmd, _ := args["command"].(string)
-				if matchCompoundShell(cmd, pat) {
-					return true
-				}
-			} else if targets := extractPathArgs(args); len(targets) > 0 {
-				normPat := policyPath(pat)
-				for _, target := range targets {
-					if ok, _ := doublestar.Match(normPat, policyPath(target)); ok {
-						return true
-					}
-				}
-			} else if urlStr, _ := args["url"].(string); urlStr != "" {
-				if strings.Contains(urlStr, pat) {
-					return true
-				}
-			}
-		}
-	}
-	return false
-}
-
-// matchCompoundShell requires EVERY subcommand separated by &&, ||, ;, or | to match prefix pat.
-func matchCompoundShell(cmd, pat string) bool {
-	parts := splitShellSegments(cmd)
-	if len(parts) == 0 {
-		return false
-	}
-	want := strings.TrimSpace(pat)
-	if runtime.GOOS == "windows" {
-		want = normalizeWindowsCmdPrefix(want)
-	}
-	for _, seg := range parts {
-		seg = strings.TrimSpace(seg)
-		if seg == "" {
-			continue
-		}
-		if runtime.GOOS == "windows" {
-			seg = normalizeWindowsCmdPrefix(seg)
-		}
-		if seg != want && !strings.HasPrefix(seg, want+" ") {
-			return false
-		}
-	}
-	return true
-}
-
-func normalizeWindowsCmdPrefix(seg string) string {
-	seg = strings.ToLower(strings.TrimSpace(seg))
-	head, rest, found := strings.Cut(seg, " ")
-	head = strings.TrimSuffix(head, ".exe")
-	if !found {
-		return head
-	}
-	return head + " " + strings.TrimSpace(rest)
-}
-
-func splitShellSegments(cmd string) []string {
-	replacer := strings.NewReplacer("&&", "\n", "||", "\n", ";", "\n", "|", "\n")
-	raw := replacer.Replace(cmd)
-	var out []string
-	for line := range strings.SplitSeq(raw, "\n") {
-		if t := strings.TrimSpace(line); t != "" {
-			out = append(out, t)
-		}
-	}
-	return out
-}
-
+// isDangerousShellCommand reports catastrophic commands that are denied in all
+// modes, regardless of approval or session grants.
 func isDangerousShellCommand(cmd string) (string, bool) {
 	lower := strings.ToLower(cmd)
 	for _, bad := range dangerousShellSubstrings {
@@ -504,112 +457,17 @@ func isDangerousShellCommand(cmd string) (string, bool) {
 			return bad, true
 		}
 	}
-	for _, seg := range splitShellSegments(lower) {
+	norm := normalizeCommandForCheck(cmd)
+	if hasDestructiveRm(norm) {
+		return "recursive forced deletion of root or home", true
+	}
+	for _, seg := range splitCommandSegments(norm) {
 		fields := strings.Fields(seg)
-		if len(fields) >= 2 && (fields[0] == "format" || strings.HasSuffix(fields[0], "\\format.com")) {
+		if len(fields) >= 2 && (fields[0] == "format" || strings.HasSuffix(fields[0], "format.com")) {
 			return "format", true
-		}
-		if len(fields) >= 3 && (fields[0] == "rm" || strings.HasSuffix(fields[0], "/rm")) {
-			var recursive, force, rootTarget bool
-			for _, f := range fields[1:] {
-				switch {
-				case f == "--recursive":
-					recursive = true
-				case f == "--force":
-					force = true
-				case strings.HasPrefix(f, "-") && !strings.HasPrefix(f, "--"):
-					if strings.ContainsRune(f, 'r') {
-						recursive = true
-					}
-					if strings.ContainsRune(f, 'f') {
-						force = true
-					}
-				case f == "/" || f == "/*":
-					rootTarget = true
-				}
-			}
-			if recursive && force && rootTarget {
-				return "rm -rf /", true
-			}
 		}
 	}
 	return "", false
-}
-
-// Auto-approval accepts simple argv only. Shell expansion and command
-// composition require review even if a leading command matches an allow rule.
-func needsShellReview(cmd string) bool {
-	// Common diagnostic redirections do not change the command being run:
-	// stderr-to-stdout and writes to the null device are safe to ignore when
-	// classifying the underlying build/test command. Redirects to real files
-	// and pipes still require review.
-	cleaned := strings.ToLower(cmd)
-	for _, redirect := range []string{
-		"2>&1", "2> /dev/null", "2>/dev/null", "> /dev/null", ">/dev/null",
-		"2> nul", "2>nul", "> nul", ">nul",
-	} {
-		cleaned = strings.ReplaceAll(cleaned, redirect, "")
-	}
-	metaChars := "&|;<>()$\x60\\\r\n\"'{}!%^"
-	if runtime.GOOS == "windows" {
-		// On Windows, backslash is the native path separator, not a POSIX escape char.
-		metaChars = "&|;<>()$\x60\r\n\"'{}!%^"
-	}
-	if strings.ContainsAny(cleaned, metaChars) {
-		return true
-	}
-	words := strings.Fields(cleaned)
-	if len(words) == 0 {
-		return true
-	}
-	// Unknown executables and wrappers can delegate to another command.
-	// Limit unattended execution to simple, recognized forms.
-	name := strings.TrimSuffix(words[0], ".exe")
-	switch name {
-	case "ls", "pwd", "echo", "printf", "cat", "head", "tail", "wc", "stat", "date", "whoami", "true", "false", "uname", "which", "where", "dir", "type", "grep", "findstr":
-		return false
-	case "git":
-		if len(words) >= 2 && slices.Contains([]string{"--version", "version"}, words[1]) {
-			return false
-		}
-		if len(words) < 2 || !slices.Contains([]string{"status", "diff", "log", "show", "ls-files", "rev-parse"}, words[1]) {
-			return true
-		}
-		for _, arg := range words[2:] {
-			if strings.HasPrefix(arg, "--output") || arg == "--ext-diff" || arg == "--textconv" {
-				return true
-			}
-		}
-		return false
-	case "go":
-		// Build/test toolchains are the standard unattended coding loop.
-		return len(words) < 2 || !slices.Contains([]string{
-			"test", "build", "vet", "fmt", "mod", "list", "env", "version",
-		}, words[1])
-	case "python", "python3", "py":
-		if len(words) >= 2 && slices.Contains([]string{"--version", "-v"}, words[1]) {
-			return false
-		}
-		return len(words) < 3 || words[1] != "-m" || !slices.Contains([]string{
-			"unittest", "pytest", "compileall",
-		}, words[2])
-	case "node":
-		if len(words) >= 2 && slices.Contains([]string{"--version", "-v"}, words[1]) {
-			return false
-		}
-		return len(words) < 2 || words[1] != "--test"
-	case "cargo":
-		if len(words) >= 2 && slices.Contains([]string{"--version", "-v"}, words[1]) {
-			return false
-		}
-		return len(words) < 2 || !slices.Contains([]string{
-			"test", "check", "build", "clippy", "fmt",
-		}, words[1])
-	case "gofmt", "pytest":
-		return false
-	default:
-		return true
-	}
 }
 
 func (p *PolicyEngine) ForgetSession(id string) {

@@ -444,13 +444,14 @@ func TestLoginWizardDeepSeekFlow(t *testing.T) {
 
 func TestMultilineInputRendersAndGrowsDock(t *testing.T) {
 	m, _ := newTestModel(t, "fixture-key")
-	// Empty input renders as 3 rows: blank top padding, middle input row, blank bottom padding.
+	// Empty input renders as 3 rows: hairline top rule, input row, hairline bottom rule.
 	lines, cursorX, cursorY := m.inputLines(m.contentWidth())
 	if len(lines) != 3 || cursorX != 2 || cursorY != 1 {
 		t.Fatalf("empty inputLines = %d rows, cursor=(%d,%d), want 3 rows cursor=(2,1)", len(lines), cursorX, cursorY)
 	}
-	if strings.TrimSpace(xansi.Strip(lines[0])) != "" || strings.TrimSpace(xansi.Strip(lines[2])) != "" {
-		t.Fatalf("top/bottom padding rows must be blank: top=%q bottom=%q", xansi.Strip(lines[0]), xansi.Strip(lines[2]))
+	rule := strings.Repeat("─", m.contentWidth())
+	if xansi.Strip(lines[0]) != rule || xansi.Strip(lines[2]) != rule {
+		t.Fatalf("top/bottom rows must be hairline rules: top=%q bottom=%q", xansi.Strip(lines[0]), xansi.Strip(lines[2]))
 	}
 
 	m.input.SetValue("first line\nsecond line")

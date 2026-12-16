@@ -2,27 +2,34 @@ package runtime
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
 func TestRunBackgroundCommandPolicy(t *testing.T) {
 	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "auth.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	rt, err := New(t.Context(), Options{
-		Workspace: t.TempDir(), InMemoryStore: true, DisableMCP: true,
+		Workspace: ws, InMemoryStore: true, DisableMCP: true,
 		// This fixture exercises approval decisions. TestNativeBoundary
 		// separately checks fail-closed behavior on unsupported platforms.
-		SandboxMode: "off", ApprovalMode: "ask", CustomProvider: &capturingProvider{},
+		SandboxMode: "off", ApprovalMode: "auto", CustomProvider: &capturingProvider{},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rt.Close()
 
-	if _, err := rt.RunBackgroundCommand(t.Context(), "s", "echo hello", false); !errors.Is(err, ErrApprovalRequired) {
-		t.Fatalf("ask without approval = %v", err)
+	// Reading a credential file stays approval-gated even in auto mode.
+	if _, err := rt.RunBackgroundCommand(t.Context(), "s", "cat auth.json", false); !errors.Is(err, ErrApprovalRequired) {
+		t.Fatalf("auto without approval = %v", err)
 	}
-	out, err := rt.RunBackgroundCommand(t.Context(), "s", "echo hello", true)
+	out, err := rt.RunBackgroundCommand(t.Context(), "s", "cat auth.json", true)
 	if err != nil || !strings.Contains(out, "Started background job") {
 		t.Fatalf("approved command = %q, %v", out, err)
 	}

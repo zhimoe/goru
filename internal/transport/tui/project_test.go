@@ -80,7 +80,7 @@ func TestLocalInitProtectExisting(t *testing.T) {
 	if read() != "Other edit" || m.entries[len(m.entries)-1].kind != entryError {
 		t.Fatal("plan allowed write")
 	}
-	if _, err := rt.SetSessionMode(m.ctx, m.sessionID, "ask"); err != nil {
+	if _, err := rt.SetSessionMode(m.ctx, m.sessionID, "auto"); err != nil {
 		t.Fatal(err)
 	}
 	m.handleSlash("/init")

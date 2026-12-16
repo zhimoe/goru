@@ -18,7 +18,7 @@ func TestExpandMentionsAttachesFile(t *testing.T) {
 	provider := &capturingProvider{}
 	rt, err := New(t.Context(), Options{
 		Workspace: ws, InMemoryStore: true, DisableMCP: true,
-		ApprovalMode: "ask", CustomProvider: provider,
+		ApprovalMode: "auto", CustomProvider: provider,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -61,7 +61,7 @@ func TestExpandMentionsQuotedAndCapped(t *testing.T) {
 	provider := &capturingProvider{}
 	rt, err := New(t.Context(), Options{
 		Workspace: ws, InMemoryStore: true, DisableMCP: true,
-		ApprovalMode: "ask", CustomProvider: provider,
+		ApprovalMode: "auto", CustomProvider: provider,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -87,7 +87,7 @@ func TestExpandMentionsSkipsBinaryAndTraversal(t *testing.T) {
 	provider := &capturingProvider{}
 	rt, err := New(t.Context(), Options{
 		Workspace: ws, InMemoryStore: true, DisableMCP: true,
-		ApprovalMode: "ask", CustomProvider: provider,
+		ApprovalMode: "auto", CustomProvider: provider,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -113,7 +113,7 @@ func TestExpandMentionsHonorsDenyRule(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("MOTE_CONFIG_DIR", dir)
 	cfg := filepath.Join(dir, "config.json")
-	if err := os.WriteFile(cfg, []byte(`{"permissions":{"mode":"ask","deny":["read_file(secret.txt)"]}}`), 0600); err != nil {
+	if err := os.WriteFile(cfg, []byte(`{"permissions":{"mode":"auto","deny":["read_file(secret.txt)"]}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	ws := t.TempDir()

@@ -29,8 +29,8 @@ func TestPlanModeGuards(t *testing.T) {
 	if m.inPlanMode() {
 		t.Fatal("plan mode still active")
 	}
-	if got := rt.Policy.SessionMode(m.sessionID); got != "ask" {
-		t.Fatalf("restored mode = %q, want ask", got)
+	if got := rt.Policy.SessionMode(m.sessionID); got != "auto" {
+		t.Fatalf("restored mode = %q, want auto", got)
 	}
 }
 
@@ -83,7 +83,7 @@ func TestResumePlanGuardsAndToolSelection(t *testing.T) {
 		t.Fatal("resumed plan was writable")
 	}
 	m.cmdPlan("off")
-	if rt.Policy.SessionMode(s.ID) != "ask" {
+	if rt.Policy.SessionMode(s.ID) != "auto" {
 		t.Fatal("expected safe fallback")
 	}
 }

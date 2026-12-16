@@ -159,7 +159,7 @@ func bindCommonFlags(fs *flag.FlagSet) *commonFlags {
 	fs.StringVar(&c.configPath, "config", "", "Config file path")
 	fs.StringVar(&c.provider, "provider", "", "Provider override (deepseek|openai|anthropic)")
 	fs.StringVar(&c.model, "model", "", "Model override")
-	fs.StringVar(&c.approval, "approval", "", "Approval mode (ask|auto|plan|yolo)")
+	fs.StringVar(&c.approval, "approval", "", "Approval mode (auto|yolo; plan is read-only)")
 	fs.StringVar(&c.sandboxMode, "sandbox", "", "OS sandbox mode (off|workspace-write|read-only)")
 	fs.BoolVar(&c.noNet, "no-net", false, "Disable network inside OS sandbox")
 	fs.BoolVar(&c.noSession, "no-session", false, "Use ephemeral in-memory session store")
@@ -337,7 +337,7 @@ Flags:
   --config FILE            Config file path
   --provider NAME          Provider override
   --model NAME             Model override
-  --approval MODE          ask | auto | plan | yolo
+  --approval MODE          auto | yolo (plan is read-only)
   --sandbox MODE           off | workspace-write | read-only
   --no-net                 Disable network inside OS sandbox
   --no-session             Use an ephemeral in-memory session store
@@ -902,7 +902,7 @@ Common options:
   --workspace DIR, --config FILE    Select workspace and configuration
   --provider NAME, --model MODEL    Override configured provider or model
   --session ID, --no-session        Resume by ID or use temporary storage
-  --approval MODE                   ask | auto | plan | yolo
+  --approval MODE                   auto | yolo (plan is read-only)
   --sandbox MODE                    read-only | workspace-write | off
   --no-net, --no-mcp                Disable sandbox networking or MCP
   --trust                           Trust project-local configuration

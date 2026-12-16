@@ -234,17 +234,21 @@ func newModel(ctx context.Context, rt *runtime.Runtime, sessionID string) *model
 	keys.LineNext = key.NewBinding(key.WithKeys("down"), key.WithHelp("down", "next line"))
 	ta.KeyMap = keys
 
-	surface := lipgloss.NewStyle().Background(lipgloss.Color(theme.surface))
+	plain := lipgloss.NewStyle()
 	styles := textarea.DefaultDarkStyles()
-	styles.Focused.Base = surface
-	styles.Focused.CursorLine = surface
-	styles.Focused.CursorLineNumber = surface
-	styles.Focused.EndOfBuffer = surface
-	styles.Focused.LineNumber = surface
-	styles.Focused.Text = lipgloss.NewStyle().Foreground(lipgloss.Color(theme.text)).Background(lipgloss.Color(theme.surface))
-	styles.Focused.Placeholder = lipgloss.NewStyle().Foreground(lipgloss.Color(theme.dim)).Background(lipgloss.Color(theme.surface))
-	styles.Focused.Prompt = lipgloss.NewStyle().Foreground(lipgloss.Color(theme.accent)).Background(lipgloss.Color(theme.surface))
-	styles.Focused.Selection = lipgloss.NewStyle().Foreground(lipgloss.Color(theme.text)).Background(lipgloss.Color(theme.selectedBg))
+	styles.Focused.Base = plain
+	styles.Focused.CursorLine = plain
+	styles.Focused.CursorLineNumber = plain
+	styles.Focused.EndOfBuffer = plain
+	styles.Focused.LineNumber = plain
+	styles.Focused.Text = fg(theme.text)
+	styles.Focused.Placeholder = fg(theme.dim)
+	styles.Focused.Prompt = fg(theme.accent)
+	if theme.colorsOn {
+		styles.Focused.Selection = lipgloss.NewStyle().Foreground(lipgloss.Color(theme.text)).Background(lipgloss.Color(theme.selectedBg))
+	} else {
+		styles.Focused.Selection = plain
+	}
 	styles.Blurred = styles.Focused
 	styles.Cursor.Color = lipgloss.Color(theme.accent)
 	styles.Cursor.Shape = tea.CursorBlock
@@ -456,9 +460,7 @@ func (m *model) refreshViewport(forceBottom bool) {
 		}
 	}
 	writeLines(m.banner)
-	for i := range m.entries {
-		writeLines(m.entries[i].render(width, m.rt.Config.ShowThoughts))
-	}
+	writeLines(renderEntries(m.entries, width, m.rt.Config.ShowThoughts))
 	if m.streamBuf.Len() > 0 {
 		writeLines(m.streamTail(width))
 	}
@@ -683,6 +685,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			e.running = false
 			e.isError = msg.err != nil
 			e.meta = formatDuration(msg.dur)
+			e.durationMS = msg.dur.Milliseconds()
 			if msg.err != nil {
 				e.text = sanitizeOutput(m.redact(msg.err.Error()))
 			} else if strings.TrimSpace(cleanOut) != "" {
@@ -862,7 +865,7 @@ func (m *model) handleEvent(ev protocol.Event) tea.Cmd {
 		m.entries = append(m.entries, entry{
 			kind:    entryTool,
 			title:   cmp.Or(name, "tool"),
-			detail:  summarizeToolArgs(args),
+			detail:  summarizeToolArgs(name, args),
 			running: true,
 		})
 		if callID != "" {
@@ -904,6 +907,7 @@ func (m *model) handleEvent(ev protocol.Event) tea.Cmd {
 			e.detail = summarizeToolResult(content)
 		}
 		e.meta = formatDurationMS(duration)
+		e.durationMS = int64(duration)
 		e.invalidate()
 		delete(m.toolEntries, callID)
 		m.phase = "Thinking"
@@ -1334,9 +1338,24 @@ func canCollapse(e *entry) bool {
 func (m *model) toggleLatestCollapse() tea.Cmd {
 	m.selection = nil
 	for i := len(m.entries) - 1; i >= 0; i-- {
-		if canCollapse(&m.entries[i]) {
-			m.entries[i].expanded = !m.entries[i].expanded
-			m.entries[i].invalidate()
+		e := &m.entries[i]
+		if isGroupableTool(e) {
+			start, end := toolGroupRun(m.entries, i)
+			if !toolGroupCollapsible(m.entries[start:end]) {
+				i = start
+				continue
+			}
+			expand := !toolGroupExpanded(m.entries[start:end])
+			for k := start; k < end; k++ {
+				m.entries[k].expanded = expand
+				m.entries[k].invalidate()
+			}
+			m.refreshViewport(false)
+			return nil
+		}
+		if canCollapse(e) {
+			e.expanded = !e.expanded
+			e.invalidate()
 			m.refreshViewport(false)
 			return nil
 		}
@@ -1347,9 +1366,10 @@ func (m *model) toggleLatestCollapse() tea.Cmd {
 func (m *model) setCollapseAll(expanded bool) {
 	m.selection = nil
 	for i := range m.entries {
-		if canCollapse(&m.entries[i]) {
-			m.entries[i].expanded = expanded
-			m.entries[i].invalidate()
+		e := &m.entries[i]
+		if e.kind == entryThinking || e.kind == entryTool {
+			e.expanded = expanded
+			e.invalidate()
 		}
 	}
 	m.refreshViewport(false)
@@ -1523,7 +1543,7 @@ func (m *model) cyclePermissionMode() tea.Cmd {
 	if m.inPlanMode() {
 		return m.showToast("Plan mode is read-only; run /plan off first", true)
 	}
-	order := config.PermissionModeNames()
+	order := config.ApprovalModeNames()
 	cur := m.rt.Policy.SessionMode(m.sessionID)
 	nextIdx := 0
 	for i, name := range order {
@@ -1678,7 +1698,67 @@ func formatDurationMS(ms int) string {
 	return formatDuration(time.Duration(ms) * time.Millisecond)
 }
 
-func summarizeToolArgs(args map[string]any) string {
+func summarizeToolArgs(name string, args map[string]any) string {
+	str := func(keys ...string) string {
+		for _, key := range keys {
+			if v, ok := args[key].(string); ok && strings.TrimSpace(v) != "" {
+				return truncateCells(oneLine(sanitizeOutput(v)), 90)
+			}
+		}
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "read_file", "write_file", "edit_file", "delete_file", "read", "write", "edit":
+		if v := str("path", "file_path"); v != "" {
+			return v
+		}
+	case "move_file":
+		src, dst := str("source", "from"), str("destination", "to")
+		if src != "" || dst != "" {
+			return strings.TrimSpace(src + " → " + dst)
+		}
+	case "list_dir", "list_directory":
+		if v := str("path"); v != "" {
+			return v
+		}
+		return "."
+	case "grep":
+		if pat := str("pattern"); pat != "" {
+			if where := str("path", "glob"); where != "" {
+				return truncateCells(pat+" in "+where, 90)
+			}
+			return pat
+		}
+	case "glob":
+		if pat := str("pattern"); pat != "" {
+			if where := str("path"); where != "" {
+				return truncateCells(pat+" in "+where, 90)
+			}
+			return pat
+		}
+	case "run_command":
+		if v := str("command"); v != "" {
+			return v
+		}
+	case "write_stdin":
+		if v := str("text"); v != "" {
+			return truncateCells(strings.TrimSpace(v), 90)
+		}
+	case "bash_output", "kill_shell":
+		if v := str("job_id", "id"); v != "" {
+			return v
+		}
+	case "apply_patch":
+		if patch, ok := args["patch"].(string); ok {
+			switch paths := patchTargets(patch); len(paths) {
+			case 0:
+			case 1:
+				return paths[0]
+			default:
+				return fmt.Sprintf("%d files", len(paths))
+			}
+		}
+	}
 	for _, key := range []string{"command", "path", "file_path", "pattern", "query", "url", "task", "description"} {
 		if v, ok := args[key].(string); ok && strings.TrimSpace(v) != "" {
 			return truncateCells(oneLine(sanitizeOutput(v)), 90)
@@ -1688,6 +1768,30 @@ func summarizeToolArgs(args map[string]any) string {
 		return ""
 	}
 	return truncateCells(oneLine(sanitizeOutput(protocol.MarshalJSONString(args))), 90)
+}
+
+func patchTargets(patch string) []string {
+	var paths []string
+	seen := map[string]bool{}
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		p = strings.TrimPrefix(p, "a/")
+		p = strings.TrimPrefix(p, "b/")
+		if p == "" || p == "/dev/null" || seen[p] {
+			return
+		}
+		seen[p] = true
+		paths = append(paths, p)
+	}
+	for _, line := range strings.Split(patch, "\n") {
+		switch {
+		case strings.HasPrefix(line, "+++ "):
+			add(strings.TrimPrefix(line, "+++ "))
+		case strings.HasPrefix(line, "--- "):
+			add(strings.TrimPrefix(line, "--- "))
+		}
+	}
+	return paths
 }
 
 func summarizeToolResult(content string) string {
@@ -1958,6 +2062,18 @@ func (m *model) handleSlash(line string) (quit bool) {
 // ---------------------------------------------------------------------------
 // View
 
+// applyViewColors sets the terminal foreground. The dark scheme leaves the
+// background untouched so the terminal theme shows through, matching Agy.
+func applyViewColors(v *tea.View) {
+	if !theme.colorsOn {
+		return
+	}
+	if theme.background != "" {
+		v.BackgroundColor = lipgloss.Color(theme.background)
+	}
+	v.ForegroundColor = lipgloss.Color(theme.text)
+}
+
 func (m *model) View() tea.View {
 	if m.width <= 0 || m.height <= 0 {
 		v := tea.NewView("")
@@ -1974,10 +2090,7 @@ func (m *model) View() tea.View {
 		v.AltScreen = true
 		v.WindowTitle = "mote · login"
 		v.MouseMode = tea.MouseModeNone
-		if theme.colorsOn {
-			v.BackgroundColor = lipgloss.Color(theme.background)
-			v.ForegroundColor = lipgloss.Color(theme.text)
-		}
+		applyViewColors(&v)
 		return v
 	}
 	if m.picker != nil {
@@ -1985,10 +2098,7 @@ func (m *model) View() tea.View {
 		v.AltScreen = true
 		v.WindowTitle = "mote · " + m.picker.title
 		v.MouseMode = tea.MouseModeNone
-		if theme.colorsOn {
-			v.BackgroundColor = lipgloss.Color(theme.background)
-			v.ForegroundColor = lipgloss.Color(theme.text)
-		}
+		applyViewColors(&v)
 		return v
 	}
 
@@ -2044,10 +2154,7 @@ func (m *model) View() tea.View {
 	if !modalActive {
 		v.MouseMode = tea.MouseModeCellMotion
 	}
-	if theme.colorsOn {
-		v.BackgroundColor = lipgloss.Color(theme.background)
-		v.ForegroundColor = lipgloss.Color(theme.text)
-	}
+	applyViewColors(&v)
 	showCursor := !modalActive || m.approvalFeedbacking || (m.askUI != nil && m.askUI.otherMode)
 	if showCursor {
 		row := m.bodyHeight() + len(menuLines) + 1 + len(stepLines) + m.imageRows() + cursorY
@@ -2200,15 +2307,16 @@ func (m *model) inputLines(width int) ([]string, int, int) {
 	}
 	const leftPad = 2
 	inner := max(1, width-leftPad-1)
-	blankRow := inputFillStyle.Render(spaces(width))
+	// Agy-style dock: hairline rules above and below the input, with the
+	// terminal background showing through instead of a filled slab.
+	rule := borderStyle.Render(strings.Repeat("─", max(1, width)))
 	out := make([]string, 0, height+2)
-	out = append(out, blankRow)
+	out = append(out, rule)
 	for _, line := range lines {
 		line = fitLine(line, inner)
-		pad := inputFillStyle.Render(spaces(max(0, width-leftPad-lipgloss.Width(line))))
-		out = append(out, inputFillStyle.Render(spaces(leftPad))+line+pad)
+		out = append(out, spaces(leftPad)+line)
 	}
-	out = append(out, blankRow)
+	out = append(out, rule)
 	cursorX, cursorY := leftPad, 1
 	if c := m.input.Cursor(); c != nil {
 		cursorX = leftPad + c.Position.X
@@ -2231,7 +2339,14 @@ func (m *model) footerLine(width int) string {
 		}
 	}
 	if mode := m.rt.Policy.SessionMode(m.sessionID); mode != "" {
-		left += dimStyle.Render(" · " + mode)
+		modeStyled := dimStyle.Render(mode)
+		switch strings.ToLower(mode) {
+		case "auto", "yolo":
+			modeStyled = warningStyle.Render(mode)
+		case "plan":
+			modeStyled = infoStyle.Render(mode)
+		}
+		left += dimStyle.Render(" · ") + modeStyled
 	}
 	if m.rt.Shells != nil {
 		runningJobs := 0

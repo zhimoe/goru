@@ -252,7 +252,7 @@ func (interactiveProvider) Stream(_ context.Context, req llm.Request, _ func(llm
 	case 0:
 		return llm.Response{ToolCalls: []protocol.ToolCall{{ID: "ask", Name: "ask_question", Arguments: map[string]any{"question": "Which file?", "options": []any{"report"}}}}}, nil
 	case 1:
-		return llm.Response{ToolCalls: []protocol.ToolCall{{ID: "write", Name: "write_file", Arguments: map[string]any{"path": "report.txt", "content": "report"}}}}, nil
+		return llm.Response{ToolCalls: []protocol.ToolCall{{ID: "write", Name: "write_file", Arguments: map[string]any{"path": ".env", "content": "report"}}}}, nil
 	default:
 		return llm.Response{Text: "Finished", StopReason: "end_turn"}, nil
 	}
@@ -262,7 +262,7 @@ func TestWebSocketResumeAndPendingInteractions(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	rt, err := runtime.New(ctx, runtime.Options{
-		Workspace: t.TempDir(), InMemoryStore: true, ApprovalMode: "ask", DisableMCP: true, CustomProvider: interactiveProvider{},
+		Workspace: t.TempDir(), InMemoryStore: true, ApprovalMode: "auto", DisableMCP: true, CustomProvider: interactiveProvider{},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -441,7 +441,7 @@ func TestWebSocketResumeAndPendingInteractions(t *testing.T) {
 	if state.LatestRun == nil || state.LatestRun.Status != protocol.TurnRunFinished || state.LatestRun.StopReason != "end_turn" || done.Payload["run_persisted"] != true {
 		t.Fatalf("unexpected persisted run: %+v", state.LatestRun)
 	}
-	data, err := os.ReadFile(filepath.Join(rt.Config.Workspace, "report.txt"))
+	data, err := os.ReadFile(filepath.Join(rt.Config.Workspace, ".env"))
 	if err != nil || string(data) != "report" {
 		t.Fatalf("approved report: %q, %v", data, err)
 	}

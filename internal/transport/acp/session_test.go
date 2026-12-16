@@ -13,7 +13,7 @@ import (
 
 func TestResumeRestoresPermissionMode(t *testing.T) {
 	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
-	rt, err := runtime.New(t.Context(), runtime.Options{Workspace: t.TempDir(), InMemoryStore: true, DisableMCP: true, ApprovalMode: "ask"})
+	rt, err := runtime.New(t.Context(), runtime.Options{Workspace: t.TempDir(), InMemoryStore: true, DisableMCP: true, ApprovalMode: "auto"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func TestLoadRestoresModelThinkingAndDisabledTools(t *testing.T) {
 	provider := &acpRecordingProvider{}
 	rt, err := runtime.New(t.Context(), runtime.Options{
 		Workspace: t.TempDir(), InMemoryStore: true, DisableMCP: true,
-		ApprovalMode: "ask", CustomProvider: provider,
+		ApprovalMode: "auto", CustomProvider: provider,
 	})
 	if err != nil {
 		t.Fatal(err)

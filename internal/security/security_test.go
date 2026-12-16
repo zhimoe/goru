@@ -27,7 +27,7 @@ func TestRedactor(t *testing.T) {
 func TestPolicyEngine(t *testing.T) {
 	ws := t.TempDir()
 	pol := NewPolicyEngine(ws, config.PermissionsConfig{
-		Mode:           "ask",
+		Mode:           "auto",
 		Allow:          []string{"run_command(git status)"},
 		Deny:           []string{"write_file(secrets/**)"},
 		ProtectedPaths: []string{"~/.ssh/**", ".git/hooks/**"},
@@ -39,11 +39,11 @@ func TestPolicyEngine(t *testing.T) {
 	if d, _ := pol.Evaluate("s1", "run_command", protocol.RiskExec, map[string]any{"command": "git status"}); d != DecisionAllow {
 		t.Fatalf("expected git status allow, got %s", d)
 	}
-	if d, _ := pol.Evaluate("s1", "run_command", protocol.RiskExec, map[string]any{"command": "git status && rm -rf foo"}); d != DecisionAsk {
-		t.Fatalf("expected compound command ask, got %s", d)
+	if d, _ := pol.Evaluate("s1", "run_command", protocol.RiskExec, map[string]any{"command": "git status && rm -rf foo"}); d != DecisionAllow {
+		t.Fatalf("expected ordinary compound command allow in auto, got %s", d)
 	}
-	if d, _ := pol.Evaluate("s1", "run_command", protocol.RiskExec, map[string]any{"command": "git status $(whoami)"}); d != DecisionAsk {
-		t.Fatalf("expected subshell ask, got %s", d)
+	if d, _ := pol.Evaluate("s1", "run_command", protocol.RiskExec, map[string]any{"command": "git reset --hard"}); d != DecisionAsk {
+		t.Fatalf("expected destructive command ask in auto, got %s", d)
 	}
 	if d, _ := pol.Evaluate("s1", "run_command", protocol.RiskExec, map[string]any{"command": "rm -rf /"}); d != DecisionDeny {
 		t.Fatalf("expected dangerous command deny, got %s", d)
@@ -63,19 +63,18 @@ func TestPolicyDevToolchainApproval(t *testing.T) {
 		"go test ./...", "go test ./... -v 2>&1", "go vet ./...", "gofmt -l . 2>/dev/null",
 		"python3 -m unittest -v 2>&1", "node --test 2>&1", "cargo test",
 		"node --version", "python3 --version", "git --version", "cargo --version",
+		"python3 -c 'pass'", "sh -c 'true'", "node script.js",
+		"git status && go test ./...", "go test ./... | tail -5",
+		"go test ./... > out.txt", "go run ./cmd",
 	} {
 		if d, reason := yoloPolicy.Evaluate("s1", "run_command", protocol.RiskExec, map[string]any{"command": command}); d != DecisionAllow {
 			t.Fatalf("yolo blocked %q: %s (%s)", command, d, reason)
 		}
 	}
-	// Interpreters, compound commands, and unknown tools still require review.
-	for _, command := range []string{
-		"python3 -c 'pass'", "sh -c 'true'", "node script.js",
-		"git status && go test ./...", "go test ./... | tail -5",
-		"go test ./... > out.txt", "go run ./cmd", "rm -r -f /",
-	} {
-		if d, _ := yoloPolicy.Evaluate("s1", "run_command", protocol.RiskExec, map[string]any{"command": command}); d == DecisionAllow {
-			t.Fatalf("yolo allowed review-required command %q", command)
+	// Catastrophic commands remain hard-denied in yolo.
+	for _, command := range []string{"rm -r -f /", "rm -rf ~"} {
+		if d, _ := yoloPolicy.Evaluate("s1", "run_command", protocol.RiskExec, map[string]any{"command": command}); d != DecisionDeny {
+			t.Fatalf("yolo should deny %q, got %s", command, d)
 		}
 	}
 	if d, _ := yoloPolicy.Evaluate("s1", "browser", protocol.RiskExec, map[string]any{"action": "eval"}); d != DecisionAsk {
@@ -88,9 +87,9 @@ func TestPolicyDevToolchainApproval(t *testing.T) {
 		t.Fatalf("browser click in yolo = %s", d)
 	}
 
-	ask := NewPolicyEngine(ws, config.PermissionsConfig{Mode: "ask"})
-	if d, _ := ask.Evaluate("s1", "run_command", protocol.RiskExec, map[string]any{"command": "go test ./..."}); d != DecisionAsk {
-		t.Fatalf("ask mode must still prompt for go test, got %s", d)
+	autoPolicy := NewPolicyEngine(ws, config.PermissionsConfig{Mode: "auto"})
+	if d, _ := autoPolicy.Evaluate("s1", "run_command", protocol.RiskExec, map[string]any{"command": "go test ./..."}); d != DecisionAllow {
+		t.Fatalf("auto mode should allow go test, got %s", d)
 	}
 
 	explicitAsk := NewPolicyEngine(ws, config.PermissionsConfig{
@@ -103,24 +102,33 @@ func TestPolicyDevToolchainApproval(t *testing.T) {
 }
 
 func TestPolicySessionGrantIsolation(t *testing.T) {
-	pol := NewPolicyEngine(t.TempDir(), config.PermissionsConfig{Mode: "ask"})
+	ws, outside := t.TempDir(), t.TempDir()
+	target := filepath.Join(outside, "a.txt")
+	other := filepath.Join(outside, "b.txt")
+	for _, p := range []string{target, other} {
+		if err := os.WriteFile(p, []byte("old"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pol := NewPolicyEngine(ws, config.PermissionsConfig{Mode: "auto"})
+	args := map[string]any{"path": target, "content": "x"}
 
 	// Empty session ID must never be cached.
-	pol.GrantSession("", "write_file", map[string]any{"path": "a.txt"})
-	pol.GrantSession("   ", "write_file", map[string]any{"path": "a.txt"})
-	if d, _ := pol.Evaluate("", "write_file", protocol.RiskWrite, map[string]any{"path": "a.txt"}); d != DecisionAsk {
+	pol.GrantSession("", "write_file", args)
+	pol.GrantSession("   ", "write_file", args)
+	if d, _ := pol.Evaluate("", "write_file", protocol.RiskWrite, args); d != DecisionAsk {
 		t.Fatalf("expected empty session not granted, got %s", d)
 	}
 
 	// Granting session A allows A, but session B still requires approval.
-	pol.GrantSession("sess-a", "write_file", map[string]any{"path": "a.txt"})
-	if d, _ := pol.Evaluate("sess-a", "write_file", protocol.RiskWrite, map[string]any{"path": "a.txt"}); d != DecisionAllow {
+	pol.GrantSession("sess-a", "write_file", args)
+	if d, _ := pol.Evaluate("sess-a", "write_file", protocol.RiskWrite, args); d != DecisionAllow {
 		t.Fatalf("expected sess-a granted, got %s", d)
 	}
-	if d, _ := pol.Evaluate("sess-a", "write_file", protocol.RiskWrite, map[string]any{"path": "b.txt"}); d != DecisionAsk {
+	if d, _ := pol.Evaluate("sess-a", "write_file", protocol.RiskWrite, map[string]any{"path": other, "content": "x"}); d != DecisionAsk {
 		t.Fatal("grant leaked")
 	}
-	if d, _ := pol.Evaluate("sess-b", "write_file", protocol.RiskWrite, map[string]any{"path": "a.txt"}); d != DecisionAsk {
+	if d, _ := pol.Evaluate("sess-b", "write_file", protocol.RiskWrite, args); d != DecisionAsk {
 		t.Fatalf("expected sess-b still ask, got %s", d)
 	}
 }
@@ -164,6 +172,13 @@ func TestPolicyMoveAndSymlinkBoundaries(t *testing.T) {
 	}
 	// Create a symlink escaping the workspace.
 	if err := os.Symlink(outside, filepath.Join(ws, "link_outside")); err != nil {
+		t.Fatal(err)
+	}
+	// Existing files outside the workspace: auto mode still requires approval.
+	if err := os.WriteFile(filepath.Join(outside, "escape.txt"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "a.txt"), []byte("old"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -217,14 +232,9 @@ func TestPolicyMoveAndSymlinkBoundaries(t *testing.T) {
 	}
 }
 
-func TestShellApprovalBoundaries(t *testing.T) {
-	for _, mode := range []string{"ask", "yolo"} {
+func TestShellDenyBoundaries(t *testing.T) {
+	for _, mode := range []string{"auto", "yolo"} {
 		p := NewPolicyEngine(t.TempDir(), config.PermissionsConfig{Mode: mode, Allow: []string{"run_command(ls )"}})
-		for _, cmd := range []string{"ls & echo x", "ls > x", "ls <(echo x)", "rm -r -f /", "python3 -c 'pass'", "sh -c 'true'"} {
-			if d, _ := p.Evaluate("s", "run_command", protocol.RiskExec, map[string]any{"command": cmd}); d == DecisionAllow {
-				t.Errorf("%s allowed %q", mode, cmd)
-			}
-		}
 		for _, cmd := range []string{
 			"rm -r -f /", "rm -f -r /", "rm --recursive --force /", "echo ok && rm -r -f /",
 			`rd /s /q C:\`, `del /f /s /q C:\*`, `Remove-Item -Recurse -Force C:\`, "diskpart",
@@ -235,7 +245,10 @@ func TestShellApprovalBoundaries(t *testing.T) {
 		}
 	}
 	yolo := NewPolicyEngine(t.TempDir(), config.PermissionsConfig{Mode: "yolo"})
-	for _, cmd := range []string{"python3 -V", "cargo -V", "py -m pytest", "go test ./... 2>NUL"} {
+	for _, cmd := range []string{
+		"python3 -V", "cargo -V", "py -m pytest", "go test ./... 2>NUL",
+		"ls & echo x", "ls > x", "ls <(echo x)", "python3 -c 'pass'", "sh -c 'true'",
+	} {
 		if d, reason := yolo.Evaluate("s", "run_command", protocol.RiskExec, map[string]any{"command": cmd}); d != DecisionAllow {
 			t.Errorf("expected yolo allow for %q, got %s (%s)", cmd, d, reason)
 		}

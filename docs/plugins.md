@@ -103,9 +103,9 @@ mote.registerTool({
 });
 ```
 
-> **提示**：`riskLevel` 会直接参与 Mote 的权限策略引擎（`ask` / `auto` / `plan` / `yolo`）：
+> **提示**：`riskLevel` 会直接参与 Mote 的权限策略引擎（`auto` / `yolo`，以及只读的 `plan`）：
 > - `"read"`：默认免审批放行，也可在 plan 模式下运行。
-> - `"write"` / `"exec"`：在 `ask` 模式下默认需要审批，在 `plan` 模式下会被拒绝。审批结果会记入安全审计日志。
+> - `"write"` / `"exec"`：在 `auto` 模式下普通工作区操作自动放行，敏感路径、破坏性命令和显式 ask 规则仍需要审批；在 `plan` 模式下会被拒绝。审批结果会记入安全审计日志。
 
 ### 3.2 `mote.on(eventName, handler)`
 

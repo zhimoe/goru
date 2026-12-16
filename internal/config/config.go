@@ -123,7 +123,7 @@ type MCPServerConfig struct {
 
 // PermissionsConfig controls tool approval policy.
 type PermissionsConfig struct {
-	Mode            string   `json:"mode"` // "ask" | "auto" | "plan" | "yolo"
+	Mode            string   `json:"mode"` // "auto" | "plan" | "yolo"
 	Allow           []string `json:"allow,omitempty"`
 	Ask             []string `json:"ask,omitempty"`
 	Deny            []string `json:"deny,omitempty"`
@@ -311,7 +311,7 @@ func Default() Config {
 			MaxParallelTools:  4,
 		},
 		Permissions: PermissionsConfig{
-			Mode: "ask",
+			Mode: "auto",
 			ProtectedPaths: []string{
 				"~/.ssh/**",
 				"~/.aws/**",
@@ -426,21 +426,21 @@ type PermissionModeSpec struct {
 }
 
 // PermissionModes is the single source of truth for accepted permission modes.
-// There are deliberately no aliases: old names such as auto-edit, read-only,
-// and full-auto are rejected.
+// There are deliberately no aliases: names such as auto-edit, read-only, and
+// full-auto are rejected. Approval modes are auto (default) and yolo; plan is
+// the read-only plan/review boundary.
 var PermissionModes = []PermissionModeSpec{
-	{Name: "ask", Description: "Prompt before workspace writes and command execution."},
-	{Name: "auto", Description: "Auto-approve reads and workspace writes; command execution requires approval."},
+	{Name: "auto", Description: "Auto-approve workspace reads, writes, and ordinary commands; prompt for outside-workspace or sensitive paths, destructive commands, and explicit ask rules."},
 	{Name: "plan", ReadOnly: true, Description: "Read-only planning and review; writes and command execution are blocked."},
-	{Name: "yolo", Description: "Auto-approve tools; dangerous commands, deny rules, and protected paths still apply."},
+	{Name: "yolo", Description: "Auto-approve file and shell operations; deny rules, protected/sensitive paths, and credential-access commands still apply."},
 }
 
 // ParsePermissionMode validates a canonical permission mode string.
-// Empty defaults to "ask". Aliases are intentionally not accepted.
+// Empty defaults to "auto". Aliases are intentionally not accepted.
 func ParsePermissionMode(raw string) (string, error) {
 	m := strings.ToLower(strings.TrimSpace(raw))
 	if m == "" {
-		return "ask", nil
+		return "auto", nil
 	}
 	for _, spec := range PermissionModes {
 		if spec.Name == m {
@@ -483,6 +483,18 @@ func PermissionModeNames() []string {
 	names := make([]string, 0, len(PermissionModes))
 	for _, spec := range PermissionModes {
 		names = append(names, spec.Name)
+	}
+	return names
+}
+
+// ApprovalModeNames returns the writable approval modes that users cycle
+// between (auto and yolo). The read-only plan boundary is handled by /plan.
+func ApprovalModeNames() []string {
+	names := make([]string, 0, len(PermissionModes))
+	for _, spec := range PermissionModes {
+		if !spec.ReadOnly {
+			names = append(names, spec.Name)
+		}
 	}
 	return names
 }

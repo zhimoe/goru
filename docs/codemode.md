@@ -24,7 +24,7 @@
 2. **禁止递归**：脚本内禁止嵌套调用 `callTool("codemode", ...)`。
 3. **全链路门控**：脚本内每一次 `callTool(name, args)` 都直接走 `Engine.ExecuteToolGate`：
    - 触发插件 `before_tool` / `after_tool` 钩子；
-   - 触发 `PolicyEngine` 权限判断与人类审批（`ask` / `auto` / `plan` / `yolo`）；
+   - 触发 `PolicyEngine` 权限判断与人类审批（`auto` / `yolo`，以及只读的 `plan`）；
    - 触发敏感密钥脱敏（`Redactor`）与 `<untrusted-data>` 污点包裹；
    - 记录内部调用的权限决定和执行结果。默认 SQLite 存储中的记录可用 `mote audit` 查询。
 

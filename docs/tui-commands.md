@@ -21,14 +21,15 @@
 
 ## 权限模式
 
+审批模式只有两种，`Shift+Tab` 在它们之间切换；默认 `auto`。`plan` 是 `/plan` 与 `/review` 使用的只读边界，不参与审批模式循环。
+
 | 模式 | 行为 |
 |---|---|
-| `ask` | 默认。读工具放行；写和执行需要审批。 |
-| `auto` | 自动放行读和工作区内写；执行仍需审批。 |
-| `plan` | 只读硬边界：写和执行直接拒绝。`/plan` 和 `/review` 使用。 |
-| `yolo` | 跳过常规审批，但危险命令、复杂 Shell/未识别解释器、显式 deny、protected path 仍拦截或要求确认；`browser eval/download` 仍要求确认，消费不可信输出后的执行/外部工具调用也重新要求审批。 |
+| `auto` | 默认。自动放行读、工作区内写、系统临时目录新建文件和普通 Shell 命令（含 `&&`、管道、`cd`、`sed`、解释器脚本）；写入工作区外已有路径、敏感文件、破坏性命令、凭据访问和显式 ask 规则需要审批。 |
+| `yolo` | 跳过常规文件和命令审批；显式 deny/ask、protected path、危险命令黑名单、敏感文件与凭据访问命令、`browser eval/download` 仍拦截或要求确认，消费不可信输出后的执行/外部工具调用也重新要求审批。 |
+| `plan` | 只读边界：写和执行直接拒绝。由 `/plan`、`/review` 进入，`/plan off` 或 `/plan approve` 恢复到进入前的 `auto` 或 `yolo`。 |
 
-不保留别名：`auto-edit`、`read-only`、`full-auto` 会报 invalid mode。模式随会话保存。用 `mote tui --session ID` 启动会加载当前分支。显式传入 `--approval` 会更新该会话模式，已处于 plan 的会话需先用 `/plan off` 退出。计划草稿、任务清单和进入计划前的权限模式也会按会话保存，重启或切换回来后可继续查看和退出到原模式。
+不保留别名：`auto-edit`、`read-only`、`full-auto` 等旧名会报 invalid mode。模式随会话保存。用 `mote tui --session ID` 启动会加载当前分支。显式传入 `--approval` 会更新该会话模式，已处于 plan 的会话需先用 `/plan off` 退出。计划草稿、任务清单和进入计划前的权限模式也会按会话保存，重启或切换回来后可继续查看和退出到原模式。
 
 `mote -p --session ID --approval plan "检查改动"` 对已有会话只覆盖本轮，下一轮恢复保存的模式。已保存的 plan 不能通过单轮参数放宽。新建会话以启动模式为初始值。
 
@@ -64,7 +65,7 @@ TUI 支持 Program Status Protocol（OSC 7501，由 Rex 提出），向兼容终
 
 交互式 TUI 中 `update_plan` 默认可用（无需进入 `/plan` 或 `tool_search`）：模型会在输入框上方实时维护最多 12 步的任务清单（`●` 进行中、`○` 待办、`✓` 完成、`✗` 失败、`⊘` 跳过），显示 `N/M steps`、失败/跳过计数和当前活动焦点；全部进入终态后自动隐藏。超过 7 步时显示 `⋮ N earlier` / `⋮ N more` 窗口。
 
-折叠的思考行会汇总思考耗时和随后的工具活动，例如 `▸ Thought for 4s, searched for 2 patterns, read 2 files · 1 failed`；`Ctrl+O` 展开最近一条思考或工具输出（`/expand all`、`/expand collapse` 批量切换）。`/plan` 与 `update_plan` 的计划草稿流程保持不变。
+思考行折叠时显示耗时、随后的工具活动摘要和思考预览，例如 `▸ Thought for 4s, searched for 2 patterns, read 2 files · 1 failed · Let me inspect…`；连续的同类型工具调用会合并为一行活动摘要（`✓ Explored 1 file, 1 search (main.go, main)`、`✓ Ran 2 commands (go test ./..., go build ./...)`、`✓ Edited 2 files (…)`），运行中显示 `Running command…` 和实时输出尾部，失败的工具单独以红色显示。`Ctrl+O` 展开或折叠最近一条思考或工具活动组，展开内容以左侧竖线作为块级输出显示（包括 Markdown 代码高亮和 diff 底色）；`/expand all`、`/expand collapse` 批量切换。恢复历史会话时同样按消息重建思考摘要、工具分组和耗时。`/plan` 与 `update_plan` 的计划草稿流程保持不变。
 
 ## 计划、审查、任务、子代理
 
@@ -75,7 +76,7 @@ TUI 支持 Program Status Protocol（OSC 7501，由 Rex 提出），向兼容终
 | `/plan approve` | 恢复原权限模式，并启动执行计划的普通 turn（仍走审批）。 |
 | `/plan off` | 退出 plan mode，恢复原权限模式。 |
 | `/review [staged\|path]` | 生成 diff 并启动只读 review turn；不修改文件。 |
-| `/tasks [list\|log <id> [page]\|stop <id>\|run <cmd>]` | 管理当前 session 的 background shell jobs；`run` 先走 policy（deny/ask/allow），ask 会弹确认。 |
+| `/tasks [list\|log <id> [page]\|stop <id>\|run <cmd>]` | 管理当前 session 的 background shell jobs；`run` 先走 policy（deny/ask/allow），需要审批时会弹确认。 |
 | `/tasks tty <命令>` | 启动 Unix 交互终端。 |
 | `/tasks send <id> <内容>`、`/tasks eof <id>` | 向本会话进程发送一行或 EOF。 |
 | `/agents diff <id>` | 查看空闲子代理的独立改动。 |

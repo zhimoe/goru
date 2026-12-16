@@ -28,7 +28,7 @@ func TestSessionSettingsSurviveSwitch(t *testing.T) {
 	if !m.disabledTools["grep"] {
 		t.Fatalf("resumed disabled tools = %v", m.disabledTools)
 	}
-	if !m.inPlanMode() || m.plan.prevMode != "ask" {
+	if !m.inPlanMode() || m.plan.prevMode != "auto" {
 		t.Fatalf("resumed plan state = %+v", m.plan)
 	}
 	if m.plan.draft != "persisted draft" || len(m.plan.items) != 1 || m.plan.items[0].Title != "inspect" {
@@ -36,7 +36,7 @@ func TestSessionSettingsSurviveSwitch(t *testing.T) {
 	}
 
 	m.exitPlanMode()
-	if got := rt.Policy.SessionMode(first); got != "ask" {
+	if got := rt.Policy.SessionMode(first); got != "auto" {
 		t.Fatalf("mode after exit = %q", got)
 	}
 	m.cmdNew()

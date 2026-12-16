@@ -10,7 +10,13 @@
 
 ## 工具权限
 
-`ask`、`auto`、`plan` 和 `yolo` 控制审批。规则优先级为 deny、ask、allow。plan 禁止写入和执行。复杂 Shell 表达式和未识别命令即使在 yolo 下也需要确认。会话中的持续授权只匹配相同工具和参数。`git_commit` 默认提交已有暂存区，传 `paths` 时仅暂存并提交指定路径。
+审批模式只有 `auto` 和 `yolo` 两种，默认 `auto`；规则优先级为 deny、ask、allow。`auto-edit`、`read-only`、`full-auto` 等旧名会被拒绝。
+
+- `auto`：自动放行读、工作区内写入、系统临时目录新建文件，以及普通 Shell 命令（包括 `&&`、管道、`cd`、`sed`、解释器脚本等）。写入工作区外已有路径、破坏性命令（如 `git reset --hard`、`git clean -fd`、`git push --force`、`git checkout -- .`）、敏感文件（凭据、`.env`、`.git` 元数据、agent 配置等）、访问凭据的命令和显式 ask 规则仍要求审批。
+- `yolo`：跳过常规文件和命令审批（包括复合命令和破坏性命令提示）。显式 deny/ask 规则、protected path、危险命令黑名单、敏感文件与凭据访问命令、`browser eval/download` 仍要求审批或拒绝，消费不可信输出后的执行/外部调用也重新要求审批。
+- `plan`：只读边界，由 `/plan`、`/review` 进入，禁止写入和执行；退出时恢复到进入前的 `auto` 或 `yolo`。
+
+规则支持 `tool`、`*` 或 `tool(pattern)`：命令按完整命令做 glob（`*`/`**`/`?`）匹配，文件按路径 glob 匹配绝对路径或工作区相对路径，`shell(...)` 和 `run_command(...)` 同样适用于 `write_stdin` 输入。敏感操作（写 `.env`/凭据/`.git`、访问凭据的命令）在包括 `yolo` 在内的所有模式下都需要审批，且不会被会话内持续授权绕过。会话中的持续授权只匹配相同工具和参数。`git_commit` 默认提交已有暂存区，传 `paths` 时仅暂存并提交指定路径。
 
 `web.allowed_domains` 与 `web.denied_domains` 限制外部 HTTP 出口。规则为精确小写主机名或通配子域（如 `*.example.com`，同时匹配根域），deny 优先；配置非空 allow 时仅允许匹配主机。`web_fetch` 在发起请求、DNS 解析前的拨号和每次重定向时校验，并拒绝带 URL 凭据的地址；`web_search` 通过同一拨号策略限制搜索服务主机。`browser` 在 `open` 前校验初始 URL 并拒绝内嵌凭据；配置 allow 时还向 agent-browser 传入 `--allowed-domains` 拦截导航、子资源、WebSocket 和 `sendBeacon`。仅配置 deny 时 Mote 只校验直接 `open` 的 URL，页面内导航、重定向和子资源请求需依赖外部出口隔离或改用 allowlist。
 
@@ -79,4 +85,4 @@ MOTE_REQUIRE_NATIVE=1 go test -count=1 -v ./internal/sandbox
 
 **浏览器**　在 macOS 安装 Chrome 并将 agent-browser 0.45.0 加入 PATH 后，从仓库根目录运行 [scripts/test-chrome.sh](../scripts/test-chrome.sh)。脚本启动临时 Chrome 配置和随机本机调试端口，测试使用短路径 HOME，避免 Unix 套接字长度超限。Seatbelt 内的客户端通过 CDP 验证本地跳转、文本、截图和关闭。浏览器进程在沙箱外，测试显式允许回环访问。生产环境应将浏览器单独隔离并限制调试端口，另验收出口、下载和异常退出回收。
 
-Mote 为每个 Mote 会话和标签组合生成独立的 `--session` 名，并只关闭该会话对应的浏览器。按 agent-browser 文档约定，每个 `--session` 使用独立 daemon 与浏览器，Cookie、存储、导航历史和登录态不跨会话共享；未启用持久化状态时关闭或空闲退出即丢弃瞬态数据。Mote 回归验证会话名隔离与关闭范围，Cookie 隔离依赖该 CLI 行为。设置 `web.allowed_domains` 时向 agent-browser 传入 `--allowed-domains`，由其拦截导航、子资源、WebSocket 和 `sendBeacon`；仅设置 deny 时 Mote 只校验 `open` 的直接 URL。`browser` 的 `screenshot` 只创建尚不存在的 `.png`；`download` 需要 `ref`，`value` 省略时使用 `download-<uuid>`，目标为根目录下不存在的新文件，写入使用 `O_EXCL`，不覆盖已有文件。启用 `--files` 的文件服务时，截图和下载完成后自动快照为当前会话产物（受 `files.max_upload_bytes` 和 `files.max_session_artifacts` 限制）；发布失败会在工具结果中提示但保留工作区文件。`browser` 的 `eval` 与 `download` 即使在 `yolo` 下也要求确认，缺少交互审批通道时拒绝；`click`/`fill`/`press` 等表单操作在 `ask`/`auto` 中逐次审批，并在消费不可信输出后受污点审批约束。任务取消或超时会终止整个进程组；启动时清理超过 1 小时的遗留 `.mote-screen-*`/`.mote-download-*` 临时目录。人工接管浏览器尚未提供独立开启动作，需要人工介入时由部署方提供外部可交互会话。
+Mote 为每个 Mote 会话和标签组合生成独立的 `--session` 名，并只关闭该会话对应的浏览器。按 agent-browser 文档约定，每个 `--session` 使用独立 daemon 与浏览器，Cookie、存储、导航历史和登录态不跨会话共享；未启用持久化状态时关闭或空闲退出即丢弃瞬态数据。Mote 回归验证会话名隔离与关闭范围，Cookie 隔离依赖该 CLI 行为。设置 `web.allowed_domains` 时向 agent-browser 传入 `--allowed-domains`，由其拦截导航、子资源、WebSocket 和 `sendBeacon`；仅设置 deny 时 Mote 只校验 `open` 的直接 URL。`browser` 的 `screenshot` 只创建尚不存在的 `.png`；`download` 需要 `ref`，`value` 省略时使用 `download-<uuid>`，目标为根目录下不存在的新文件，写入使用 `O_EXCL`，不覆盖已有文件。启用 `--files` 的文件服务时，截图和下载完成后自动快照为当前会话产物（受 `files.max_upload_bytes` 和 `files.max_session_artifacts` 限制）；发布失败会在工具结果中提示但保留工作区文件。`browser` 的 `eval` 与 `download` 即使在 `yolo` 下也要求确认，缺少交互审批通道时拒绝；`click`/`fill`/`press` 等表单操作在 `auto` 中自动放行，并在消费不可信输出后受污点审批约束。任务取消或超时会终止整个进程组；启动时清理超过 1 小时的遗留 `.mote-screen-*`/`.mote-download-*` 临时目录。人工接管浏览器尚未提供独立开启动作，需要人工介入时由部署方提供外部可交互会话。

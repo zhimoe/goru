@@ -35,17 +35,18 @@ const (
 )
 
 type entry struct {
-	kind      entryKind
-	text      string
-	title     string
-	detail    string
-	meta      string
-	messageID string
-	lines     []string
-	isError   bool
-	running   bool
-	expanded  bool
-	activity  activityCounts
+	kind       entryKind
+	text       string
+	title      string
+	detail     string
+	meta       string
+	durationMS int64
+	messageID  string
+	lines      []string
+	isError    bool
+	running    bool
+	expanded   bool
+	activity   activityCounts
 
 	rendered         []string
 	renderedWidth    int
@@ -225,18 +226,18 @@ func buildBanner(rt *runtime.Runtime, sessionID string, width int) []string {
 	// stay on a single line instead of wrapping under the label column.
 	bw := max(8, width)
 	rule := bannerRuleStyle.Render(strings.Repeat("─", bw))
-	title := brandStyle.Render("◆ mote") + textStyle.Render(" · v"+versionString())
+	title := brandStyle.Render("◆ mote") + dimStyle.Render(" · v"+versionString())
 	const slogan = "Go-native agent kernel"
 	subtitle := "Terminal coding agent · workspace-scoped tools · approval-gated actions"
 
 	var out []string
 	out = append(out, rule)
 	if 2+lipgloss.Width(title)+3+lipgloss.Width(slogan) <= bw {
-		out = append(out, "  "+title+textStyle.Render("  —  "+slogan))
+		out = append(out, "  "+title+mutedStyle.Render("  —  "+slogan))
 	} else {
 		out = append(out, "  "+title)
 		for _, line := range wrapCells(slogan, bw-4) {
-			out = append(out, "    "+textStyle.Render(line))
+			out = append(out, "    "+mutedStyle.Render(line))
 		}
 	}
 	for _, line := range wrapCells(subtitle, bw-4) {
@@ -364,6 +365,8 @@ func renderMarkdown(text string, width int) string {
 		opts := []glamour.TermRendererOption{
 			glamour.WithWordWrap(width),
 			glamour.WithStyles(markdownStyle(theme)),
+			// Keep Chroma code colors in the same truecolor space as the palette.
+			glamour.WithChromaFormatter("terminal16m"),
 		}
 		r, err := glamour.NewTermRenderer(opts...)
 		if err != nil {
@@ -421,6 +424,33 @@ func markdownStyle(p palette) ansi.StyleConfig {
 	base.Code.BackgroundColor = str(string(p.surface))
 	base.CodeBlock.BackgroundColor = str(string(p.surface))
 	base.CodeBlock.Color = str(string(p.text))
+	base.CodeBlock.Chroma = &ansi.Chroma{
+		Text:                ansi.StylePrimitive{Color: str(p.text)},
+		Error:               ansi.StylePrimitive{Color: str(p.error)},
+		Comment:             ansi.StylePrimitive{Color: str(p.codeComment)},
+		CommentPreproc:      ansi.StylePrimitive{Color: str(p.codeKeyword)},
+		Keyword:             ansi.StylePrimitive{Color: str(p.codeKeyword)},
+		KeywordReserved:     ansi.StylePrimitive{Color: str(p.codeKeyword)},
+		KeywordNamespace:    ansi.StylePrimitive{Color: str(p.codeKeyword)},
+		KeywordType:         ansi.StylePrimitive{Color: str(p.codeType)},
+		Operator:            ansi.StylePrimitive{Color: str(p.text)},
+		Punctuation:         ansi.StylePrimitive{Color: str(p.text)},
+		Name:                ansi.StylePrimitive{Color: str(p.codeVariable)},
+		NameBuiltin:         ansi.StylePrimitive{Color: str(p.codeFunction)},
+		NameTag:             ansi.StylePrimitive{Color: str(p.codeKeyword)},
+		NameAttribute:       ansi.StylePrimitive{Color: str(p.codeVariable)},
+		NameClass:           ansi.StylePrimitive{Color: str(p.codeType)},
+		NameConstant:        ansi.StylePrimitive{Color: str(p.codeType)},
+		NameDecorator:       ansi.StylePrimitive{Color: str(p.codeFunction)},
+		NameFunction:        ansi.StylePrimitive{Color: str(p.codeFunction)},
+		LiteralNumber:       ansi.StylePrimitive{Color: str(p.codeType)},
+		LiteralString:       ansi.StylePrimitive{Color: str(p.codeString)},
+		LiteralStringEscape: ansi.StylePrimitive{Color: str(p.codeKeyword)},
+		GenericDeleted:      ansi.StylePrimitive{Color: str(p.error)},
+		GenericInserted:     ansi.StylePrimitive{Color: str(p.success)},
+		GenericEmph:         ansi.StylePrimitive{Color: str(p.text), Italic: yes(true)},
+		GenericStrong:       ansi.StylePrimitive{Color: str(p.text), Bold: yes(true)},
+	}
 	base.Link.Color = str(string(p.link))
 	base.LinkText.Color = str(string(p.link))
 	base.LinkText.Underline = yes(true)
@@ -489,13 +519,25 @@ func (e *entry) renderLines(width int, showThoughts bool) []string {
 			}
 			label += fmt.Sprintf(" (%d %s)", lineCount, noun)
 		}
+		arrow := "▸"
 		if e.expanded {
-			out := []string{appendHint("  "+brandStyle.Render("▾ "+label), "Ctrl+O to collapse", width)}
-			out = append(out, outputLines(e.text, width, false, 120)...)
+			arrow = "▾"
+		}
+		base := "  " + thoughtStyle.Render(arrow+" "+label)
+		if e.expanded {
+			out := []string{appendHint(base, "Ctrl+O to collapse", width)}
+			out = append(out, blockLines(e.text, width, 2, mutedStyle, borderStyle, false, 120)...)
 			return out
 		}
-		row := "  " + brandStyle.Render("▸ "+label)
-		return []string{appendHint(row, "Ctrl+O to expand", width)}
+		const hint = "Ctrl+O to expand"
+		hintWidth := lipgloss.Width(dimStyle.Render(" (" + hint + ")"))
+		if preview := thoughtPreview(e.text); preview != "" {
+			room := width - lipgloss.Width(base) - hintWidth - 5
+			if room >= 12 {
+				base += dimStyle.Render(" · ") + mutedStyle.Render(truncateCells(preview, room))
+			}
+		}
+		return []string{appendHint(base, hint, width)}
 	case entryTool:
 		return renderToolEntry(e, width)
 	case entryError:
@@ -542,50 +584,305 @@ func renderUserMessage(text string, width int) []string {
 	out := make([]string, 0, len(wrapped)+1)
 	for i, line := range wrapped {
 		if i == 0 {
-			line = "❯ " + line
+			out = append(out, userPrefixStyle.Render("❯ ")+userTextStyle.Render(line))
 		} else {
-			line = "  " + line
-		}
-		line = fitLine(line, width-1)
-		padding := spaces(max(0, width-lipgloss.Width(line)))
-		if i == 0 {
-			out = append(out, userPrefixStyle.Render("❯ ")+userTextStyle.Render(strings.TrimPrefix(line, "❯ ")+padding))
-		} else {
-			out = append(out, userTextStyle.Render(line+padding))
+			out = append(out, "  "+userTextStyle.Render(line))
 		}
 	}
 	return append(out, "")
 }
 
-func renderToolEntry(e *entry, width int) []string {
-	var (
-		icon      string
-		iconStyle lipgloss.Style
-	)
+type toolCategory int
+
+const (
+	toolOther toolCategory = iota
+	toolExplore
+	toolCommand
+	toolEdit
+)
+
+func toolCategoryOf(name string) toolCategory {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "read_file", "read", "grep", "glob", "list_dir", "list_directory", "find":
+		return toolExplore
+	case "run_command", "bash", "write_stdin", "bash_output", "kill_shell", "shell":
+		return toolCommand
+	case "write_file", "edit_file", "apply_patch", "delete_file", "move_file", "write", "edit":
+		return toolEdit
+	default:
+		return toolOther
+	}
+}
+
+func isGroupableTool(e *entry) bool {
+	return e.kind == entryTool && !e.isError && toolCategoryOf(e.title) != toolOther
+}
+
+// toolGroupRun returns the contiguous run of same-category tools around idx.
+func toolGroupRun(entries []entry, idx int) (int, int) {
+	if idx < 0 || idx >= len(entries) || !isGroupableTool(&entries[idx]) {
+		return idx, idx
+	}
+	cat := toolCategoryOf(entries[idx].title)
+	start := idx
+	for start > 0 && isGroupableTool(&entries[start-1]) && toolCategoryOf(entries[start-1].title) == cat {
+		start--
+	}
+	end := idx + 1
+	for end < len(entries) && isGroupableTool(&entries[end]) && toolCategoryOf(entries[end].title) == cat {
+		end++
+	}
+	return start, end
+}
+
+func toolGroupCollapsible(entries []entry) bool {
+	for i := range entries {
+		if canCollapse(&entries[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+func toolGroupExpanded(entries []entry) bool {
+	for i := range entries {
+		if entries[i].expanded {
+			return true
+		}
+	}
+	return false
+}
+
+// renderEntries renders the transcript, grouping consecutive tool calls of the
+// same kind into compact niya-style activity rows that expand on demand.
+func renderEntries(entries []entry, width int, showThoughts bool) []string {
+	var out []string
+	for i := 0; i < len(entries); {
+		if isGroupableTool(&entries[i]) {
+			_, end := toolGroupRun(entries, i)
+			group := make([]*entry, 0, end-i)
+			for k := i; k < end; k++ {
+				group = append(group, &entries[k])
+			}
+			out = append(out, renderToolGroup(group, width)...)
+			i = end
+			continue
+		}
+		out = append(out, entries[i].render(width, showThoughts)...)
+		i++
+	}
+	return out
+}
+
+func toolEntryIcon(e *entry) (string, lipgloss.Style) {
 	switch {
 	case e.running:
-		icon, iconStyle = "◌", brandStyle
+		return "◌", brandStyle
 	case e.isError:
-		icon, iconStyle = "✗", errorStyle
+		return "✗", errorStyle
 	default:
-		icon, iconStyle = "✓", successStyle
+		return "✓", successStyle
 	}
-	row := "  " + iconStyle.Render(icon) + " " + infoStyle.Render(oneLine(e.title))
+}
+
+func counted(n int, singular, plural string) string {
+	if n == 1 {
+		return "1 " + singular
+	}
+	return fmt.Sprintf("%d %s", n, plural)
+}
+
+func groupDurationMS(group []*entry) int64 {
+	var total int64
+	for _, e := range group {
+		total += e.durationMS
+	}
+	return total
+}
+
+func toolGroupSummary(group []*entry, cat toolCategory, running bool) string {
+	if running {
+		label := "Running tool…"
+		preview := ""
+		for _, e := range group {
+			if e.running && strings.TrimSpace(e.detail) != "" {
+				preview = oneLine(e.detail)
+				break
+			}
+		}
+		switch cat {
+		case toolExplore:
+			label = "Exploring…"
+		case toolCommand:
+			label = "Running command…"
+		case toolEdit:
+			label = "Editing files…"
+		}
+		row := brandStyle.Render("◌") + " " + toolStyle.Render(label)
+		if preview != "" {
+			row += mutedStyle.Render(" (" + truncateCells(preview, 48) + ")")
+		}
+		return row
+	}
+	files := map[string]struct{}{}
+	unknownFiles := 0
+	searches, listings, commands := 0, 0, 0
+	var previews []string
+	addPreview := func(s string) {
+		s = truncateCells(oneLine(s), 44)
+		if s == "" || len(previews) >= 2 {
+			return
+		}
+		for _, p := range previews {
+			if p == s {
+				return
+			}
+		}
+		previews = append(previews, s)
+	}
+	for _, e := range group {
+		name := strings.ToLower(strings.TrimSpace(e.title))
+		detail := oneLine(e.detail)
+		switch name {
+		case "grep":
+			searches++
+			addPreview(detail)
+		case "glob", "find", "list_dir", "list_directory":
+			listings++
+			addPreview(detail)
+		case "read_file", "read", "write_file", "edit_file", "delete_file", "move_file", "apply_patch", "write", "edit":
+			if detail == "" {
+				unknownFiles++
+			} else if _, ok := files[detail]; !ok {
+				files[detail] = struct{}{}
+				path := detail
+				if idx := strings.Index(path, " → "); idx >= 0 {
+					path = path[:idx]
+				}
+				addPreview(filepath.Base(filepath.FromSlash(path)))
+			}
+		case "run_command", "bash", "write_stdin", "bash_output", "kill_shell", "shell":
+			commands++
+			addPreview(detail)
+		}
+	}
+	fileCount := len(files) + unknownFiles
+	var parts []string
+	if cat == toolCommand {
+		if commands > 0 {
+			parts = append(parts, counted(commands, "command", "commands"))
+		}
+	} else {
+		if fileCount > 0 {
+			parts = append(parts, counted(fileCount, "file", "files"))
+		}
+		if searches > 0 {
+			parts = append(parts, counted(searches, "search", "searches"))
+		}
+		if listings > 0 {
+			parts = append(parts, counted(listings, "listing", "listings"))
+		}
+	}
+	label := "Explored"
+	switch cat {
+	case toolCommand:
+		label = "Ran"
+	case toolEdit:
+		label = "Edited"
+	}
+	row := successStyle.Render("✓") + " " + toolStyle.Render(label)
+	if len(parts) > 0 {
+		row += " " + textStyle.Render(strings.Join(parts, ", "))
+	}
+	if len(previews) > 0 {
+		row += mutedStyle.Render(" (" + strings.Join(previews, ", ") + ")")
+	}
+	if total := groupDurationMS(group); total > 0 {
+		row += dimStyle.Render(" · " + formatDuration(time.Duration(total)*time.Millisecond))
+	}
+	return row
+}
+
+func renderToolGroup(group []*entry, width int) []string {
+	if len(group) == 0 {
+		return nil
+	}
+	cat := toolCategoryOf(group[0].title)
+	anyRunning, expandable, expanded := false, false, false
+	for _, e := range group {
+		if e.running {
+			anyRunning = true
+		}
+		if canCollapse(e) {
+			expandable = true
+		}
+		if e.expanded {
+			expanded = true
+		}
+	}
+	row := "  " + toolGroupSummary(group, cat, anyRunning)
+	if expandable {
+		hint := "Ctrl+O to expand"
+		if expanded {
+			hint = "Ctrl+O to collapse"
+		}
+		row = appendHint(row, hint, width)
+	} else {
+		row = fitLine(row, width)
+	}
+	out := []string{row}
+	if expanded {
+		for _, e := range group {
+			out = append(out, renderToolGroupItem(e, width)...)
+		}
+		return out
+	}
+	// Keep live output from a running tool visible under the summary.
+	for _, e := range group {
+		if e.running && strings.TrimSpace(e.text) != "" {
+			out = append(out, tailBlockLines(e.text, width, 4, 4)...)
+		}
+	}
+	return out
+}
+
+func renderToolGroupItem(e *entry, width int) []string {
+	icon, iconStyle := toolEntryIcon(e)
+	row := "    " + iconStyle.Render(icon) + " " + toolStyle.Render(oneLine(e.title))
 	if e.detail != "" {
 		row += mutedStyle.Render(" · " + oneLine(e.detail))
 	}
 	if e.meta != "" {
 		row += dimStyle.Render(" (" + e.meta + ")")
 	}
-	if e.running && e.text != "" {
-		lines := outputLines(e.text, width, false, 200)
-		return append([]string{fitLine(row, width)}, lines[max(0, len(lines)-5):]...)
+	out := []string{fitLine(row, width)}
+	if strings.TrimSpace(e.text) != "" {
+		out = append(out, outputLines(e.text, width, e.isError, 24)...)
 	}
-	expandable := !e.running && strings.TrimSpace(e.text) != ""
+	return out
+}
+
+func renderToolEntry(e *entry, width int) []string {
+	icon, iconStyle := toolEntryIcon(e)
+	row := "  " + iconStyle.Render(icon) + " " + toolStyle.Render(oneLine(e.title))
+	if e.detail != "" {
+		row += mutedStyle.Render(" · " + oneLine(e.detail))
+	}
+	if e.meta != "" {
+		row += dimStyle.Render(" (" + e.meta + ")")
+	}
+	if e.running {
+		out := []string{fitLine(row, width)}
+		if strings.TrimSpace(e.text) != "" {
+			out = append(out, tailBlockLines(e.text, width, 4, 5)...)
+		}
+		return out
+	}
+	expandable := strings.TrimSpace(e.text) != ""
 	if e.expanded {
 		row = appendHint(row, "Ctrl+O to collapse", width)
 		out := []string{row}
-		out = append(out, outputLines(e.text, width, e.isError, 200)...)
+		out = append(out, outputLines(e.text, width, e.isError, 120)...)
 		return out
 	}
 	if expandable {
@@ -595,15 +892,21 @@ func renderToolEntry(e *entry, width int) []string {
 	}
 	out := []string{row}
 	if e.isError && e.text != "" {
-		for i, line := range wrapCells(e.text, width-6) {
-			if i >= 2 {
-				out = append(out, "    "+dimStyle.Render("… (Ctrl+O to expand)"))
-				break
-			}
-			out = append(out, "    "+errorStyle.Render(line))
+		lines := outputLines(e.text, width, true, 2)
+		out = append(out, lines...)
+		if total := len(outputLines(e.text, width, true, 0)); total > len(lines) {
+			out = append(out, "    "+errorStyle.Render("│ ")+dimStyle.Render("… (Ctrl+O to expand)"))
 		}
 	}
-	return append(out, "")
+	return out
+}
+
+func thoughtPreview(text string) string {
+	clean := strings.TrimSpace(sanitizeOutput(text))
+	if clean == "" {
+		return ""
+	}
+	return truncateCells(oneLine(lastRunes(clean, 400)), 160)
 }
 
 func appendHint(row, hint string, width int) string {
@@ -627,36 +930,88 @@ func styleDiffLine(line string, fallback lipgloss.Style) string {
 	case strings.HasPrefix(line, "@@ "):
 		return infoStyle.Render(line)
 	case strings.HasPrefix(line, "+"):
-		return successStyle.Render(line)
+		return diffAddStyle.Render(line)
 	case strings.HasPrefix(line, "-"):
-		return errorStyle.Render(line)
+		return diffDelStyle.Render(line)
 	default:
 		return fallback.Render(line)
 	}
 }
 
-func outputLines(text string, width int, isError bool, limit int) []string {
-	var out []string
-	style := mutedStyle
-	if isError {
-		style = errorStyle
-	}
+// blockLines renders multi-line block content (thoughts, tool output) behind a
+// subtle vertical rule so it reads as a block rather than a stack of rows.
+func blockLines(text string, width, indent int, style, bar lipgloss.Style, colorDiff bool, limit int) []string {
 	clean := sanitizeOutput(text)
-	colorDiff := !isError && isUnifiedDiffText(clean)
+	pad := spaces(indent)
+	contentWidth := max(8, width-indent-2)
+	var all []string
 	for _, raw := range strings.Split(clean, "\n") {
-		for _, line := range wrapCells(raw, max(8, width-4)) {
-			if len(out) >= limit {
-				out = append(out, "    "+dimStyle.Render("… (truncated)"))
-				return out
-			}
+		all = append(all, wrapCells(raw, contentWidth)...)
+	}
+	for len(all) > 0 && strings.TrimSpace(all[len(all)-1]) == "" {
+		all = all[:len(all)-1]
+	}
+	if len(all) == 0 {
+		return nil
+	}
+	shown := all
+	if limit > 0 && len(all) > limit {
+		shown = all[:limit]
+	}
+	out := make([]string, 0, len(shown)+1)
+	for _, line := range shown {
+		styled := ""
+		if line != "" {
 			if colorDiff {
-				out = append(out, "    "+styleDiffLine(line, style))
+				styled = styleDiffLine(line, style)
 			} else {
-				out = append(out, "    "+style.Render(line))
+				styled = style.Render(line)
 			}
 		}
+		out = append(out, pad+bar.Render("│ ")+styled)
+	}
+	if len(all) > len(shown) {
+		out = append(out, pad+bar.Render("│ ")+dimStyle.Render(fmt.Sprintf("… (%d more lines)", len(all)-len(shown))))
 	}
 	return out
+}
+
+func tailBlockLines(text string, width, indent, limit int) []string {
+	clean := sanitizeOutput(text)
+	pad := spaces(indent)
+	contentWidth := max(8, width-indent-2)
+	var all []string
+	for _, raw := range strings.Split(clean, "\n") {
+		all = append(all, wrapCells(raw, contentWidth)...)
+	}
+	for len(all) > 0 && strings.TrimSpace(all[len(all)-1]) == "" {
+		all = all[:len(all)-1]
+	}
+	if len(all) == 0 {
+		return nil
+	}
+	if limit > 0 && len(all) > limit {
+		all = all[len(all)-limit:]
+	}
+	out := make([]string, 0, len(all))
+	for _, line := range all {
+		styled := ""
+		if line != "" {
+			styled = mutedStyle.Render(line)
+		}
+		out = append(out, pad+borderStyle.Render("│ ")+styled)
+	}
+	return out
+}
+
+func outputLines(text string, width int, isError bool, limit int) []string {
+	clean := sanitizeOutput(text)
+	colorDiff := !isError && isUnifiedDiffText(clean)
+	style, bar := mutedStyle, borderStyle
+	if isError {
+		style, bar = errorStyle, errorStyle
+	}
+	return blockLines(clean, width, 4, style, bar, colorDiff, limit)
 }
 
 // ---------------------------------------------------------------------------

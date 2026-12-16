@@ -18,7 +18,7 @@ func TestSessionSettingsIsolationAndRestart(t *testing.T) {
 	ws := t.TempDir()
 	open := func() *Runtime {
 		t.Helper()
-		rt, err := New(t.Context(), Options{Workspace: ws, DisableMCP: true, ApprovalMode: "ask"})
+		rt, err := New(t.Context(), Options{Workspace: ws, DisableMCP: true, ApprovalMode: "auto"})
 		if err != nil {
 			t.Fatalf("runtime.New: %v", err)
 		}
@@ -103,7 +103,7 @@ func TestMissingCredentialForStoredSessionIsDeterministic(t *testing.T) {
 	t.Setenv("DEEPSEEK_API_KEY", "sk-deepseek-missing-test")
 	t.Setenv("OPENAI_API_KEY", "sk-openai-missing-test")
 	ws := t.TempDir()
-	rt, err := New(t.Context(), Options{Workspace: ws, DisableMCP: true, ApprovalMode: "ask"})
+	rt, err := New(t.Context(), Options{Workspace: ws, DisableMCP: true, ApprovalMode: "auto"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestMissingCredentialForStoredSessionIsDeterministic(t *testing.T) {
 	}
 
 	t.Setenv("OPENAI_API_KEY", "")
-	reopened, err := New(t.Context(), Options{Workspace: ws, DisableMCP: true, ApprovalMode: "ask"})
+	reopened, err := New(t.Context(), Options{Workspace: ws, DisableMCP: true, ApprovalMode: "auto"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,14 +192,14 @@ func TestSessionDisabledToolsPersistAndApply(t *testing.T) {
 
 func TestAgentIsolatedScopeRejectedAfterRestart(t *testing.T) {
 	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
-	rt, err := New(t.Context(), Options{Workspace: t.TempDir(), InMemoryStore: true, DisableMCP: true, ApprovalMode: "ask", CustomProvider: &capturingProvider{}})
+	rt, err := New(t.Context(), Options{Workspace: t.TempDir(), InMemoryStore: true, DisableMCP: true, ApprovalMode: "auto", CustomProvider: &capturingProvider{}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rt.Close()
 	if err := rt.Store.CreateSession(t.Context(), protocol.Session{
 		ID: "child", Title: "isolated", Workspace: rt.Config.Workspace, ParentSession: "parent", AgentProfile: "general",
-		Settings: protocol.SessionSettings{AgentScopeSet: true, AgentAllowedSet: true, AgentAllowedTools: []string{"read_file"}, AgentMode: "ask", AgentIsolated: true},
+		Settings: protocol.SessionSettings{AgentScopeSet: true, AgentAllowedSet: true, AgentAllowedTools: []string{"read_file"}, AgentMode: "auto", AgentIsolated: true},
 	}); err != nil {
 		t.Fatal(err)
 	}

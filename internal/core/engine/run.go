@@ -524,7 +524,7 @@ func (e *Engine) finishTurn(ctx context.Context, trace protocol.TurnTrace, send 
 // runtimePromptBlock tells the model which approval/sandbox rules are active.
 // It is descriptive only; enforcement remains in PolicyEngine and the tool gate.
 func runtimePromptBlock(mode, sandbox string, readOnly bool) string {
-	mode = cmp.Or(mode, "ask")
+	mode = cmp.Or(mode, "auto")
 	desc := config.PermissionModeDescription(mode)
 	if desc == "" {
 		desc = "Use the configured approval policy."

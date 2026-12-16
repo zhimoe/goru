@@ -130,7 +130,7 @@ Options:
   --provider NAME      Provider override
   --model MODEL        Model override
   --session ID         Resume session ID
-  --approval MODE      ask | auto | plan | yolo
+  --approval MODE      auto | yolo (plan is read-only)
   --sandbox MODE       off | workspace-write | read-only
   --no-net             Disable network inside OS sandbox
   --no-session         Use ephemeral in-memory session store

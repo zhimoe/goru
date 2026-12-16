@@ -108,23 +108,24 @@ func Run(ctx context.Context, rt *runtime.Runtime, opts Options) (protocol.TurnT
 
 	var approvalHook protocol.ApprovalHook
 	if effectiveMode == "yolo" {
-		// In headless yolo mode, auto-approve shell review prompts while preserving
-		// hard deny rules, explicit ask rules, protected paths, dangerous command
-		// blocklists, browser eval confirmation, and OS sandboxing.
+		// Yolo already allows ordinary file and shell operations in the policy
+		// engine. Remaining approvals (explicit ask rules, sensitive files or
+		// credential commands, browser eval/download, and tainted calls) need a
+		// human and are never auto-approved when headless.
 		approvalHook = protocol.ApprovalHookFunc(func(ctx context.Context, req protocol.ApprovalRequest) (protocol.ApprovalDecision, error) {
-			if req.Reason == "matched ask rule" {
-				if interactiveHook != nil {
-					return interactiveHook.RequestApproval(ctx, req)
-				}
-				return protocol.ApprovalDecision{Approved: false, Reason: "explicit ask rule requires interactive approval"}, nil
+			if interactiveHook != nil {
+				return interactiveHook.RequestApproval(ctx, req)
 			}
-			if req.ToolName == "browser" {
-				if interactiveHook != nil {
-					return interactiveHook.RequestApproval(ctx, req)
-				}
-				return protocol.ApprovalDecision{Approved: false, Reason: "browser eval requires interactive approval"}, nil
+			reason := "sensitive operation requires interactive approval"
+			switch {
+			case strings.HasPrefix(req.Reason, "matched ask rule"):
+				reason = "explicit ask rule requires interactive approval"
+			case strings.HasPrefix(req.Reason, "session consumed untrusted content"):
+				reason = "untrusted content requires interactive approval for execution"
+			case req.ToolName == "browser":
+				reason = "browser action requires interactive approval"
 			}
-			return protocol.ApprovalDecision{Approved: true, Reason: "auto-approved in headless yolo mode"}, nil
+			return protocol.ApprovalDecision{Approved: false, Reason: reason}, nil
 		})
 	} else {
 		approvalHook = interactiveHook

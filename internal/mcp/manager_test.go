@@ -12,28 +12,25 @@ import (
 
 func TestClassifyToolRiskAndReadOnlyGate(t *testing.T) {
 	cases := []struct {
-		name            string
-		tool            *mcpsdk.Tool
-		requireConfirm  bool
-		wantRisk        string
-		wantReadOnlyOK  bool
-		wantAskDecision security.Decision
+		name           string
+		tool           *mcpsdk.Tool
+		requireConfirm bool
+		wantRisk       string
+		wantReadOnlyOK bool
 	}{
 		{
-			name:            "unknown_nil_annotations_no_confirm",
-			tool:            &mcpsdk.Tool{Name: "mystery"},
-			requireConfirm:  false,
-			wantRisk:        protocol.RiskExec,
-			wantReadOnlyOK:  false,
-			wantAskDecision: security.DecisionAsk,
+			name:           "unknown_nil_annotations_no_confirm",
+			tool:           &mcpsdk.Tool{Name: "mystery"},
+			requireConfirm: false,
+			wantRisk:       protocol.RiskExec,
+			wantReadOnlyOK: false,
 		},
 		{
-			name:            "unknown_nil_annotations_require_confirm",
-			tool:            &mcpsdk.Tool{Name: "mystery"},
-			requireConfirm:  true,
-			wantRisk:        protocol.RiskExec,
-			wantReadOnlyOK:  false,
-			wantAskDecision: security.DecisionAsk,
+			name:           "unknown_nil_annotations_require_confirm",
+			tool:           &mcpsdk.Tool{Name: "mystery"},
+			requireConfirm: true,
+			wantRisk:       protocol.RiskExec,
+			wantReadOnlyOK: false,
 		},
 		{
 			name: "readonly_annotated_no_confirm",
@@ -41,10 +38,9 @@ func TestClassifyToolRiskAndReadOnlyGate(t *testing.T) {
 				Name:        "search",
 				Annotations: &mcpsdk.ToolAnnotations{ReadOnlyHint: true},
 			},
-			requireConfirm:  false,
-			wantRisk:        protocol.RiskRead,
-			wantReadOnlyOK:  true,
-			wantAskDecision: security.DecisionAllow,
+			requireConfirm: false,
+			wantRisk:       protocol.RiskRead,
+			wantReadOnlyOK: true,
 		},
 		{
 			name: "additive_write_no_confirm",
@@ -52,10 +48,9 @@ func TestClassifyToolRiskAndReadOnlyGate(t *testing.T) {
 				Name:        "create_note",
 				Annotations: &mcpsdk.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: new(false)},
 			},
-			requireConfirm:  false,
-			wantRisk:        protocol.RiskWrite,
-			wantReadOnlyOK:  false,
-			wantAskDecision: security.DecisionAsk,
+			requireConfirm: false,
+			wantRisk:       protocol.RiskWrite,
+			wantReadOnlyOK: false,
 		},
 		{
 			name: "destructive_require_confirm",
@@ -63,15 +58,13 @@ func TestClassifyToolRiskAndReadOnlyGate(t *testing.T) {
 				Name:        "drop_table",
 				Annotations: &mcpsdk.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: new(true)},
 			},
-			requireConfirm:  true,
-			wantRisk:        protocol.RiskExec,
-			wantReadOnlyOK:  false,
-			wantAskDecision: security.DecisionAsk,
+			requireConfirm: true,
+			wantRisk:       protocol.RiskExec,
+			wantReadOnlyOK: false,
 		},
 	}
 
 	roPolicy := security.NewPolicyEngine(t.TempDir(), config.PermissionsConfig{Mode: "plan"})
-	askPolicy := security.NewPolicyEngine(t.TempDir(), config.PermissionsConfig{Mode: "ask"})
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -88,10 +81,6 @@ func TestClassifyToolRiskAndReadOnlyGate(t *testing.T) {
 			}
 			if !tc.wantReadOnlyOK && roDec != security.DecisionDeny {
 				t.Fatalf("plan policy expected deny for risk=%s (requireConfirm=%v), got %s", gotRisk, tc.requireConfirm, roDec)
-			}
-			askDec, _ := askPolicy.Evaluate("s1", "mcp__srv__"+tc.tool.Name, gotRisk, nil)
-			if askDec != tc.wantAskDecision {
-				t.Fatalf("ask policy = %s, want %s", askDec, tc.wantAskDecision)
 			}
 		})
 	}

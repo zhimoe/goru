@@ -139,7 +139,7 @@ func (e *Engine) ExecuteToolGate(
 		if approvalHook == nil {
 			detail := "approval required but no interactive approval handler is attached"
 			if reason != "" {
-				detail = fmt.Sprintf("approval required (%s) but no interactive approval handler is attached; use built-in file/search tools or a simple single command instead of retrying similar commands", reason)
+				detail = fmt.Sprintf("approval required (%s) but no interactive approval handler is attached; run interactively, switch to auto/yolo, or configure a permission rule", reason)
 			}
 			e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "deny", tool.RiskLevel(), detail, tc.Arguments)
 			tTrace.Status = "denied"

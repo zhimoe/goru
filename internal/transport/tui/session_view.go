@@ -66,7 +66,7 @@ func (m *model) applySession(sess protocol.Session, msgs []protocol.Message) {
 				m.entries = append(m.entries, entry{
 					kind:      entryTool,
 					title:     call.Name,
-					detail:    summarizeToolArgs(call.Arguments),
+					detail:    summarizeToolArgs(call.Name, call.Arguments),
 					messageID: msg.ID,
 				})
 				if call.ID != "" {
@@ -82,6 +82,7 @@ func (m *model) applySession(sess protocol.Session, msgs []protocol.Message) {
 				e := &m.entries[idx]
 				e.text = sanitizeOutput(res.Content)
 				e.isError = res.IsError
+				e.durationMS = res.DurationMS
 				e.meta = formatDurationMS(int(res.DurationMS))
 				if e.detail == "" {
 					e.detail = summarizeToolResult(res.Content)
@@ -93,12 +94,13 @@ func (m *model) applySession(sess protocol.Session, msgs []protocol.Message) {
 				delete(m.toolEntries, res.ToolCallID)
 			} else {
 				m.entries = append(m.entries, entry{
-					kind:      entryTool,
-					title:     cmpOr(res.Name, "tool"),
-					text:      sanitizeOutput(res.Content),
-					isError:   res.IsError,
-					meta:      formatDurationMS(int(res.DurationMS)),
-					messageID: msg.ID,
+					kind:       entryTool,
+					title:      cmpOr(res.Name, "tool"),
+					text:       sanitizeOutput(res.Content),
+					isError:    res.IsError,
+					durationMS: res.DurationMS,
+					meta:       formatDurationMS(int(res.DurationMS)),
+					messageID:  msg.ID,
 				})
 			}
 		}

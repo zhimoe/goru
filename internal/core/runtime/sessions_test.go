@@ -11,7 +11,7 @@ func TestSessionHelpers(t *testing.T) {
 	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
 	rt, err := New(t.Context(), Options{
 		Workspace: t.TempDir(), InMemoryStore: true, DisableMCP: true,
-		ApprovalMode: "ask", CustomProvider: &capturingProvider{},
+		ApprovalMode: "auto", CustomProvider: &capturingProvider{},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -45,7 +45,7 @@ func TestSessionModePersistence(t *testing.T) {
 	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
 	rt, err := New(t.Context(), Options{
 		Workspace: t.TempDir(), InMemoryStore: true, DisableMCP: true,
-		ApprovalMode: "ask", CustomProvider: &capturingProvider{},
+		ApprovalMode: "auto", CustomProvider: &capturingProvider{},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -63,7 +63,7 @@ func TestSessionModePersistence(t *testing.T) {
 	if err != nil || stored.PermissionMode != "plan" {
 		t.Fatalf("stored mode = %q, %v", stored.PermissionMode, err)
 	}
-	if err := rt.Policy.SetSessionMode(sess.ID, "ask"); err != nil {
+	if err := rt.Policy.SetSessionMode(sess.ID, "yolo"); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := rt.LoadSession(t.Context(), sess.ID); err != nil {
@@ -78,7 +78,7 @@ func TestAgentListingAndAuthorization(t *testing.T) {
 	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
 	rt, err := New(t.Context(), Options{
 		Workspace: t.TempDir(), InMemoryStore: true, DisableMCP: true,
-		ApprovalMode: "ask", CustomProvider: &capturingProvider{},
+		ApprovalMode: "auto", CustomProvider: &capturingProvider{},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -168,12 +168,12 @@ func TestModeFailureDoesNotChangePolicy(t *testing.T) {
 	for _, memory := range []bool{true, false} {
 		t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
 		t.Setenv("MOTE_DATA_DIR", t.TempDir())
-		rt, err := New(t.Context(), Options{Workspace: t.TempDir(), InMemoryStore: memory, DisableMCP: true, ApprovalMode: "ask", CustomProvider: &capturingProvider{}})
+		rt, err := New(t.Context(), Options{Workspace: t.TempDir(), InMemoryStore: memory, DisableMCP: true, ApprovalMode: "auto", CustomProvider: &capturingProvider{}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer rt.Close()
-		if _, err := rt.SetSessionMode(t.Context(), "missing", "yolo"); err == nil || rt.Policy.SessionMode("missing") != "ask" {
+		if _, err := rt.SetSessionMode(t.Context(), "missing", "yolo"); err == nil || rt.Policy.SessionMode("missing") != "auto" {
 			t.Fatal("missing session changed policy")
 		}
 		s, err := rt.NewSession(t.Context(), "saved")

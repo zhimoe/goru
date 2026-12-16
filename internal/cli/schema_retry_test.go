@@ -49,7 +49,7 @@ func TestHeadlessResumeApproval(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		mode := "unknown"
-		for _, v := range []string{"plan", "ask", "yolo"} {
+		for _, v := range []string{"auto", "plan", "yolo"} {
 			if bytes.Contains(b, []byte("Permission mode: "+v)) {
 				mode = v
 			}

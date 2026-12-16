@@ -155,7 +155,7 @@ func (m *model) stepChecklistLines(width int) []string {
 		var iconStyle, titleStyle lipgloss.Style
 		switch item.Status {
 		case "in_progress":
-			icon, iconStyle, titleStyle = "●", brandStyle, activeTitleStyle
+			icon, iconStyle, titleStyle = "●", taskStyle, activeTitleStyle
 		case "completed", "done":
 			icon, iconStyle, titleStyle = "✓", successStyle, mutedStyle
 		case "failed":

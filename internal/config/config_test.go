@@ -24,7 +24,7 @@ func TestConfigValidateBoundsAndModes(t *testing.T) {
 	}
 
 	// Canonical modes succeed (case-insensitive); aliases do not.
-	for _, m := range []string{"", "ask", "auto", "plan", "yolo", "YOLO"} {
+	for _, m := range []string{"", "auto", "plan", "yolo", "YOLO"} {
 		cfg = Default()
 		cfg.Permissions.Mode = m
 		if err := cfg.Validate(); err != nil {
@@ -56,16 +56,22 @@ func TestDefaultProfileMaxTokens(t *testing.T) {
 }
 
 func TestPermissionModeCatalog(t *testing.T) {
-	if got, want := PermissionModeNames(), []string{"ask", "auto", "plan", "yolo"}; !slices.Equal(got, want) {
+	if got, want := PermissionModeNames(), []string{"auto", "plan", "yolo"}; !slices.Equal(got, want) {
 		t.Fatalf("PermissionModeNames = %v, want %v", got, want)
+	}
+	if got, want := ApprovalModeNames(), []string{"auto", "yolo"}; !slices.Equal(got, want) {
+		t.Fatalf("ApprovalModeNames = %v, want %v", got, want)
+	}
+	if got, err := ParsePermissionMode(""); err != nil || got != "auto" {
+		t.Fatalf("ParsePermissionMode(\"\") = %q, %v; want auto", got, err)
 	}
 	if !IsReadOnlyMode("plan") {
 		t.Fatal("plan must be read-only")
 	}
-	if IsReadOnlyMode("auto") || IsReadOnlyMode("yolo") || IsReadOnlyMode("ask") {
+	if IsReadOnlyMode("auto") || IsReadOnlyMode("yolo") {
 		t.Fatal("only plan is read-only")
 	}
-	for _, mode := range []string{"ask", "auto", "plan", "yolo"} {
+	for _, mode := range []string{"auto", "plan", "yolo"} {
 		if PermissionModeDescription(mode) == "" {
 			t.Fatalf("missing description for %q", mode)
 		}

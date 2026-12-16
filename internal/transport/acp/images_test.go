@@ -37,7 +37,7 @@ func TestPromptWithImagesPassesAttachments(t *testing.T) {
 	provider := &acpRecordingProvider{}
 	rt, err := runtime.New(t.Context(), runtime.Options{
 		Workspace: t.TempDir(), InMemoryStore: true, DisableMCP: true,
-		ApprovalMode: "ask", CustomProvider: provider,
+		ApprovalMode: "auto", CustomProvider: provider,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -101,7 +101,7 @@ func TestParseACPPromptRejectsInvalidBlocksWithoutLeakingData(t *testing.T) {
 			provider := &acpRecordingProvider{}
 			rt, err := runtime.New(t.Context(), runtime.Options{
 				Workspace: t.TempDir(), InMemoryStore: true, DisableMCP: true,
-				ApprovalMode: "ask", CustomProvider: provider,
+				ApprovalMode: "auto", CustomProvider: provider,
 			})
 			if err != nil {
 				t.Fatal(err)

@@ -38,7 +38,7 @@
     "max_parallel_tools": 4
   },
   "permissions": {
-    "mode": "ask",
+    "mode": "auto",
     "allow": ["run_command(git status)", "run_command(git diff)"],
     "deny": ["write_file(.env*)"],
     "protected_paths": [

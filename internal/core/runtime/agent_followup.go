@@ -72,12 +72,12 @@ func intersectTools(a, b []string) []string {
 }
 
 func narrowerMode(modes ...string) string {
-	for _, mode := range []string{"plan", "ask", "auto", "yolo"} {
+	for _, mode := range []string{"plan", "auto", "yolo"} {
 		if slices.Contains(modes, mode) {
 			return mode
 		}
 	}
-	return "ask"
+	return "auto"
 }
 
 // SendAgent starts another background turn on an idle child. The original
