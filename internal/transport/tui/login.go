@@ -191,6 +191,7 @@ func (m *model) updateLogin(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch key {
 		case "esc", "ctrl+c":
 			m.login = nil
+			m.progRest = psIdle
 			m.appendNotice("Login cancelled")
 			return m, nil
 		case "enter":
@@ -335,6 +336,7 @@ func (m *model) finishLogin() {
 		return
 	}
 	m.login = nil
+	m.progRest = psDone
 	m.bannerDirty = true
 	detail := spec.Provider + "/" + spec.Model
 	if spec.ReasoningEffort != "" {

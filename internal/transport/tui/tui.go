@@ -67,6 +67,8 @@ type model struct {
 	ctx       context.Context
 	rt        *runtime.Runtime
 	sessionID string
+	prog      programStatusReporter
+	progRest  programStatus
 	width     int
 	height    int
 
@@ -166,6 +168,7 @@ func Run(ctx context.Context, rt *runtime.Runtime, sessionID, approval string) e
 	}
 	m := newModel(ctx, rt, sess.ID)
 	m.applySession(sess, msgs)
+	defer m.finishProgramStatus()
 	p := tea.NewProgram(m, tea.WithContext(ctx))
 	_, err = p.Run()
 	return err
@@ -224,6 +227,8 @@ func newModel(ctx context.Context, rt *runtime.Runtime, sessionID string) *model
 		sessionTools:  make(map[string]map[string]bool),
 		historyIdx:    0,
 		bannerDirty:   true,
+		prog:          newProgramStatusReporter(),
+		progRest:      psIdle,
 	}
 	m.layout()
 	m.refreshViewport(true)
@@ -231,7 +236,7 @@ func newModel(ctx context.Context, rt *runtime.Runtime, sessionID string) *model
 }
 
 func (m *model) Init() tea.Cmd {
-	return waitEvent(m.ctx, m.evCh)
+	return tea.Batch(waitEvent(m.ctx, m.evCh), m.syncProgramStatus())
 }
 
 func waitEvent(ctx context.Context, ch <-chan tea.Msg) tea.Cmd {
@@ -546,7 +551,7 @@ func (m *model) addUserMessage(text string) {
 // ---------------------------------------------------------------------------
 // Update
 
-func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// Always handle non-input system, window, and background channel events
 	// even while a picker or login overlay is open so evCh never starves.
 	switch msg := msg.(type) {
@@ -560,6 +565,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		label, cancelled := m.asyncOp, m.asyncCancelled
 		m.finishAsync()
 		m.asyncCancelled = false
+		m.progRest = programStatusForAsync(msg.err, cancelled)
 		if msg.err != nil {
 			if cancelled || errors.Is(msg.err, context.Canceled) {
 				return m, m.showToast("Cancelled "+label, true)
@@ -603,6 +609,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, waitEvent(m.ctx, m.evCh)
 	case shellDone:
 		m.shellCancel = nil
+		m.progRest = programStatusForShell(msg.err)
 		cleanOut := strings.TrimRight(sanitizeOutput(m.redact(msg.output)), "\n")
 		if msg.idx >= 0 && msg.idx < len(m.entries) {
 			e := &m.entries[msg.idx]
@@ -628,6 +635,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.handleEvent(protocol.Event(msg))
 
 	case turnDoneMsg:
+		m.progRest = programStatusForTurn(msg.trace.StopReason, msg.err)
 		m.queue = nil
 		m.pendingAsk = nil
 		m.askUI = nil
@@ -728,6 +736,16 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
 	return m, cmd
+}
+
+func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	updated, cmd := m.update(msg)
+	if mm, ok := updated.(*model); ok {
+		if raw := mm.syncProgramStatus(); raw != nil {
+			cmd = tea.Batch(cmd, raw)
+		}
+	}
+	return updated, cmd
 }
 
 func (m *model) handleEvent(ev protocol.Event) tea.Cmd {

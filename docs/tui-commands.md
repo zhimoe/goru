@@ -46,6 +46,10 @@
 | `/compact` | 压缩较早的上下文。 |
 | `/fork [title]` | 从当前 branch 创建 fork。 |
 
+## 终端状态协议（OSC 7501）
+
+TUI 支持 Program Status Protocol（OSC 7501，由 Rex 提出），向兼容终端上报 `idle`、`working`、`blocked`（`permission` / `question` / `auth`）、`done`、`error`。在直连 Rex 窗格（未设置 `TMUX`/`STY` 且 `REX_BLOCK` 以 `block:` 开头）中自动开启；其他终端可用 `MOTE_PROGRAM_STATUS=1 mote` 开启，`MOTE_PROGRAM_STATUS=0` 关闭。`-p`、`run`、`rpc`、`acp` 和 `serve` 不发送该记录；退出时保留最后的 `done`/`error` 记录。
+
 ## 计划、审查、任务、子代理
 
 | 命令 | 说明 |
