@@ -13,13 +13,13 @@
 | 能力 | internal/tools、internal/mcp、internal/plugins、internal/skills | 本地工具、远程工具、MoeJS 扩展、按需技能 |
 | 边界与存储 | internal/security、internal/sandbox、internal/store | 工作区信任、子进程沙箱、审计、内存或 SQLite |
 
-编译基线见 [go.mod](../go.mod)。[事件与数据结构](../internal/protocol/protocol.go)定义 Go 契约。一次常规轮次由 `turn_start` 开始，可发出 `text_delta`、`approval_required`、`approval_resolved`、`tool_call_start`、`tool_call_result` 和 `usage`，以 `done` 结束。工具风险为 `read`、`write` 和 `exec`。Web 传输层为会话分配递增的 seq。下例是序列化后的文本增量。
+编译基线见 [go.mod](../go.mod)。[事件与数据结构](../internal/protocol/protocol.go)定义 Go 契约。一次常规轮次由 `turn_start` 开始，可发出 `text_delta`、`approval_required`、`approval_resolved`、`tool_call_start`、`tool_call_result` 和 `usage`，以 `done` 结束。工具风险为 `read`、`write` 和 `exec`。HTTP/SSE/WS 与 JSON-RPC 传输层为会话分配递增的 seq 并支持持久化事件重放；TUI、headless 和 ACP 直接消费引擎事件，不提供同等的会话内重放。下例是序列化后的文本增量。
 
 ```json
 {"seq":7,"id":"event-7","session_id":"s1","turn_id":"t1","timestamp":"2026-12-12T00:00:00Z","type":"text_delta","payload":{"text":"报告已生成"}}
 ```
 
-[Web 接口与部署说明](web-api.md#会话与轮次)列出了查询、取消及重连契约。异步请求使用 wait=false。重启后可查已保存的状态，未写入终态的任务显示 interrupted。
+[Web 接口与部署说明](web-api.md#会话与轮次)列出了查询、取消及重连契约。异步请求使用 wait=false。重启后可查已保存的状态，未写入终态的任务显示 interrupted。实时 `audit` 事件目前由 JSON-RPC 推送；HTTP/Web 通过 `GET /api/v1/audit` 查询审计记录。
 
 ## 一轮请求如何执行
 
@@ -35,7 +35,7 @@
 | Coding | 读写、搜索、Git、多文件补丁、按文件或代码块撤销、带冲突检测的回退。内置编辑每个文件限 8 MiB |
 | 命令 | 前台输出事件、后台交互管道、Unix PTY、分页日志、超时和退出状态 |
 | 调度 | 异步执行、同会话 FIFO 队列、幂等键、持久化重放、未领取任务恢复 |
-| 隔离 | 本地文件工具、默认要求 OS 子进程沙箱、[子代理工作树审查与合并](tui-commands.md#后台代理协作) |
+| 隔离 | 本地文件工具、macOS/Linux 默认要求 OS 子进程沙箱、Windows 明确不提供原生沙箱、[子代理工作树审查与合并](tui-commands.md#后台代理协作) |
 | 办公 | 网页搜索、抓取、外部 agent-browser、[CSV、XLSX、PDF 分析](../examples/office/analysis.md)、可选 [CSV 月结插件](../examples/office/server.py) 生成带图表的 XLSX 和标注来源的 DOCX |
 | Web | 会话、审批、纠偏、重连、可选文件栏、上传、挂载文件注册、文本预览、按 ID 下载不可变产物 |
 | 内核 | 多步循环、取消、Steer、自动压缩后保留当前任务、最近一次纠偏及最近一组工具结果，子 Agent、审批 |

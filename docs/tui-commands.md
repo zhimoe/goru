@@ -136,5 +136,5 @@ TUI 支持 Program Status Protocol（OSC 7501，由 Rex 提出），向兼容终
 
 - 启动时保存并设置 console code page 65001，退出时恢复。
 - 推荐 Windows Terminal；CMD 下使用 `mote --version`、`mote doctor` 等 smoke 检查。
-- 原生 OS sandbox 不可用；默认配置会拒绝依赖沙箱的命令。在可信环境中可用 `sandbox.require=false` 允许后端缺失时降级，或用 `sandbox.mode="off"` 关闭隔离。
+- 明确不提供原生 OS 沙箱（非目标，不做也不排期）；命令默认按应用层策略与审批运行，`doctor` 会报告 `backend=none`。`no_network=true` 因无法强制隔离而被拒绝。需要 OS 级隔离时请在 WSL2 或容器中运行。
 - CI 运行 `scripts/test-windows.ps1`，覆盖 `--help`、`run --help`、`doctor --json`、`cmd.exe` 启动和 `--prompt` 拒绝路径。

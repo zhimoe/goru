@@ -5,7 +5,7 @@
 - 日期：2026-12-13
 - 仓库：[Mote](../../README.md)
 - 基线：`5b177d8`
-- 状态：已实现（全部 P0 与 P1 能力已落地并通过 `go test -race ./...`、`go vet ./...` 与 Windows/Linux 交叉编译验收）
+- 状态：主体能力已实现（P0/P1 接口已落地并通过 `go test -race ./...`、`go vet ./...` 与 Windows/Linux 交叉编译验收）。Windows 原生 OS 沙箱为明确非目标，不做也不排期；Job Object 仅用于进程清理，不是沙箱。
 - 范围边界：**本文只定义 Mote 仓库自身需要补齐的内核、协议与传输层能力**，不包含任何 GUI / WebView / 前端代码，也不依赖既有 GUI 实现。
 
 ---
@@ -16,10 +16,10 @@ Mote 的 Agent 核心引擎能力已经很扎实（流式输出、审批、提�
 
 ### 已定决策
 
-1. **去掉 Windows 原生 OS 沙箱需求，与 Pi 对齐**
+1. **Windows 原生 OS 沙箱是明确非目标（不做，也不排期）**
    - macOS（Seatbelt）与 Linux（bubblewrap）保持现有 OS 沙箱不变。
-   - **Windows 不实现原生 OS 沙箱**（不做 AppContainer / Restricted Token / NTFS ACL 改写 / WFP 防火墙规则）。原生 Windows 环境下与 Pi 对齐：默认由 Mote 应用层策略引擎（`ask` / `auto` / `plan` / `yolo`）、工具审批、工作区路径边界校验与敏感环境变量脱敏提供防护；需要 OS 级强隔离时，由用户在 **WSL2**（复用 Linux `bwrap`）或容器中运行。
-   - **Windows 仍需补齐 Job Object 进程树清理**（见 3.8）：它属于基础进程生命周期管理而非 OS 沙箱，用于防止取消或异常退出后残留子进程并锁死工作区文件。
+   - **Windows 不实现原生 OS 沙箱**（不做 AppContainer / Restricted Token / NTFS ACL 改写 / WFP 防火墙规则），也不在后续路线图中重新评估。原生 Windows 环境与 Pi 对齐：由 Mote 应用层策略引擎（`ask` / `auto` / `plan` / `yolo`）、工具审批、工作区路径边界校验与敏感环境变量脱敏提供防护；需要 OS 级强隔离时，由用户在 **WSL2**（复用 Linux `bwrap`）或容器中运行。
+   - **Windows 另需 Job Object 进程树清理**（见 3.8，已实现）：它属于基础进程生命周期管理而非 OS 沙箱，用于防止取消或异常退出后残留子进程并锁死工作区文件。
 2. **忽略现有 GUI，纯做宿主协议与引擎补齐**
    - Mote 不绑定任何特定桌面壳（MyGo / Electron / Tauri / WebView），只提供稳定的版本化宿主接口。
 3. **传输层共享核心状态机，避免 `rpc` 与 `httpapi` 能力分裂**
@@ -55,7 +55,7 @@ Mote 的 Agent 核心引擎能力已经很扎实（流式输出、审批、提�
 | G3 | **RPC 缺少事件 `Seq`、重连补齐与实时审计** | `rpc.go` 裸发无 `Seq` 事件、无重放、无挂起审批查询、未接入 `Auditor.OnEvent`；`httpapi/broker.go` 已有但未共享 | UI 断连/重载后可能丢事件或残留僵尸审批卡；宿主无法实时订阅审计流 | **P0** | **中** |
 | G4 | **`ask_question` 仅支持单题纯文本** | `internal/protocol/protocol.go:259-269` 和 `internal/core/runtime/runtime.go:359-397` 仅支持 `{question, options}` 与单字符串回传 | 无法支撑桌面端多选、自定义输入（Other）、多题表单与显式取消语义 | **P0** | **低** |
 | G5 | **缺少会话全文检索（FTS5）** | `internal/store/sqlite.go` 无消息全文索引 | 桌面端会话列表无法按消息/思考内容快速检索 | **P0/P1** | **低~中** |
-| G6 | **Windows 缺 Job Object 进程树清理 & 无 OS 沙箱时的默认策略不友好** | `internal/proc/proc_other.go:8-23` 仅杀单进程；`internal/sandbox/sandbox.go:123-133` 在 `require=true` 时于 Windows 直接拒绝所有受保护命令 | Windows 下取消/退出留孤儿进程并锁文件；且原生 Windows 本地默认无法执行命令 | **P0** | **低~中** |
+| G6 | **基线缺 Job Object 进程树清理 & 无 OS 沙箱时的默认策略不友好** | 基线 `internal/proc/proc_other.go:8-23` 仅杀单进程；`internal/sandbox/sandbox.go:123-133` 在 `require=true` 时于 Windows 直接拒绝所有受保护命令。当前已实现 Job Object，Windows 默认按应用层策略降级 | Windows 下取消/退出曾留孤儿进程并锁文件；原生 Windows 原生沙箱已明确不做 | 已解决（沙箱为非目标） | — |
 | G7 | **缺少同会话 Follow-up 排队机制** | 目前仅有 `QueueSteer`（运行中插话），无“当前回合结束后自动续跑”的队列查询/编辑/清空能力 | 忙时无法连续排队多条消息并在 UI 管理队列 | **P1** | **中** |
 | G8 | **扩展与子 Agent 控制面未暴露** | `skills.list`、`mcp.status/reload`、`plugins.list`、子 Agent `list/report/steer/stop`、`session.export` 均未暴露到 RPC/HTTP | 桌面端设置页、扩展面板与子 Agent 监控缺少官方接口 | **P1** | **低~中** |
 | G9 | **`mote serve` 缺桌面宿主握手与端点对齐** | `internal/cli/cli.go:321-410` 无 `--port 0` 动态端口回报、`--print-ready` JSON 握手、父进程退出感知；且缺 G1/G2/G5 对应端点 | 若桌面端选择 HTTP+SSE 接入，启动探测脆弱且能力不齐 | **P1** | **低~中** |
@@ -71,17 +71,17 @@ Mote 的 Agent 核心引擎能力已经很扎实（流式输出、审批、提�
 | --- | --- | --- | --- | --- |
 | **macOS** | Seatbelt（`sandbox-exec`，保留） | Unix 进程组 `pgid`（已有） | `sandbox.mode=workspace-write`，`require=true` | 原生支持 |
 | **Linux** | `bubblewrap` + `prlimit`（保留） | Unix 进程组 `pgid`（已有） | `sandbox.mode=workspace-write`，`require=true` | 原生支持 |
-| **Windows** | **不实现（`backend="none"`，与 Pi 对齐）** | **Job Object（P0 新增）** | 本地允许降级运行，依靠策略引擎（`ask`/`auto`/`plan`/`yolo`）+ 工作区路径校验 + 环境白名单；`doctor` 与 `capabilities` 明确上报 `os_sandbox: false` | **WSL2**（直接复用 Linux `bwrap`）或容器 |
+| **Windows** | **明确不做（非目标，`backend="none"`，与 Pi 对齐）** | **Job Object（已实现，仅进程清理）** | 本地按应用层策略运行，依靠策略引擎（`ask`/`auto`/`plan`/`yolo`）+ 工作区路径校验 + 环境白名单；`doctor` 与 `capabilities` 明确上报 `os_sandbox: false` | **WSL2**（直接复用 Linux `bwrap`）或容器 |
 
-### 2.2 为什么放弃 Windows 原生 OS 沙箱
+### 2.2 为什么明确不做 Windows 原生 OS 沙箱
 
 参考业界主流编码 Agent（Claude Code 原生 Windows 不提供 OS 沙箱，要求走 WSL2/Docker；Pi 全平台不内置 OS 沙箱；OpenAI Codex 放弃纯 AppContainer 改走受限令牌 + 专用本地账户 + 改写 NTFS ACL，但实战中仍频繁出现 `.git` 权限损坏与同用户软件异常）：
 
 - macOS Seatbelt 与 Linux `bwrap` 都是**非特权、绑定进程生命周期、不改宿主机磁盘权限**的内核原语，启动零副作用；
 - Windows 缺乏对等原语，强行落盘改写 ACL 或用 AppContainer 包装任意开发工具链（Git/Go/Node/Python/编译器）会引入极高维护成本与误伤风险；
-- 因此 Mote 明确**将 Windows 原生 OS 沙箱移出范围**，只补齐无副作用、确定性高的 **Job Object 进程树清理**，并在 `capabilities` / `doctor` 中如实声明平台隔离等级，避免给桌面端制造虚假安全感。
+- 因此 Mote 明确**不实现 Windows 原生 OS 沙箱，将其列为非目标，且不排期**；只补齐无副作用、确定性高的 **Job Object 进程树清理**，并在 `capabilities` / `doctor` 中如实声明平台隔离等级，避免给桌面端制造虚假安全感。
 
-### 2.3 Windows 沙箱默认配置调整
+### 2.3 Windows 无沙箱时的默认策略
 
 在 `internal/sandbox/sandbox.go:114-133` 中：
 - 保留 `no_network=true` 时的硬拒绝（用户显式要求断网但平台不支持时必须 fail-closed）；
@@ -329,6 +329,8 @@ Mote 的 Agent 核心引擎能力已经很扎实（流式输出、审批、提�
 
 ### 3.8 Windows 进程树清理（Job Object）
 
+Job Object 只负责进程生命周期清理，不提供文件系统或网络隔离；Windows 原生 OS 沙箱是明确非目标，不做也不排期。
+
 新增 `internal/proc/proc_windows.go`（配合 `//go:build windows`）：
 - 创建带 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的 Windows Job Object，将 `exec.Cmd` 启动的子进程加入该 Job；
 - 在 `ConfigureGroup` / `KillGroup` 中关闭 Job 句柄或调用 `TerminateJobObject`，确保 `cmd.exe` / `powershell.exe` / `git` / `node` / `python` 及其所有孙子进程在取消、超时或父进程退出时一并终止，不残留文件锁；
@@ -358,7 +360,7 @@ Mote 的 Agent 核心引擎能力已经很扎实（流式输出、审批、提�
 
 ## 5. 核心技术难点与避坑清单
 
-去掉 GUI 建设与 Windows 原生 OS 沙箱后，Mote 仓库内真正需要重点把控的难点收敛为 4 个：
+将 GUI 建设排除在仓库外，并把 Windows 原生 OS 沙箱列为非目标后，Mote 仓库内真正需要重点把控的难点收敛为 4 个：
 
 1. **共享事件流与断线重连的一致性**
    - **风险**：把 `httpapi/broker.go` 下沉给 `rpc` 共用时，容易出现 `session.history`（DB 已落盘消息）+ `draft`（流式半截正文）+ `Seq` 事件流 + 挂起审批/提问四者边界错位，导致重复渲染或漏掉关键状态跃迁。
@@ -368,7 +370,7 @@ Mote 的 Agent 核心引擎能力已经很扎实（流式输出、审批、提�
    - **对策**：严格执行单文件上限（`workspace.MaxFileBytes`）与内容寻址去重（相同内容共享 SHA-256 blob）；删会话时做无引用 blob 清理；Rewind 前强制提供 `session.rewind_preview`，清晰列出冲突文件并明确标注 Shell 副作用不可撤销。
 3. **Windows 策略调整不能削弱 macOS/Linux 边界**
    - **风险**：调整 Windows 无 OS 沙箱默认降级时，若条件写宽，可能意外放宽 Linux（容器无 user namespace）或 macOS 下的 `require=true` 守门。
-   - **对策**：显式按 `runtime.GOOS == "windows"` 隔离降级逻辑，保留 `no_network=true` 强拒绝；用单元测试锁死三平台行为矩阵；Job Object 必须单独在 Windows CI 验证孙子进程清理与文件锁释放。
+   - **对策**：显式按 `runtime.GOOS == "windows"` 隔离降级逻辑，保留 `no_network=true` 强拒绝；用单元测试锁死三平台行为矩阵；Job Object 的进程终止基础回归在 Windows CI 运行（孙子进程与文件锁释放的专项验收未单独覆盖）。
 4. **并发控制下的会话归属与生命周期不变量**
    - **风险**：新增 `session.delete`、`agents.steer/stop`、`follow_up` 后，容易破坏 `DeleteSession` 排空后台后代、共享根轮次费用预算与单会话并发互斥。
    - **对策**：所有新增传输层接口只做参数校验和协议翻译，一律复用 `Runtime` / `Engine` 已验证的锁顺序（如 `ReserveSession`、`reserveIdle`、`cancelDescendants`），严禁在传输层绕过 `Runtime` 直接操作 `Store` 或 `Engine` 内部 map。
@@ -415,13 +417,13 @@ Mote 的 Agent 核心引擎能力已经很扎实（流式输出、审批、提�
 ### 7.1 必须覆盖的测试项
 
 1. **能力与模型**：`capabilities` 返回值与实际支持的方法、真实平台沙箱状态一致；`models.list` 不含任何明文 API Key。
-2. **会话管理**：`session.list` 超过 50 条正常返回且默认排除子 Agent；`rename`/`mode`/`effort`/`usage` 持久化且重启后生效；运行中 `delete` 拒绝，空闲 `delete` 清理关联记录与孤立 blob。
+2. **会话管理**：`session.list` 超过 50 条正常返回且默认排除子 Agent；`rename`/`mode`/`usage` 可通过接口读取，运行中 `delete` 拒绝，空闲 `delete` 清理关联记录与孤立 blob。`effort` 目前更新 provider 默认，严格的会话级持久化、隔离与重启恢复见路线图 C06。
 3. **事件与重连**：RPC 事件 `seq` 严格递增；`session.state` 运行中并发可读并返回 `draft` 与挂起审批/提问；`session.events(from_seq)` 正常补齐，超出历史窗口返回 `resync_required`；EOF/取消立刻释放挂起审批与提问并发送 `resolved` 事件。
 4. **Diff 与 Rewind 预检**：无 `.git` 的临时工作区执行编辑工具后，`session.diff` 返回精确 unified diff 与增删行数；二进制与超大文件正确标记不崩溃；外部改动文件后 `session.rewind_preview` 准确标出冲突且不改磁盘。
 5. **结构化提问**：单选、多选、`allow_other` 自定义输入、多题表单与取消路径均有回归测试，且向下兼容旧单字符串格式。
 6. **全文搜索**：英文/中文长词走 FTS5、1–2 字符短词走降级匹配，更新/删除消息后索引一致，严格隔离当前 `workspace`。
 7. **审计一致性**：正常、错误、未知工具、插件拒绝、只读拒绝、用户拒绝路径均写入审计并实时推送事件，审计中不包含敏感参数原文。
-8. **Windows 验收**：Windows CI 验证 Job Object 杀掉孙子进程并立即释放工作区文件锁；验证 Windows 本地命令可按策略引擎运行（`no_network=true` 仍拒绝），且 macOS/Linux 原生沙箱回归全部保持通过。
+8. **Windows 验收**：Windows CI 验证缺失 OS 后端时的默认降级与 `no_network=true` 拒绝，以及进程终止基础回归；macOS/Linux 原生沙箱回归保持通过。Windows 原生沙箱明确不做（非目标）；Job Object 仅用于进程清理，不等同于沙箱。
 
 ### 7.2 回归命令
 

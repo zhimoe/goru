@@ -157,7 +157,7 @@
 - `.github/workflows/ci.yml:15` 有 `windows-latest`，`:47-70` 跑 `go test ./...`，`:115-134` 交叉编译 windows/amd64 和 windows/arm64。
 - 没有 Windows smoke 脚本；没有 `_windows_test.go`；TUI 全自动化没有。
 - `proc_other.go` 在 Windows 只 kill 单进程，不是进程树；不要声称 Windows 有进程树清理。
-- `sandbox.Detect` 没有 Windows backend；Windows 只有 `sandbox off` 可用，不要宣传 sandbox parity。
+- 基线的 `sandbox.Detect` 没有 Windows backend，当时只有 `sandbox off` 可用，不要宣传 sandbox parity。当前 Windows 不提供原生 OS 沙箱（明确非目标），默认按应用层策略降级，见[配置与沙箱](../configuration.md#执行环境与验收)。
 
 ---
 
@@ -784,7 +784,7 @@ func ReadImage(ctx context.Context) (Image, error)
 - 新文件/导出/图片路径用 `filepath`/`workspace`，不要硬编码 `/`。
 - `@file` 继续拒绝 drive/UNC/绝对路径；Windows 用户用 workspace-relative 路径。
 - 进程/信号用现有 `proc` 抽象，不直接 `syscall.Kill`。
-- 不新增 Windows sandbox 承诺；`sandbox off` 是唯一可用模式，doctor 说明。
+- 基线阶段不新增 Windows sandbox 承诺；当时 `sandbox off` 是唯一可用模式。当前 Windows 明确不做原生沙箱，默认按应用层策略降级，见[配置与沙箱](../configuration.md#执行环境与验收)。
 
 **测试**
 
@@ -1105,7 +1105,7 @@ powershell -NoProfile -File scripts/test-windows.ps1
 
 2026-12-13 复核。后台 spawn、steer、工具切换、权限持久化以及 HTTP/RPC/SDK 图片已交付。具体使用范围见 [TUI 命令](../tui-commands.md)。
 
-- 后台代理与父级分开记账，共用工作区。关闭 Runtime 会取消并等待后台任务。进程退出不会留下常驻 worker。A01 已实现共享预算与并发限制。A02 已实现删除父会话时的后代回收。A03 已交付子代理等待、答复与后续指令。工作树隔离见 TODO A04。
+- 后台代理与父级分开记账，共用工作区。关闭 Runtime 会取消并等待后台任务。进程退出不会留下常驻 worker。A01 已实现共享预算与并发限制。A02 已实现删除父会话时的后代回收。A03 已交付子代理等待、答复与后续指令。工作树隔离已交付（A04）。
 - 工具选择仅在当前 TUI 进程内按会话保存。计划草稿和进入前模式不持久化。恢复计划后退出回到 ask。跨进程一致性见 C06。
 - ACP 图片、Windows 控制台和搜索性能见 C07。当前搜索扫描活动分支，导出上限 8 MiB。
 - 保留现有选择：文件引用遇到 ask 或 deny 跳过并提示，auto 按工具风险分级。动态模式信息仍放在提示词尾部。

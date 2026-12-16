@@ -17,7 +17,7 @@ go build -o bin/mote ./cmd/mote
 
 The current directory becomes the workspace. For a first task, enter `Summarize @README.md`. Use `/plan <task>` for a read-only plan, `/plan approve` to start work, and `/changes` to inspect edits. Use `/resume` to reopen a session.
 
-Shell, Git, browser and stdio MCP commands require a working OS sandbox by default. macOS uses Seatbelt. Linux needs bubblewrap and prlimit. Windows has no native backend. Check [sandbox requirements](docs/configuration.md#执行环境与验收) before enabling tools.
+Shell, Git, browser and stdio MCP commands use an OS sandbox on macOS (Seatbelt) and Linux (bubblewrap and prlimit). Windows has no native OS sandbox and none is planned; native Windows relies on the application policy and approvals, and `no_network=true` is rejected. Use WSL2 or a container when OS-level isolation is required. Check [sandbox requirements](docs/configuration.md#执行环境与验收) before enabling tools.
 
 ## Choose an entry point
 

@@ -20,14 +20,14 @@ SQLite 会话按工作区绝对路径查询。无法确定归属的旧审计记�
 
 ## 部署边界
 
-- 一个服务实例对应一个受信任工作区；所有会话共享工作目录、SQLite 和默认配置。模型和审批模式可按会话覆盖。
+- 一个服务实例对应一个受信任工作区；所有会话共享工作目录、SQLite 和默认配置。审批模式按会话持久化；模型与推理强度的会话级保存和隔离尚未完成，见路线图 C06。
 - SQLite 保存近期事件、排队工作、插话、消息、trace 与终态。审批、提问的回复通道只在原轮次存活期间有效。
 - 单个静态 Bearer Token，持有者可访问该实例全部会话和模式设置；没有租户、RBAC 或按工作区的资源归属。
 - 浏览器、MCP 和 shell 仍是外部进程；沙箱是否生效取决于平台后端和配置。
 
 ## 运行参数
 
-- `sandbox.mode` 默认为 `workspace-write`，`require` 默认为 true。Shell、Git、浏览器和 stdio MCP 共用执行层。Windows 没有 OS 后端。显式选择 off 会关闭隔离，require=false 只允许后端缺失时告警降级。no_network=true 时必须有后端。
+- `sandbox.mode` 默认为 `workspace-write`，`require` 默认为 true。Shell、Git、浏览器和 stdio MCP 共用执行层。macOS 和 Linux 在 `require=true` 且后端不可用时拒绝受保护命令，`require=false` 才允许告警降级；`no_network=true` 时必须有后端。Windows 不提供原生 OS 沙箱，且明确不计划实现（非目标）：原生 Windows 上命令按应用层策略与审批运行，`doctor` 和 `capabilities` 上报 `backend=none`，`no_network=true` 因无法强制隔离而拒绝。需要 OS 级隔离时使用 WSL2 或容器。
 - Linux 需要 bwrap 和 prlimit。运行环境仅挂载系统运行目录、工作区和显式写目录，隔离 PID 与 IPC。单进程限制为 600 秒 CPU、512 MiB 文件、1024 个文件描述符。部署者另行设置容器内存和进程总量。
 - `web.browser_egress_isolated` 是部署者对外部网络隔离的声明。启用前应在浏览器所在网络阻断私网、回环和元数据访问，覆盖 DNS、重定向和页面脚本。未声明时默认仅允许关闭浏览器。显式设置 `permissions.allow_private_net=true` 会允许访问私网。截图仅写工作区内尚不存在的 PNG 文件。
 - profiles 中可用 `requires_api_key: false` 和显式 base_url 配置免密 OpenAI 兼容端点。Anthropic 的 `thinking_budget` 为零时不开启手动思考，启用时最少 1024 且小于 max_tokens。o 系列可设置 `reasoning_effort`。
@@ -48,7 +48,7 @@ mote doctor
 MOTE_REQUIRE_NATIVE=1 go test -count=1 -v ./internal/sandbox
 ~~~
 
-**Windows**　缺少可验证的原生文件和网络隔离时，默认拒绝 Shell、Git、浏览器 CLI 和 stdio MCP 的受保护命令。进程树清理不能代替目录访问控制。需要执行这些命令时，可把服务部署在通过上述检查的 Linux 虚拟机中，并将工作目录和凭据保留在该虚拟机内。Windows CI 检查缺失后端时的拒绝行为，原生沙箱和完整进程树验收仍待实施。
+**Windows**　明确不做原生文件和网络隔离（非目标，不排入路线图）。原生 Windows 上 `sandbox` 后端为 `none`，Shell、Git、浏览器 CLI 和 stdio MCP 按应用层策略与审批运行，不提供 OS 级约束；`doctor` 和 `capabilities` 明确上报 `backend=none`、`available=false`。`no_network=true` 因无法强制隔离而拒绝。Job Object 进程清理只终止子进程，不等同于文件或网络隔离。需要 OS 级隔离时，在 WSL2（复用 Linux `bwrap`）或容器中运行，并把工作目录和凭据保留在该环境内。Windows CI 检查缺失后端时的降级/拒绝行为和进程清理基础回归。
 
 **Worker**　同一工作区的审批、取消和连接由当前服务持有，继续使用进程内 Worker。SQLite 模式下，serve 在数据库旁按工作区路径取得排他文件锁，再启动队列恢复。重复进程退出，进程结束后系统释放锁，无须删除锁文件。仅支持本地文件系统，不提供分布式协调。不同信任域分别使用独立虚拟机或容器、系统身份、工作区、配置与数据目录、凭据、令牌及网络策略。禁止把同一实例的不同会话分给互不信任的用户。
 

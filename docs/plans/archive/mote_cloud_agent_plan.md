@@ -2,6 +2,8 @@
 
 > 历史草案。文中的接口、限额、依赖、时间估算与技术选型保留原提案表述，可能已过时。实施前请查阅[当前方案](../2026-12-15-cloud-agent.md)和 [Web API](../../web-api.md)。
 
+> 2026-12-16 更新：Windows 原生 OS 沙箱为明确非目标，不做也不排期；相关历史设想不再执行。
+
 > **适用版本基准**：`zhimoe/mote` v2.0.2（纯 Go 单仓库 Agent 平台，基于 Google ADK for Go v2 与 Bubble Tea v2）
 > **目标形态**：一套核心引擎同时支撑 **Local TUI Agent** 与 **Cloud Web 文件上传对话分析平台**
 > **前置合规提醒**：截至调研日，`zhimoe/mote` GitHub 仓库未声明开源 License（`license: None`）。在进入商用或对外分发前，必须先联系作者确认授权方式。
@@ -132,7 +134,7 @@ flowchart TB
 ### G6（P2）：本地与长期演进项
 
 - **跨会话检索（RAG）**：不要在 Mote 内核里硬做向量数据库，而是由 Web 平台维护文档切片与向量索引，通过 MCP 向 Mote 暴露 `search_project_docs(query, top_k)` 工具。
-- **Windows 本地 TUI 沙箱**：短期在文档中明确推荐 Windows 用户通过 **WSL2 + Linux `bwrap`** 运行；长期视需求再评估 Windows Job Object + AppContainer 方案。
+- **Windows 本地 TUI 沙箱**：不提供原生 Windows 沙箱，也不列入后续评估；需要 OS 级隔离请使用 **WSL2 + Linux `bwrap`** 或容器。
 - **SDK 补齐**：在 `sdk/python/mote_sdk` 中增加基于 `httpx.AsyncClient` 的异步客户端（当前为同步客户端，直接放 FastAPI 异步路由中会阻塞事件循环）。
 
 ---

@@ -64,7 +64,7 @@
 ### 验收边界
 
 - [原生沙箱回归](../internal/sandbox/native_test.go)在 macOS arm64 和隔离的 Debian 12 arm64 虚拟机通过。实测修复了 Seatbelt 对共享临时目录的越界写入，以及 HOME 为符号链接时凭据目录可读写的问题。Linux 还验证了网络命名空间和文件描述符限制。Docker 默认环境曾拒绝创建命名空间，安装二进制本身不足以确认可用。
-- Windows 目前没有文件和网络隔离后端。保留默认拒绝，CI 要求执行缺失后端测试。本机仅交叉构建，未验收 Windows 原生运行或进程树清理。
+- Windows 不提供文件和网络隔离后端，且明确不计划实现（非目标）。原生 Windows 使用应用层策略与审批；`doctor`/`capabilities` 报告 `backend=none`，`no_network=true` 拒绝。需要 OS 级隔离时使用 WSL2 或容器。Windows CI 运行缺失后端降级/拒绝测试以及进程清理基础回归；Job Object 仅用于进程清理，不是沙箱。
 - [真实浏览器脚本](../scripts/test-chrome.sh)在 macOS 使用独立配置的 Chrome 与 agent-browser 0.45.0，通过本地重定向、正文、截图和关闭测试。Seatbelt 限制客户端，Chrome 独立启动。直接从受限客户端派生桌面 Chrome 时创建套接字失败。生产出口、下载和托管浏览器仍需独立验证。
 - Worker 保留进程内执行。两个服务曾能同时接管同一工作区与数据库，现由进程锁拒绝重复启动。一个令牌可访问实例内的全部会话。互不信任的用户必须隔离部署，详见[部署边界](configuration.md#执行环境与验收)。
 - 复核更正：Anthropic 允许连续 user 消息，关键约束是工具调用和结果配对。基线已有 SQLite 消息、追踪、运行终态及子轮次自身的成本检查。原问题分别发生在运行态恢复和父级汇总。原有长输出预览也已限长。
@@ -83,13 +83,13 @@
 - [x] T10 截图经过工作区临时文件和 os.Root 写入，限相对 PNG 路径、8 MiB、不覆盖已有文件。
 - [x] T11 保留入口 URL 验证，eval 提醒网络与数据风险。默认拒绝未确认出口隔离的浏览器操作，外部出口策略由部署者实施。
 - [x] T12 Shell 校验 cwd 的词法和实际路径，拒绝越界符号链接。
-- [x] T13 模型与审批设置按会话选择，轮次捕获设置，子任务继承。审批模式已持久化，模型切换的跨进程恢复见 C06。队列另存受理时的设置。
+- [x] T13 模型与审批设置按会话选择，轮次捕获设置，子任务继承。审批模式已持久化；模型切换的跨进程恢复、推理强度的会话级隔离仍由 C06 跟进（当前会话切换会更新进程内 provider profile，思考强度写入 provider 默认）。队列另存受理时的设置。
 - [x] T14 延迟工具激活绑定当前轮次，退出后释放。下一轮可再次搜索。
 - [x] T15 后台任务记录真实会话，跨会话读取和终止都会失败。
 - [x] T16 保留字符串工具兼容接口，增加结构化图片输出。MCP 图片转附件，Anthropic 使用工具结果图片块，OpenAI 在连续工具结果之后发送图片。
 - [x] T17 父轮次计入同步子任务用量，同步子任务受剩余预算约束。后台独立记账，见 A01。预算在模型调用间检查，单次请求仍可能超额。
 - [x] T18 codemode 内部调用使用父轮次事件流和独立调用 ID。
-- [x] T19 按原建议采用平台声明与 doctor 告警。Windows 无沙箱时默认拒绝受保护命令。
+- [x] T19 按原建议采用平台声明与 doctor 告警。Windows 明确不做原生沙箱；缺失后端时按应用层策略降级，`no_network=true` 拒绝。
 - [x] T20 新建 broker 时清理空闲 15 分钟的对象，关闭时释放。HTTP 支持删除空闲会话，清理后台作业、授权和数据库记录。
 - [x] T21 SQLite 持久化排队插话、交互事件与运行状态。插话与消息写入同事务出队。已启动轮次异常中断后标记 interrupted，待回复通道失效。
 - [x] T22 内存热缓存 512 条，SQLite 每会话保留约 8192 条，SSE 与 WebSocket 均可跨重启补齐。日志有缺口时要求重新拉取。
@@ -153,7 +153,7 @@
 | 能力域 | review 说法 | 核实结果 |
 |---|---|---|
 | 代码理解与编辑 | 缺 LSP、Tree-sitter/AST、多文件原子 Patch/Unified Diff、Git worktree/PR | 已支持文本补丁、冲突检测和 Git 工作树。LSP、AST、PR 自动化留待评估 |
-| 终端与执行 | 缺 PTY、实时 stdout/stderr 流式推送、Windows 原生沙箱 | 已支持 Unix PTY 和实时输出。Windows 原生沙箱和 ConPTY 待做 |
+| 终端与执行 | 缺 PTY、实时 stdout/stderr 流式推送、Windows 原生沙箱 | 已支持 Unix PTY 和实时输出。Windows 原生沙箱明确不做（非目标）；Windows 原生 ConPTY 未实现、未排期 |
 | 记忆与检索 | 缺跨会话长期记忆、语义/混合索引 | 只有会话内 SQLite 历史 + 压缩摘要；`tool_search` 已支持多词匹配与授权范围内的 BM25 排序 |
 | MCP 与扩展 | 缺 Resources/Prompts/Roots/Sampling/Elicitation、`tools/list_changed`、OAuth 2.1、插件 Manifest/权限/版本 | `internal/mcp/manager.go` 只做 `ListTools` 和静态 Header；插件只有 JS/TS 文件与 `PluginInfo` |
 | 多模态与业务闭环 | 缺通用资源块；缺内置 DOCX/XLSX/PPTX/PDF 解析；缺浏览器人工接管；缺定时任务 | 工具已支持文本与图片；Go 侧无 Office 解析；浏览器在会话删除和运行时关闭时回收；无调度器 |
