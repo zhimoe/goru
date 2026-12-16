@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/zhimoe/mote/internal/protocol"
@@ -16,16 +17,61 @@ type planState struct {
 	entry    int
 }
 
-// The draft and previous mode are not persisted. Resume conservatively.
-func (m *model) restorePlanMode() {
+func (m *model) restorePlanMode(sess protocol.Session) {
 	m.plan = nil
-	if m.rt.Policy.SessionMode(m.sessionID) == "plan" {
-		m.plan = &planState{active: true, prevMode: "ask", entry: -1}
+	mode := m.rt.Policy.SessionMode(m.sessionID)
+	settings := sess.Settings
+	if mode != "plan" && !settings.PlanActive && settings.PlanPrevMode == "" &&
+		strings.TrimSpace(settings.PlanDraft) == "" && len(settings.PlanItems) == 0 {
+		return
+	}
+	prev := settings.PlanPrevMode
+	if prev == "" {
+		prev = "ask"
+	}
+	m.plan = &planState{
+		active:   mode == "plan",
+		prevMode: prev,
+		items:    slices.Clone(settings.PlanItems),
+		draft:    settings.PlanDraft,
+		entry:    -1,
+	}
+}
+
+func (m *model) persistPlanState() error {
+	active := false
+	prev := ""
+	draft := ""
+	var items []protocol.PlanItem
+	if m.plan != nil {
+		active, prev, draft, items = m.plan.active, m.plan.prevMode, m.plan.draft, m.plan.items
+	}
+	_, err := m.rt.UpdateSessionSettings(m.ctx, m.sessionID, func(settings *protocol.SessionSettings) error {
+		settings.PlanActive = active
+		settings.PlanPrevMode = prev
+		settings.PlanDraft = draft
+		settings.PlanItems = slices.Clone(items)
+		return nil
+	})
+	return err
+}
+
+func (m *model) savePlanState() {
+	if err := m.persistPlanState(); err != nil {
+		m.appendError(err.Error())
 	}
 }
 
 func (m *model) inPlanMode() bool {
 	return m.plan != nil && m.plan.active
+}
+
+func (m *model) trackPlanMode(prev string) {
+	if prev == "" || prev == "plan" {
+		prev = "ask"
+	}
+	m.plan = &planState{active: true, prevMode: prev, entry: -1}
+	m.savePlanState()
 }
 
 func (m *model) enterPlanMode() {
@@ -41,6 +87,7 @@ func (m *model) enterPlanMode() {
 		return
 	}
 	m.plan = &planState{active: true, prevMode: prev, entry: -1}
+	m.savePlanState()
 	m.appendNotice("Plan mode: read-only. Use /plan approve to execute, /plan off to exit.")
 }
 
@@ -58,6 +105,7 @@ func (m *model) exitPlanMode() {
 	}
 	m.plan.active = false
 	m.plan.prevMode = ""
+	m.savePlanState()
 	m.appendNotice("Plan mode off; approval mode restored to " + prev)
 }
 
@@ -92,6 +140,7 @@ func (m *model) cmdPlan(arg string) {
 		}
 		m.plan.turn = true
 		m.plan.draft = ""
+		m.savePlanState()
 		m.addUserMessage("Plan: " + arg)
 		m.nextCmd = m.startTurnWithOptions(planPrompt(arg), turnOptions{
 			ReadOnly:       true,
@@ -127,6 +176,7 @@ func (m *model) approvePlan() {
 	m.plan.active = false
 	m.plan.prevMode = ""
 	m.plan.turn = false
+	m.savePlanState()
 	m.addUserMessage("Plan approved")
 	m.nextCmd = m.startTurnWithOptions("The plan has been approved. Execute it step by step and verify all changes.\n\n"+text, turnOptions{})
 }
@@ -169,6 +219,7 @@ func (m *model) handlePlanUpdate(items []protocol.PlanItem) {
 	}
 	m.plan.items = items
 	m.plan.entry = -1
+	m.savePlanState()
 	m.layout()
 	m.refreshViewport(false)
 }
@@ -181,6 +232,7 @@ func (m *model) finishPlanTurn() {
 	if text := m.lastEntryText(func(e entry) bool { return e.kind == entryAssistant }); strings.TrimSpace(text) != "" {
 		m.plan.draft = text
 	}
+	m.savePlanState()
 }
 
 func planLines(items []protocol.PlanItem) []string {

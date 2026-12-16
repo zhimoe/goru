@@ -130,7 +130,6 @@ type model struct {
 	draftImages      []protocol.ImageAttachment
 	clipboardReading bool
 	disabledTools    map[string]bool
-	sessionTools     map[string]map[string]bool
 
 	queue               []tea.Msg
 	queuedFollowUps     int
@@ -166,7 +165,7 @@ func RunWithOptions(ctx context.Context, rt *runtime.Runtime, opts Options) erro
 	defer restoreConsole()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	sess, err := rt.Engine.EnsureSession(ctx, strings.TrimSpace(opts.SessionID), "CLI Session", "", "")
+	sess, err := rt.EnsureSession(ctx, strings.TrimSpace(opts.SessionID), "CLI Session", "", "")
 	if err != nil {
 		return err
 	}
@@ -240,7 +239,6 @@ func newModel(ctx context.Context, rt *runtime.Runtime, sessionID string) *model
 		toolEntries:   map[string]int{},
 		thoughtEntry:  -1,
 		disabledTools: map[string]bool{},
-		sessionTools:  make(map[string]map[string]bool),
 		historyIdx:    0,
 		bannerDirty:   true,
 		prog:          newProgramStatusReporter(),
@@ -1485,7 +1483,7 @@ func (m *model) cyclePermissionMode() tea.Cmd {
 		return m.showToast("Invalid mode: "+err.Error(), true)
 	}
 	if mode == "plan" {
-		m.restorePlanMode()
+		m.trackPlanMode(cur)
 	}
 	return m.showToast("Mode set to "+mode, false)
 }
@@ -1735,9 +1733,8 @@ func (m *model) handleSlash(line string) (quit bool) {
 	case "/thinking":
 		if arg == "" {
 			prov, model := m.rt.Engine.SessionModel(m.sessionID)
-			prof := m.rt.Config.Profiles[prov]
 			levels := config.ThinkingLevelsFor(providerKind(m.rt, prov), model)
-			current := cmp.Or(prof.ReasoningEffort, "default")
+			current := cmp.Or(m.rt.ThinkingLevel(m.sessionID), "default")
 			if len(levels) == 0 {
 				m.appendNotice(fmt.Sprintf("Thinking level: not adjustable for %s", model))
 			} else {
@@ -1778,13 +1775,17 @@ func (m *model) handleSlash(line string) (quit bool) {
 			m.appendNotice("Current mode: " + m.rt.Policy.SessionMode(m.sessionID))
 		} else if m.inPlanMode() {
 			m.appendError("Plan mode is read-only; run /plan off before changing modes")
-		} else if mode, err := m.rt.SetSessionMode(m.ctx, m.sessionID, arg); err != nil {
-			m.appendError("Invalid mode: " + err.Error())
 		} else {
-			if mode == "plan" {
-				m.restorePlanMode()
+			prev := m.rt.Policy.SessionMode(m.sessionID)
+			mode, err := m.rt.SetSessionMode(m.ctx, m.sessionID, arg)
+			if err != nil {
+				m.appendError("Invalid mode: " + err.Error())
+			} else {
+				if mode == "plan" {
+					m.trackPlanMode(prev)
+				}
+				m.nextCmd = m.showToast("Mode set to "+mode, false)
 			}
-			m.nextCmd = m.showToast("Mode set to "+mode, false)
 		}
 	case "/expand":
 		switch strings.ToLower(arg) {
@@ -1822,7 +1823,6 @@ func (m *model) handleSlash(line string) (quit bool) {
 				m.appendError(err.Error())
 				return
 			}
-			m.sessionTools[f.ID] = maps.Clone(m.disabledTools)
 			m.applySession(f, msgs)
 			m.appendNotice("Forked into session " + f.ID)
 		}

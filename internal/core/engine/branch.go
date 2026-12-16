@@ -20,6 +20,14 @@ func (e *Engine) Fork(ctx context.Context, sessionID, atMsgID, title string) (pr
 		return protocol.Session{}, err
 	}
 	now := time.Now().UTC()
+	settings := src.Settings.Clone()
+	settings.AgentScopeSet = false
+	settings.AgentAllowedSet = false
+	settings.AgentAllowedTools = nil
+	settings.AgentMode = ""
+	settings.AgentReadOnly = false
+	settings.AgentDepth = 0
+	settings.AgentIsolated = false
 	forked := protocol.Session{
 		ID:             uuid.New().String(),
 		Title:          cmp.Or(title, src.Title+" (fork)"),
@@ -28,6 +36,7 @@ func (e *Engine) Fork(ctx context.Context, sessionID, atMsgID, title string) (pr
 		Model:          src.Model,
 		ParentSession:  src.ID,
 		PermissionMode: src.PermissionMode,
+		Settings:       settings,
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}

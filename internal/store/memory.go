@@ -43,10 +43,15 @@ func NewMemory() *MemoryStore {
 
 func (m *MemoryStore) Close() error { return nil }
 
+func cloneSession(s protocol.Session) protocol.Session {
+	s.Settings = s.Settings.Clone()
+	return s
+}
+
 func (m *MemoryStore) CreateSession(_ context.Context, s protocol.Session) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.sessions[s.ID] = s
+	m.sessions[s.ID] = cloneSession(s)
 	return nil
 }
 
@@ -57,7 +62,7 @@ func (m *MemoryStore) GetSession(_ context.Context, id string) (protocol.Session
 	if !ok {
 		return protocol.Session{}, ErrNotFound
 	}
-	return s, nil
+	return cloneSession(s), nil
 }
 
 func (m *MemoryStore) ListSessions(_ context.Context, limit int) ([]protocol.Session, error) {
@@ -65,7 +70,7 @@ func (m *MemoryStore) ListSessions(_ context.Context, limit int) ([]protocol.Ses
 	defer m.mu.RUnlock()
 	out := make([]protocol.Session, 0, len(m.sessions))
 	for _, s := range m.sessions {
-		out = append(out, s)
+		out = append(out, cloneSession(s))
 	}
 	slices.SortFunc(out, func(a, b protocol.Session) int {
 		return b.UpdatedAt.Compare(a.UpdatedAt)
@@ -82,7 +87,7 @@ func (m *MemoryStore) UpdateSession(_ context.Context, s protocol.Session) error
 	if _, ok := m.sessions[s.ID]; !ok {
 		return ErrNotFound
 	}
-	m.sessions[s.ID] = s
+	m.sessions[s.ID] = cloneSession(s)
 	return nil
 }
 
@@ -94,6 +99,21 @@ func (m *MemoryStore) UpdateSessionMode(_ context.Context, workspace, id, mode s
 		return ErrNotFound
 	}
 	s.PermissionMode = mode
+	s.UpdatedAt = time.Now().UTC()
+	m.sessions[id] = s
+	return nil
+}
+
+func (m *MemoryStore) UpdateSessionSettings(_ context.Context, workspace, id, provider, model string, settings protocol.SessionSettings) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.sessions[id]
+	if !ok || s.Workspace != workspace {
+		return ErrNotFound
+	}
+	s.Provider = provider
+	s.Model = model
+	s.Settings = settings.Clone()
 	s.UpdatedAt = time.Now().UTC()
 	m.sessions[id] = s
 	return nil

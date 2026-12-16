@@ -167,7 +167,7 @@ func (s *Server) handle(ctx context.Context, req rpcFrame) {
 
 	case "session/new":
 		sid := uuid.New().String()
-		sess, err := s.rt.Engine.EnsureSession(ctx, sid, str("title"), "", "")
+		sess, err := s.rt.EnsureSession(ctx, sid, str("title"), "", "")
 		if err != nil {
 			reply(nil, err)
 			return

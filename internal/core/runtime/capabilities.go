@@ -164,7 +164,11 @@ func (r *Runtime) ThinkingLevel(sessionID string) string {
 	if kind == "" {
 		kind = config.ProviderType(prov)
 	}
-	return config.ClampThinkingLevel(kind, model, prof.ReasoningEffort)
+	level := r.Engine.SessionThinkingLevel(sessionID)
+	if level == "" {
+		level = prof.ReasoningEffort
+	}
+	return config.ClampThinkingLevel(kind, model, level)
 }
 
 // ModelsCatalog returns redacted provider/model metadata for model pickers.

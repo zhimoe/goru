@@ -11,6 +11,10 @@
 
 详见 [TUI 命令](tui-commands.md)。下面为较早版本的对照记录。
 
+## 会话配置隔离（2026-12-16）
+
+- [x] C06 恢复一致性。会话记录持久化模型、推理强度、禁用工具、计划草稿/任务/进入前模式和非隔离子代理原始授权范围；切换会话不再改写全局 provider profile 或凭据。凭据缺失时历史仍可打开，新轮次返回明确错误。独立工作树代理重启后明确拒绝续跑。[运行时设置隔离](../internal/core/runtime/session_settings_test.go)、[存储往返](../internal/store/session_settings_test.go)、[TUI 切换恢复](../internal/transport/tui/session_settings_test.go)、[headless](../internal/transport/headless/session_settings_test.go) 与 [ACP 恢复](../internal/transport/acp/session_test.go)均有回归。
+
 ## 带问题启动 TUI（2026-12-16）
 
 - [x] C05 / S03 带问题启动。`mote "问题"` 打开 TUI 并按当前审批模式发送一次首条消息，回答后继续交互；`mote -- "…"` 可传入与子命令重名或以 `-` 开头的文本，已有子命令和 `-p` 单次输出保持优先。帮助和参数错误在创建运行时前返回。[CLI 参数测试](../internal/cli/tui_args_test.go)覆盖参数顺序、`--` 与错误路径，[TUI 首条消息测试](../internal/transport/tui/initial_prompt_test.go)覆盖只发送一次、计划模式拒绝写入和继续对话。
@@ -87,7 +91,7 @@
 - [x] T10 截图经过工作区临时文件和 os.Root 写入，限相对 PNG 路径、8 MiB、不覆盖已有文件。
 - [x] T11 保留入口 URL 验证，eval 提醒网络与数据风险。默认拒绝未确认出口隔离的浏览器操作，外部出口策略由部署者实施。
 - [x] T12 Shell 校验 cwd 的词法和实际路径，拒绝越界符号链接。
-- [x] T13 模型与审批设置按会话选择，轮次捕获设置，子任务继承。审批模式已持久化；模型切换的跨进程恢复、推理强度的会话级隔离仍由 C06 跟进（当前会话切换会更新进程内 provider profile，思考强度写入 provider 默认）。队列另存受理时的设置。
+- [x] T13 模型与审批设置按会话选择，轮次捕获设置，子任务继承。审批模式、模型、推理强度、禁用工具、计划草稿和子代理授权范围均按会话持久化并隔离；凭据缺失时保留历史，新轮次明确报错。队列另存受理时的设置。
 - [x] T14 延迟工具激活绑定当前轮次，退出后释放。下一轮可再次搜索。
 - [x] T15 后台任务记录真实会话，跨会话读取和终止都会失败。
 - [x] T16 保留字符串工具兼容接口，增加结构化图片输出。MCP 图片转附件，Anthropic 使用工具结果图片块，OpenAI 在连续工具结果之后发送图片。

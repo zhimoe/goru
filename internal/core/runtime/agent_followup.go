@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/zhimoe/mote/internal/core/engine"
+	"github.com/zhimoe/mote/internal/protocol"
 )
 
 // Only immutable delegation constraints survive a turn. Never retain the
@@ -19,6 +20,39 @@ type agentScope struct {
 	mode     string
 	depth    int
 	readOnly bool
+}
+
+func persistAgentScope(settings *protocol.SessionSettings, scope agentScope, allowedSet bool) {
+	settings.AgentScopeSet = true
+	settings.AgentAllowedSet = allowedSet
+	if allowedSet {
+		settings.AgentAllowedTools = slices.Clone(scope.allowed)
+		if settings.AgentAllowedTools == nil {
+			settings.AgentAllowedTools = []string{}
+		}
+	} else {
+		settings.AgentAllowedTools = nil
+	}
+	settings.AgentMode = scope.mode
+	settings.AgentReadOnly = scope.readOnly
+	settings.AgentDepth = scope.depth
+	settings.AgentIsolated = scope.tree != nil
+}
+
+func agentScopeFromSettings(settings protocol.SessionSettings) (agentScope, bool) {
+	if !settings.AgentScopeSet {
+		return agentScope{}, false
+	}
+	var allowed []string
+	if settings.AgentAllowedSet {
+		allowed = slices.Clone(settings.AgentAllowedTools)
+		if allowed == nil {
+			allowed = []string{}
+		}
+	}
+	return agentScope{
+		allowed: allowed, mode: settings.AgentMode, readOnly: settings.AgentReadOnly, depth: settings.AgentDepth,
+	}, true
 }
 
 func intersectTools(a, b []string) []string {
@@ -46,8 +80,10 @@ func narrowerMode(modes ...string) string {
 	return "ask"
 }
 
-// SendAgent starts another background turn on an idle child. Reconstructing
-// its original tool ceiling from a transcript after restart would be unsafe.
+// SendAgent starts another background turn on an idle child. The original
+// authorization ceiling is restored from persisted session settings after a
+// restart; isolated worktree children remain unavailable because their private
+// tree and tool catalog do not survive process exit.
 func (r *Runtime) SendAgent(ctx context.Context, parentID, id, message string, allowed []string) error {
 	if strings.TrimSpace(message) == "" {
 		return errors.New("message is required")
@@ -76,6 +112,9 @@ func (r *Runtime) SendAgent(ctx context.Context, parentID, id, message string, a
 	if !ok || prof.MaxTurns < 0 {
 		return errors.New("agent profile unavailable")
 	}
+	if err := r.hydrateSession(ctx, sess); err != nil {
+		return err
+	}
 	r.agentMu.Lock()
 	defer r.agentMu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -89,13 +128,31 @@ func (r *Runtime) SendAgent(ctx context.Context, parentID, id, message string, a
 	}
 	scope, ok := r.agentScopes[id]
 	if !ok {
-		return errors.New("original agent scope unavailable; spawn a new agent")
+		if sess.Settings.AgentIsolated {
+			return errors.New("isolated worktree agent cannot be resumed after restart; spawn a new agent")
+		}
+		scope, ok = agentScopeFromSettings(sess.Settings)
+		if !ok {
+			return errors.New("original agent scope unavailable; spawn a new agent")
+		}
+		if parent != nil {
+			scope.budget = parent.Budget()
+		} else {
+			scope.budget = engine.NewTurnBudget(r.Config.Agent.MaxCostUSD, cmp.Or(r.Config.Agent.MaxParallelAgents, 4))
+		}
+		if r.agentScopes == nil {
+			r.agentScopes = make(map[string]agentScope)
+		}
+		r.agentScopes[id] = scope
 	}
 	mode := r.Policy.SessionMode(parentID)
 	if parent != nil {
 		scope.budget = parent.Budget()
 		mode = parent.Mode
 		allowed = intersectTools(allowed, tc.allowed)
+	}
+	if scope.budget == nil {
+		scope.budget = engine.NewTurnBudget(r.Config.Agent.MaxCostUSD, cmp.Or(r.Config.Agent.MaxParallelAgents, 4))
 	}
 	if scope.budget.Exhausted() {
 		return errors.New("agent budget exhausted")
@@ -107,6 +164,12 @@ func (r *Runtime) SendAgent(ctx context.Context, parentID, id, message string, a
 	scope.mode = narrowerMode(scope.mode, mode, sess.PermissionMode)
 	scope.allowed = intersectTools(intersectTools(scope.allowed, allowed), prof.AllowedTools)
 	scope.readOnly = scope.readOnly || prof.ReadOnly || tc.readOnly || scope.tree == nil
+	if _, err := r.UpdateSessionSettings(ctx, id, func(settings *protocol.SessionSettings) error {
+		persistAgentScope(settings, scope, scope.allowed != nil)
+		return nil
+	}); err != nil {
+		return err
+	}
 	in := engine.TurnInput{
 		SessionID: id, Prompt: message, Model: sess.Model, SystemExtra: prof.SystemPrompt,
 		MaxTurns: cmp.Or(prof.MaxTurns, 15), Depth: scope.depth,

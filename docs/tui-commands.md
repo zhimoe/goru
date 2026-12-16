@@ -28,7 +28,7 @@
 | `plan` | 只读硬边界：写和执行直接拒绝。`/plan` 和 `/review` 使用。 |
 | `yolo` | 跳过审批，但危险命令、显式 deny、protected path 仍然拦截。 |
 
-不保留别名：`auto-edit`、`read-only`、`full-auto` 会报 invalid mode。模式随会话保存。用 `mote tui --session ID` 启动会加载当前分支。显式传入 `--approval` 会更新该会话模式，已处于 plan 的会话需先用 `/plan off` 退出。计划草稿与之前的权限模式只在当前视图保留，重新打开计划会话后退出回到 ask。
+不保留别名：`auto-edit`、`read-only`、`full-auto` 会报 invalid mode。模式随会话保存。用 `mote tui --session ID` 启动会加载当前分支。显式传入 `--approval` 会更新该会话模式，已处于 plan 的会话需先用 `/plan off` 退出。计划草稿、任务清单和进入计划前的权限模式也会按会话保存，重启或切换回来后可继续查看和退出到原模式。
 
 `mote -p --session ID --approval plan "检查改动"` 对已有会话只覆盖本轮，下一轮恢复保存的模式。已保存的 plan 不能通过单轮参数放宽。新建会话以启动模式为初始值。
 
@@ -46,7 +46,7 @@
 | `/rewind [message-id]` | 选择/指定消息，恢复文件快照并把 branch 移到该消息；plan mode 下禁用。 |
 | `/diff [staged\|path]` | 显示 git diff；使用 `--no-ext-diff --no-textconv --no-pager`。 |
 | `/copy [last\|user\|tool\|selection\|code]` | 复制 transcript/选中文本/最近代码块到 OSC52 + 系统剪贴板。 |
-| `/tools [+name\|-name\|reset]` | 列出/切换当前 session 的工具；关闭的工具不会出现在模型 schema，也会被 gate 拒绝。选择在同一 TUI 进程内随会话恢复，fork 复制后独立调整。 |
+| `/tools [+name\|-name\|reset]` | 列出/切换当前 session 的工具；关闭的工具不会出现在模型 schema，也会被 gate 拒绝。选择按会话持久化，重启和切换会话后恢复，fork 复制后独立调整；headless/ACP/HTTP/RPC 同样遵守会话禁用列表。 |
 | `/trust [status\|allow\|deny]` | 查看/修改 workspace trust；信任后需重启加载项目配置/插件/MCP。 |
 | `/logout [provider]` | 删除已保存的 provider 凭据；环境变量 key 不会被删除。 |
 | `/clear` | 清空当前显示 transcript，不创建新 session。 |
@@ -114,7 +114,7 @@ TUI 支持 Program Status Protocol（OSC 7501，由 Rex 提出），向兼容终
 
 后台费用记录在子会话，同一根轮次共享费用上限和并发名额。删除空闲父会话会取消并等待后台后代，关闭关联浏览器和 shell，保留子会话历史和独立 fork。退出 Mote 会取消并等待后台代理。`-p`、`run` 和 `exec` 单次调用只支持同步委派。
 
-正常完成显示 `completed`，失败显示 `failed`，取消显示 `cancelled`，没有终态记录时显示 `interrupted`。费用或步数耗尽时显示 `cost_limit` 或 `max_turns`。重启后可读取 SQLite 已保存的最终报告。待答问题和原始授权范围只在进程内有效，重启后请重新委派。
+正常完成显示 `completed`，失败显示 `failed`，取消显示 `cancelled`，没有终态记录时显示 `interrupted`。费用或步数耗尽时显示 `cost_limit` 或 `max_turns`。重启后可读取 SQLite 已保存的最终报告，并恢复普通后台代理的原始工具、只读和审批限制；待答问题仍只在进程内有效。独立工作树代理的临时目录和私有工具目录不跨重启恢复，重启后需重新委派。
 
 ## 附件
 

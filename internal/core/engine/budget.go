@@ -28,6 +28,11 @@ func newTurnBudget(limit float64, agents int) *TurnBudget {
 	return b
 }
 
+// NewTurnBudget creates a root budget for work resumed without an active parent turn.
+func NewTurnBudget(limit float64, agents int) *TurnBudget {
+	return newTurnBudget(limit, agents)
+}
+
 func (s *TurnState) Budget() *TurnBudget { return s.budget }
 func (b *TurnBudget) Exhausted() bool    { return b.exhausted.Load() }
 

@@ -417,7 +417,7 @@ Job Object 只负责进程生命周期清理，不提供文件系统或网络隔
 ### 7.1 必须覆盖的测试项
 
 1. **能力与模型**：`capabilities` 返回值与实际支持的方法、真实平台沙箱状态一致；`models.list` 不含任何明文 API Key。
-2. **会话管理**：`session.list` 超过 50 条正常返回且默认排除子 Agent；`rename`/`mode`/`usage` 可通过接口读取，运行中 `delete` 拒绝，空闲 `delete` 清理关联记录与孤立 blob。`effort` 目前更新 provider 默认，严格的会话级持久化、隔离与重启恢复见路线图 C06。
+2. **会话管理**：`session.list` 超过 50 条正常返回且默认排除子 Agent；`rename`/`mode`/`effort`/`usage` 可通过接口读取并持久化，运行中 `delete` 拒绝，空闲 `delete` 清理关联记录与孤立 blob。模型、推理强度、计划草稿、禁用工具和子代理授权范围按会话隔离并在重启后恢复。
 3. **事件与重连**：RPC 事件 `seq` 严格递增；`session.state` 运行中并发可读并返回 `draft` 与挂起审批/提问；`session.events(from_seq)` 正常补齐，超出历史窗口返回 `resync_required`；EOF/取消立刻释放挂起审批与提问并发送 `resolved` 事件。
 4. **Diff 与 Rewind 预检**：无 `.git` 的临时工作区执行编辑工具后，`session.diff` 返回精确 unified diff 与增删行数；二进制与超大文件正确标记不崩溃；外部改动文件后 `session.rewind_preview` 准确标出冲突且不改磁盘。
 5. **结构化提问**：单选、多选、`allow_other` 自定义输入、多题表单与取消路径均有回归测试，且向下兼容旧单字符串格式。

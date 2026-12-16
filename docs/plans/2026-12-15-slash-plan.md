@@ -12,7 +12,7 @@ S01、S02、S03、S05 和 S06 已实现，S04 待开发。基线为 Mote 2.0.2�
 | [Claude Code](https://code.claude.com/docs/en/commands) | 上下文分析、项目指令初始化 | 增加 `/context` 和 `/init` |
 | [Codex](https://developers.openai.com/codex/cli/slash-commands/) | 按任务组织入口，支持带问题启动 | 分层展示帮助，支持 `mote "问题"` |
 
-现有 `/resume` 已能浏览并选择当前工作区的历史会话，满足恢复需求。会话配置恢复正确性由 C06 跟进。已有 `/review`、`/diff` 和 `/changes` 分别负责只读审查、查看差异和处理修改。本期不增加 `--continue`、`/resume last`、`review --base`、`--max-cost` 或 `--agent`。
+现有 `/resume` 已能浏览并选择当前工作区的历史会话，满足恢复需求。会话配置按会话持久化并在重启和切换后恢复；`/settings` 仍待实现，用于集中展示和修改这些设置。已有 `/review`、`/diff` 和 `/changes` 分别负责只读审查、查看差异和处理修改。本期不增加 `--continue`、`/resume last`、`review --base`、`--max-cost` 或 `--agent`。
 
 ## P1 第一批 · 让已有能力容易找到
 

@@ -23,17 +23,23 @@ import (
 // RunTurn executes a full streaming agent turn (LLM calls + tool execution + compaction + tracing).
 func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.Event)) (protocol.TurnTrace, error) {
 	e.mu.RLock()
-	prov := e.provider
-	provName := e.providerName
-	model := e.model
+	choice := ModelChoice{Provider: e.provider, Name: e.providerName, Model: e.model}
 	if c, ok := e.sessions[in.SessionID]; ok {
-		prov, provName, model = c.Provider, c.Name, c.Model
+		choice = c
 	}
 	if parent := CurrentTurn(ctx); parent != nil {
-		prov, provName, model = parent.Provider, parent.Name, parent.Model
+		choice = parent.ModelChoice
 	}
-	model = cmp.Or(in.Model, model)
-	prof, hasProfile := e.cfg.Profiles[provName]
+	choice.Model = cmp.Or(in.Model, choice.Model)
+	prof, hasProfile := e.cfg.Profiles[choice.Name]
+	if hasProfile && choice.ThinkingLevel != "" {
+		kind := prof.Provider
+		if kind == "" {
+			kind = config.ProviderType(choice.Name)
+		}
+		prof.ReasoningEffort = config.ClampThinkingLevel(kind, choice.Model, choice.ThinkingLevel)
+	}
+	prov, provName, model := choice.Provider, choice.Name, choice.Model
 	sysPrompt := e.systemPrompt
 	e.mu.RUnlock()
 
@@ -41,6 +47,9 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 		return protocol.TurnTrace{}, fmt.Errorf("queued provider is no longer active")
 	}
 	if prov == nil {
+		if choice.Name != "" {
+			return protocol.TurnTrace{}, fmt.Errorf("no API key configured for provider %q (run `mote login`)", choice.Name)
+		}
 		return protocol.TurnTrace{}, fmt.Errorf("no LLM provider configured (run `mote login` or set API key)")
 	}
 
@@ -122,7 +131,7 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 		})
 	}
 
-	state := &TurnState{ID: turnID, ModelChoice: ModelChoice{prov, provName, model}, Send: send, usage: &trace.Usage, Mode: e.policy.SessionMode(sessID)}
+	state := &TurnState{ID: turnID, ModelChoice: choice, Send: send, usage: &trace.Usage, Mode: e.policy.SessionMode(sessID)}
 	if in.ApprovalMode != "" {
 		mode, err := config.ParsePermissionMode(in.ApprovalMode)
 		if err != nil {

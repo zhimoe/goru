@@ -3,6 +3,7 @@ package protocol
 import (
 	"context"
 	"encoding/json/v2"
+	"slices"
 	"time"
 )
 
@@ -120,19 +121,46 @@ func (u *Usage) Add(other Usage) {
 	u.CostUSD += other.CostUSD
 }
 
+// SessionSettings holds session-scoped overrides that must survive restarts
+// and stay isolated from other sessions using the same provider profile.
+type SessionSettings struct {
+	ThinkingLevel     string     `json:"thinking_level,omitempty"`
+	DisabledTools     []string   `json:"disabled_tools,omitempty"`
+	PlanActive        bool       `json:"plan_active,omitzero"`
+	PlanPrevMode      string     `json:"plan_prev_mode,omitempty"`
+	PlanDraft         string     `json:"plan_draft,omitempty"`
+	PlanItems         []PlanItem `json:"plan_items,omitempty"`
+	AgentScopeSet     bool       `json:"agent_scope_set,omitzero"`
+	AgentAllowedSet   bool       `json:"agent_allowed_set,omitzero"`
+	AgentAllowedTools []string   `json:"agent_allowed_tools,omitempty"`
+	AgentMode         string     `json:"agent_mode,omitempty"`
+	AgentReadOnly     bool       `json:"agent_read_only,omitzero"`
+	AgentDepth        int        `json:"agent_depth,omitzero"`
+	AgentIsolated     bool       `json:"agent_isolated,omitzero"`
+}
+
+// Clone returns a copy that does not share slices with the receiver.
+func (s SessionSettings) Clone() SessionSettings {
+	s.DisabledTools = slices.Clone(s.DisabledTools)
+	s.PlanItems = slices.Clone(s.PlanItems)
+	s.AgentAllowedTools = slices.Clone(s.AgentAllowedTools)
+	return s
+}
+
 // Session represents a persistent conversation tree.
 type Session struct {
-	ID             string    `json:"id"`
-	Title          string    `json:"title"`
-	Workspace      string    `json:"workspace"`
-	Provider       string    `json:"provider"`
-	Model          string    `json:"model"`
-	HeadEventID    string    `json:"head_event_id,omitempty"`
-	ParentSession  string    `json:"parent_session,omitempty"`
-	AgentProfile   string    `json:"agent_profile,omitempty"`
-	PermissionMode string    `json:"permission_mode,omitempty"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	ID             string          `json:"id"`
+	Title          string          `json:"title"`
+	Workspace      string          `json:"workspace"`
+	Provider       string          `json:"provider"`
+	Model          string          `json:"model"`
+	HeadEventID    string          `json:"head_event_id,omitempty"`
+	ParentSession  string          `json:"parent_session,omitempty"`
+	AgentProfile   string          `json:"agent_profile,omitempty"`
+	PermissionMode string          `json:"permission_mode,omitempty"`
+	Settings       SessionSettings `json:"settings,omitzero"`
+	CreatedAt      time.Time       `json:"created_at"`
+	UpdatedAt      time.Time       `json:"updated_at"`
 }
 
 // FileSnapshot records content-addressed before/after state for crash-safe rewind.

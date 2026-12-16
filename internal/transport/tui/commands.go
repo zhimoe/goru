@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -28,6 +29,12 @@ func sessionTitle(title string) string {
 
 func (m *model) cmdStatus() {
 	d := m.rt.Doctor()
+	provider, modelName := m.rt.Engine.SessionModel(m.sessionID)
+	mode := m.rt.Policy.SessionMode(m.sessionID)
+	thinking := m.rt.ThinkingLevel(m.sessionID)
+	if thinking == "" {
+		thinking = "default"
+	}
 	sess, _ := m.rt.Store.GetSession(m.ctx, m.sessionID)
 	msgs, _ := m.rt.Store.ListBranch(m.ctx, m.sessionID, "")
 	usage, turns, _ := m.rt.SessionUsage(m.ctx, m.sessionID)
@@ -40,8 +47,9 @@ func (m *model) cmdStatus() {
 		fmt.Sprintf("workspace   %s", m.rt.Config.Workspace),
 		fmt.Sprintf("branch      %s", branch),
 		fmt.Sprintf("session     %s  %s", shortID(m.sessionID), sessionTitle(sess.Title)),
-		fmt.Sprintf("provider    %s / %s", d.Provider, d.Model),
-		fmt.Sprintf("mode        %s", d.ApprovalMode),
+		fmt.Sprintf("provider    %s / %s", provider, modelName),
+		fmt.Sprintf("thinking    %s", thinking),
+		fmt.Sprintf("mode        %s", mode),
 		fmt.Sprintf("sandbox     %s (available=%v)", d.Sandbox.Backend, d.Sandbox.Available),
 		fmt.Sprintf("trust       %v", d.TrustedWorkspace),
 		fmt.Sprintf("tools       %d active, %d deferred", d.ActiveTools, d.DeferredTools),
@@ -338,7 +346,10 @@ func (m *model) cmdTools(arg string) {
 	case arg == "" || strings.EqualFold(arg, "list"):
 		m.showTools()
 	case strings.EqualFold(arg, "reset"):
-		m.disabledTools = map[string]bool{}
+		if err := m.persistDisabledTools(map[string]bool{}); err != nil {
+			m.appendError(err.Error())
+			return
+		}
 		m.showTools()
 		m.nextCmd = m.showToast("Enabled all tools for this session", false)
 	case strings.HasPrefix(arg, "+") || strings.HasPrefix(arg, "-"):
@@ -368,9 +379,24 @@ func (m *model) cmdTools(arg string) {
 	}
 }
 
+func (m *model) persistDisabledTools(next map[string]bool) error {
+	disabled := make([]string, 0, len(next))
+	for name, off := range next {
+		if off {
+			disabled = append(disabled, name)
+		}
+	}
+	if err := m.rt.SetSessionDisabledTools(m.ctx, m.sessionID, disabled); err != nil {
+		return err
+	}
+	m.disabledTools = next
+	return nil
+}
+
 func (m *model) toggleTools(arg string) error {
-	if m.disabledTools == nil {
-		m.disabledTools = map[string]bool{}
+	next := maps.Clone(m.disabledTools)
+	if next == nil {
+		next = map[string]bool{}
 	}
 	active, deferred := m.rt.Registry.ListNames()
 	known := make(map[string]bool, len(active)+len(deferred))
@@ -387,10 +413,13 @@ func (m *model) toggleTools(arg string) error {
 			return fmt.Errorf("unknown tool: %s", name)
 		}
 		if part[0] == '-' {
-			m.disabledTools[name] = true
+			next[name] = true
 		} else {
-			delete(m.disabledTools, name)
+			delete(next, name)
 		}
+	}
+	if err := m.persistDisabledTools(next); err != nil {
+		return err
 	}
 	m.showTools()
 	return nil

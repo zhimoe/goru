@@ -115,14 +115,23 @@ func (r *Runtime) prepareAgent(ctx context.Context, parent *engine.TurnState, pa
 	choice := parent.ModelChoice
 	choice.Model = cmp.Or(in.Model, choice.Model)
 	r.Engine.SetSessionModel(id, choice)
-	if _, err := r.Engine.EnsureSession(ctx, id, "Subagent: "+profile, parentID, profile); err != nil {
+	if _, err := r.EnsureSession(ctx, id, "Subagent: "+profile, parentID, profile); err != nil {
 		r.Engine.ForgetSession(id)
 		return err
 	}
 	if r.agentScopes == nil {
 		r.agentScopes = make(map[string]agentScope)
 	}
-	r.agentScopes[id] = agentScope{tree: tree, budget: parent.Budget(), allowed: in.AllowedTools, mode: parent.Mode, readOnly: in.ReadOnly, depth: in.Depth}
+	scope := agentScope{tree: tree, budget: parent.Budget(), allowed: in.AllowedTools, mode: parent.Mode, readOnly: in.ReadOnly, depth: in.Depth}
+	r.agentScopes[id] = scope
+	if _, err := r.UpdateSessionSettings(ctx, id, func(settings *protocol.SessionSettings) error {
+		persistAgentScope(settings, scope, in.AllowedTools != nil)
+		return nil
+	}); err != nil {
+		delete(r.agentScopes, id)
+		r.Engine.ForgetSession(id)
+		return err
+	}
 	if background {
 		r.startAgentLocked(parent.Budget(), in, release)
 	}

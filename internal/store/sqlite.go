@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 	parent_session TEXT NOT NULL DEFAULT '',
 	agent_profile TEXT NOT NULL DEFAULT '',
 	permission_mode TEXT NOT NULL DEFAULT '',
+	settings_json TEXT NOT NULL DEFAULT '',
 	created_at TEXT NOT NULL,
 	updated_at TEXT NOT NULL
 );
@@ -191,7 +192,22 @@ func NewSQLite(dbPath string) (*SQLiteStore, error) {
 	if err := migrateWorkspace(db); err != nil {
 		return nil, errors.Join(fmt.Errorf("migrate workspace: %w", err), db.Close())
 	}
+	if err := migrateSessionSettings(db); err != nil {
+		return nil, errors.Join(fmt.Errorf("migrate session settings: %w", err), db.Close())
+	}
 	return &SQLiteStore{db: db}, nil
+}
+
+func migrateSessionSettings(db *sql.DB) error {
+	var exists bool
+	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('sessions') WHERE name='settings_json')").Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		return nil
+	}
+	_, err := db.Exec("ALTER TABLE sessions ADD COLUMN settings_json TEXT NOT NULL DEFAULT ''")
+	return err
 }
 
 // Capture ownership once. Deleting a session or reusing its ID must never
@@ -247,15 +263,44 @@ func (s *SQLiteStore) Close() error {
 	return s.db.Close()
 }
 
+func encodeSessionSettings(settings protocol.SessionSettings) (string, error) {
+	if settings.ThinkingLevel == "" && len(settings.DisabledTools) == 0 && !settings.PlanActive &&
+		settings.PlanPrevMode == "" && settings.PlanDraft == "" && len(settings.PlanItems) == 0 &&
+		!settings.AgentScopeSet && !settings.AgentAllowedSet && len(settings.AgentAllowedTools) == 0 &&
+		settings.AgentMode == "" && !settings.AgentReadOnly && settings.AgentDepth == 0 && !settings.AgentIsolated {
+		return "", nil
+	}
+	data, err := json.Marshal(settings)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+func decodeSessionSettings(raw string) (protocol.SessionSettings, error) {
+	if strings.TrimSpace(raw) == "" {
+		return protocol.SessionSettings{}, nil
+	}
+	var settings protocol.SessionSettings
+	if err := json.Unmarshal([]byte(raw), &settings); err != nil {
+		return protocol.SessionSettings{}, err
+	}
+	return settings, nil
+}
+
 func (s *SQLiteStore) CreateSession(ctx context.Context, sess protocol.Session) error {
 	if s.workspace != "" && !sameWorkspace(sess.Workspace, s.workspace) {
 		return ErrNotFound
 	}
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO sessions (id, title, workspace, provider, model, head_event_id, parent_session, agent_profile, permission_mode, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	settingsJSON, err := encodeSessionSettings(sess.Settings)
+	if err != nil {
+		return fmt.Errorf("encode session settings: %w", err)
+	}
+	_, err = s.db.ExecContext(ctx,
+		`INSERT INTO sessions (id, title, workspace, provider, model, head_event_id, parent_session, agent_profile, permission_mode, settings_json, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		sess.ID, sess.Title, sess.Workspace, sess.Provider, sess.Model,
-		sess.HeadEventID, sess.ParentSession, sess.AgentProfile, sess.PermissionMode,
+		sess.HeadEventID, sess.ParentSession, sess.AgentProfile, sess.PermissionMode, settingsJSON,
 		sess.CreatedAt.UTC().Format(time.RFC3339Nano),
 		sess.UpdatedAt.UTC().Format(time.RFC3339Nano),
 	)
@@ -272,13 +317,13 @@ func (s *SQLiteStore) checkOwner(ctx context.Context, id string) error {
 
 func (s *SQLiteStore) GetSession(ctx context.Context, id string) (protocol.Session, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, title, workspace, provider, model, head_event_id, parent_session, agent_profile, permission_mode, created_at, updated_at
+		`SELECT id, title, workspace, provider, model, head_event_id, parent_session, agent_profile, permission_mode, settings_json, created_at, updated_at
 		 FROM sessions WHERE id = ? AND (?='' OR `+wsMatch("workspace")+`)`, id, s.workspace, s.workspace)
 	return scanSession(row)
 }
 
 func (s *SQLiteStore) ListSessions(ctx context.Context, limit int) (out []protocol.Session, err error) {
-	query := `SELECT id, title, workspace, provider, model, head_event_id, parent_session, agent_profile, permission_mode, created_at, updated_at
+	query := `SELECT id, title, workspace, provider, model, head_event_id, parent_session, agent_profile, permission_mode, settings_json, created_at, updated_at
 	          FROM sessions WHERE (?='' OR ` + wsMatch("workspace") + `) ORDER BY updated_at DESC`
 	args := []any{s.workspace, s.workspace}
 	if limit > 0 {
@@ -308,11 +353,15 @@ func (s *SQLiteStore) UpdateSession(ctx context.Context, sess protocol.Session) 
 	if s.workspace != "" && !sameWorkspace(sess.Workspace, s.workspace) {
 		return ErrNotFound
 	}
+	settingsJSON, err := encodeSessionSettings(sess.Settings)
+	if err != nil {
+		return fmt.Errorf("encode session settings: %w", err)
+	}
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE sessions SET title=?, workspace=?, provider=?, model=?, head_event_id=?, parent_session=?, agent_profile=?, permission_mode=?, updated_at=?
+		`UPDATE sessions SET title=?, workspace=?, provider=?, model=?, head_event_id=?, parent_session=?, agent_profile=?, permission_mode=?, settings_json=?, updated_at=?
 		 WHERE id=? AND `+wsMatch("workspace"),
 		sess.Title, sess.Workspace, sess.Provider, sess.Model,
-		sess.HeadEventID, sess.ParentSession, sess.AgentProfile, sess.PermissionMode,
+		sess.HeadEventID, sess.ParentSession, sess.AgentProfile, sess.PermissionMode, settingsJSON,
 		sess.UpdatedAt.UTC().Format(time.RFC3339Nano), sess.ID, sess.Workspace,
 	)
 	if err != nil {
@@ -334,6 +383,30 @@ func (s *SQLiteStore) UpdateSessionMode(ctx context.Context, workspace, id, mode
 		return ErrNotFound
 	}
 	res, err := s.db.ExecContext(ctx, `UPDATE sessions SET permission_mode=?,updated_at=? WHERE id=? AND `+wsMatch("workspace"), mode, time.Now().UTC().Format(time.RFC3339Nano), id, workspace)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLiteStore) UpdateSessionSettings(ctx context.Context, workspace, id, provider, model string, settings protocol.SessionSettings) error {
+	if s.workspace != "" && !sameWorkspace(s.workspace, workspace) {
+		return ErrNotFound
+	}
+	settingsJSON, err := encodeSessionSettings(settings)
+	if err != nil {
+		return fmt.Errorf("encode session settings: %w", err)
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE sessions SET provider=?, model=?, settings_json=?, updated_at=? WHERE id=? AND `+wsMatch("workspace"),
+		provider, model, settingsJSON, time.Now().UTC().Format(time.RFC3339Nano), id, workspace)
 	if err != nil {
 		return err
 	}
@@ -780,16 +853,20 @@ type scanner interface {
 
 func scanSession(row scanner) (protocol.Session, error) {
 	var sess protocol.Session
-	var created, updated string
+	var settingsJSON, created, updated string
 	err := row.Scan(
 		&sess.ID, &sess.Title, &sess.Workspace, &sess.Provider, &sess.Model,
-		&sess.HeadEventID, &sess.ParentSession, &sess.AgentProfile, &sess.PermissionMode, &created, &updated,
+		&sess.HeadEventID, &sess.ParentSession, &sess.AgentProfile, &sess.PermissionMode, &settingsJSON, &created, &updated,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return protocol.Session{}, ErrNotFound
 	}
 	if err != nil {
 		return protocol.Session{}, err
+	}
+	sess.Settings, err = decodeSessionSettings(settingsJSON)
+	if err != nil {
+		return protocol.Session{}, fmt.Errorf("parse session %s settings: %w", sess.ID, err)
 	}
 	sess.CreatedAt, err = time.Parse(time.RFC3339Nano, created)
 	if err != nil {

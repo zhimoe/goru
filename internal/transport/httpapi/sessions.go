@@ -35,7 +35,7 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sid := cmp.Or(body.ID, uuid.New().String())
-	sess, err := s.rt.Engine.EnsureSession(r.Context(), sid, body.Title, "", "")
+	sess, err := s.rt.EnsureSession(r.Context(), sid, body.Title, "", "")
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -75,6 +75,10 @@ func (s *Server) handleSessionState(w http.ResponseWriter, r *http.Request) {
 	sid := r.PathValue("id")
 	if _, err := s.rt.Store.GetSession(r.Context(), sid); err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "session not found"})
+		return
+	}
+	if err := s.rt.HydrateSession(r.Context(), sid); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
 	state := s.brokerFor(sid).state()

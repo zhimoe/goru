@@ -349,8 +349,11 @@ func TestSlashThinkingUpdatesProfileAndNotice(t *testing.T) {
 	}
 	before := len(m.entries)
 	m.handleSlash("/thinking high")
-	if got := rt.Config.Profiles["deepseek"].ReasoningEffort; got != "high" {
-		t.Fatalf("reasoning effort = %q", got)
+	if got := rt.ThinkingLevel(m.sessionID); got != "high" {
+		t.Fatalf("thinking level = %q", got)
+	}
+	if got := rt.Config.Profiles["deepseek"].ReasoningEffort; got == "high" {
+		t.Fatalf("session thinking level mutated the global provider profile")
 	}
 	if len(m.entries) != before {
 		t.Fatalf("thinking setter entered the transcript: %+v", m.entries[before:])
@@ -359,8 +362,8 @@ func TestSlashThinkingUpdatesProfileAndNotice(t *testing.T) {
 		t.Fatalf("thinking toast = %q", m.toast)
 	}
 	m.handleSlash("/thinking low")
-	if got := rt.Config.Profiles["deepseek"].ReasoningEffort; got != "low" {
-		t.Fatalf("reasoning effort = %q", got)
+	if got := rt.ThinkingLevel(m.sessionID); got != "low" {
+		t.Fatalf("thinking level = %q", got)
 	}
 }
 

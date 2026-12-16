@@ -75,39 +75,41 @@ type DoctorReport struct {
 
 // Runtime owns all wired Mote subsystems for a workspace/process.
 type Runtime struct {
-	skillTools   []*tools.FuncTool
-	mu           sync.RWMutex
-	Config       config.Config
-	Credentials  *config.Credentials
-	Store        store.Store
-	Registry     *tools.Registry
-	Policy       *security.PolicyEngine
-	Redactor     *security.Redactor
-	Auditor      *security.Auditor
-	Sandbox      *sandbox.Sandbox
-	Browsers     *browser.Manager
-	Shells       *coding.ShellManager
-	MCP          *mcp.Manager
-	Plugins      *plugins.Manager
-	Skills       *skills.Manager
-	Commands     map[string]instructions.CustomCommand
-	Subagents    map[string]instructions.SubagentProfile
-	Engine       *engine.Engine
-	Trusted      bool
-	httpClient   *http.Client
-	filesEnabled bool
-	disableMCP   bool
-	disableTools bool
-	uploadMu     sync.RWMutex
-	reloadMu     sync.Mutex
-	modeMu       sync.Mutex
-	baseCtx      context.Context
-	baseCancel   context.CancelFunc
-	agentMu      sync.Mutex
-	agentWG      sync.WaitGroup
-	background   map[string]*backgroundRun
-	agentScopes  map[string]agentScope
-	retiredTrees map[string]*agentTree
+	skillTools     []*tools.FuncTool
+	mu             sync.RWMutex
+	Config         config.Config
+	Credentials    *config.Credentials
+	Store          store.Store
+	Registry       *tools.Registry
+	Policy         *security.PolicyEngine
+	Redactor       *security.Redactor
+	Auditor        *security.Auditor
+	Sandbox        *sandbox.Sandbox
+	Browsers       *browser.Manager
+	Shells         *coding.ShellManager
+	MCP            *mcp.Manager
+	Plugins        *plugins.Manager
+	Skills         *skills.Manager
+	Commands       map[string]instructions.CustomCommand
+	Subagents      map[string]instructions.SubagentProfile
+	Engine         *engine.Engine
+	Trusted        bool
+	httpClient     *http.Client
+	filesEnabled   bool
+	disableMCP     bool
+	disableTools   bool
+	customProvider bool
+	uploadMu       sync.RWMutex
+	reloadMu       sync.Mutex
+	modeMu         sync.Mutex
+	settingsMu     sync.Mutex
+	baseCtx        context.Context
+	baseCancel     context.CancelFunc
+	agentMu        sync.Mutex
+	agentWG        sync.WaitGroup
+	background     map[string]*backgroundRun
+	agentScopes    map[string]agentScope
+	retiredTrees   map[string]*agentTree
 }
 
 type turnCtxKey struct{}
@@ -282,7 +284,8 @@ func New(ctx context.Context, opts Options) (*Runtime, error) {
 		Trusted:      trusted,
 		httpClient:   opts.HTTPClient,
 		filesEnabled: opts.EnableFiles && !opts.DisableTools, disableMCP: opts.DisableMCP, disableTools: opts.DisableTools,
-		baseCtx: baseCtx, baseCancel: baseCancel,
+		customProvider: opts.CustomProvider != nil,
+		baseCtx:        baseCtx, baseCancel: baseCancel,
 	}
 
 	rt.Engine = engine.New(engine.Dependencies{
@@ -637,6 +640,17 @@ func (r *Runtime) RunTurn(ctx context.Context, in engine.TurnInput, emit func(pr
 	if child && scope.tree != nil {
 		return protocol.TurnTrace{}, errors.New("isolated agents accept follow-ups through send_agent only")
 	}
+	if sess, err := r.Store.GetSession(ctx, sessionID); err == nil {
+		if !sameWorkspacePath(sess.Workspace, r.Config.Workspace) {
+			return protocol.TurnTrace{}, store.ErrNotFound
+		}
+		if err := r.hydrateSession(ctx, sess); err != nil {
+			return protocol.TurnTrace{}, err
+		}
+		in.AllowedTools = r.allowedToolsForSession(sess.Settings, in.AllowedTools)
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return protocol.TurnTrace{}, err
+	}
 
 	if in.ExpandMentions {
 		expanded, meta, notices := r.expandMentions(sessionID, in.Prompt)
@@ -683,11 +697,13 @@ func (r *Runtime) SwitchSessionModel(id, providerName, model string) error {
 	return r.switchModel(id, providerName, model)
 }
 func (r *Runtime) switchModel(id, providerName, model string) error {
+	if id != "" {
+		return r.switchSessionModel(id, providerName, model)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	curProv, _ := r.Engine.SessionModel(id)
-	targetProv := cmp.Or(providerName, curProv)
-	name, prof := r.Config.ActiveProfile(targetProv)
+	curProv, _ := r.Engine.SessionModel("")
+	name, prof := r.Config.ActiveProfile(cmp.Or(providerName, curProv))
 	if model != "" {
 		prof.Model = model
 	}
@@ -704,21 +720,79 @@ func (r *Runtime) switchModel(id, providerName, model string) error {
 		r.Config.Profiles = make(map[string]config.ProviderProfile)
 	}
 	r.Config.Profiles[name] = prof
-	r.Redactor.AddSecrets(apiKey)
+	if r.Redactor != nil {
+		r.Redactor.AddSecrets(apiKey)
+	}
 	r.Engine.SetProfile(name, prof)
-	if id == "" {
-		r.Engine.SetProvider(name, prof.Model, prov)
-	} else {
-		r.Engine.SetSessionModel(id, engine.ModelChoice{Name: name, Model: prof.Model, Provider: prov})
+	r.Engine.SetProvider(name, prof.Model, prov)
+	r.recordModelSwitch(name + "/" + prof.Model)
+	return nil
+}
+
+func (r *Runtime) switchSessionModel(id, providerName, model string) error {
+	ctx := context.Background()
+	r.settingsMu.Lock()
+	defer r.settingsMu.Unlock()
+	sess, err := r.Store.GetSession(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !sameWorkspacePath(sess.Workspace, r.Config.Workspace) {
+		return store.ErrNotFound
+	}
+	r.mu.RLock()
+	curProv := cmp.Or(providerName, sess.Provider)
+	if curProv == "" {
+		curProv, _ = r.Engine.SessionModel(id)
+	}
+	name, prof := r.Config.ActiveProfile(curProv)
+	if (providerName == "" || name == sess.Provider) && sess.Model != "" {
+		prof.Model = sess.Model
+	}
+	if model != "" {
+		prof.Model = model
+	}
+	apiKey := r.Config.ResolveAPIKey(r.Credentials, name)
+	httpClient := r.httpClient
+	r.mu.RUnlock()
+
+	if apiKey == "" && !prof.Keyless() {
+		return fmt.Errorf("no API key configured for provider %q (run `mote login`)", name)
+	}
+	prov, err := llm.NewProvider(prof, apiKey, httpClient)
+	if err != nil {
+		return err
+	}
+	kind := prof.Provider
+	if kind == "" {
+		kind = config.ProviderType(name)
+	}
+	settings := sess.Settings.Clone()
+	settings.ThinkingLevel = config.ClampThinkingLevel(kind, prof.Model, settings.ThinkingLevel)
+	if err := r.Store.UpdateSessionSettings(ctx, r.Config.Workspace, id, name, prof.Model, settings); err != nil {
+		return err
+	}
+	if r.Redactor != nil {
+		r.Redactor.AddSecrets(apiKey)
+	}
+	r.Engine.SetSessionModel(id, engine.ModelChoice{
+		Provider: prov, Name: name, Model: prof.Model, ThinkingLevel: settings.ThinkingLevel,
+	})
+	r.recordModelSwitch(name + "/" + prof.Model)
+	return nil
+}
+
+func (r *Runtime) recordModelSwitch(target string) {
+	if r.Auditor == nil {
+		return
 	}
 	_ = r.Auditor.Record(context.Background(), protocol.AuditEvent{
 		Category: "auth",
 		Action:   "switch_model",
 		Outcome:  "ok",
 		Actor:    "user",
-		Target:   name + "/" + prof.Model,
+		Target:   target,
 	})
-	return nil
 }
 
 // LoginProvider saves a provider credential, applies it to the live config and
@@ -751,10 +825,60 @@ func (r *Runtime) LoginProvider(ctx context.Context, sessionID string, spec conf
 	return nil
 }
 
-// SetThinkingLevel changes the reasoning effort used by the active provider for
-// sessionID and persists it as the provider default.
+// SetThinkingLevel changes the reasoning effort for sessionID. An empty
+// session ID updates the process-wide provider default for compatibility.
 func (r *Runtime) SetThinkingLevel(sessionID, level string) (string, error) {
-	provName, model := r.Engine.SessionModel(sessionID)
+	if strings.TrimSpace(sessionID) != "" {
+		return r.setSessionThinkingLevel(sessionID, level)
+	}
+	return r.setDefaultThinkingLevel(level)
+}
+
+func (r *Runtime) setSessionThinkingLevel(sessionID, level string) (string, error) {
+	ctx := context.Background()
+	r.settingsMu.Lock()
+	defer r.settingsMu.Unlock()
+	sess, err := r.Store.GetSession(ctx, sessionID)
+	if err != nil {
+		return "", err
+	}
+	if !sameWorkspacePath(sess.Workspace, r.Config.Workspace) {
+		return "", store.ErrNotFound
+	}
+	engProv, engModel := r.Engine.SessionModel(sessionID)
+	provName := cmp.Or(sess.Provider, engProv)
+	model := cmp.Or(sess.Model, engModel)
+	r.mu.RLock()
+	prof := r.Config.Profiles[provName]
+	r.mu.RUnlock()
+	kind := prof.Provider
+	if kind == "" {
+		kind = config.ProviderType(provName)
+	}
+	level = config.NormalizeThinkingLevel(level)
+	if !config.ValidThinkingLevel(kind, model, level) {
+		levels := config.ThinkingLevelsFor(kind, model)
+		if len(levels) == 0 {
+			return "", fmt.Errorf("model %s has no adjustable thinking level", model)
+		}
+		return "", fmt.Errorf("invalid thinking level %q for %s (valid: %s)", level, model, strings.Join(levels, ", "))
+	}
+	settings := sess.Settings.Clone()
+	settings.ThinkingLevel = level
+	if err := r.Store.UpdateSessionSettings(ctx, r.Config.Workspace, sessionID, provName, model, settings); err != nil {
+		return "", err
+	}
+	sess.Provider = provName
+	sess.Model = model
+	sess.Settings = settings
+	if err := r.hydrateSession(ctx, sess); err != nil {
+		return "", err
+	}
+	return level, nil
+}
+
+func (r *Runtime) setDefaultThinkingLevel(level string) (string, error) {
+	provName, model := r.Engine.SessionModel("")
 	r.mu.RLock()
 	prof := r.Config.Profiles[provName]
 	creds := r.Credentials

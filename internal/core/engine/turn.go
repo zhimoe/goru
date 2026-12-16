@@ -7,8 +7,9 @@ import (
 )
 
 type ModelChoice struct {
-	Provider    llm.Provider
-	Name, Model string
+	Provider      llm.Provider
+	Name, Model   string
+	ThinkingLevel string
 }
 
 func (e *Engine) SetSessionModel(id string, c ModelChoice) {
@@ -26,6 +27,30 @@ func (e *Engine) SessionModel(id string) (string, string) {
 		return c.Name, c.Model
 	}
 	return e.providerName, e.model
+}
+
+func (e *Engine) SessionThinkingLevel(id string) string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if c, ok := e.sessions[id]; ok {
+		return c.ThinkingLevel
+	}
+	return ""
+}
+
+func (e *Engine) SetSessionThinkingLevel(id, level string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if c, ok := e.sessions[id]; ok {
+		c.ThinkingLevel = level
+		e.sessions[id] = c
+	}
+}
+
+func (e *Engine) DefaultChoice() ModelChoice {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return ModelChoice{Provider: e.provider, Name: e.providerName, Model: e.model}
 }
 
 type stateKey struct{}

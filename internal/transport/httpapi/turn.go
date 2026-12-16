@@ -113,7 +113,7 @@ func (s *Server) startLocked(ctx context.Context, broker *sessionBroker, job sto
 	broker.SetTurnLocked(turnID, cancel)
 	runRecord := protocol.TurnRun{TurnID: turnID, SessionID: sid, Status: protocol.TurnRunRunning, CreatedAt: time.Now().UTC()}
 	title := []rune(prompt)
-	_, persistErr := s.rt.Engine.EnsureSession(ctx, sid, string(title[:min(len(title), 60)]), "", "")
+	_, persistErr := s.rt.EnsureSession(ctx, sid, string(title[:min(len(title), 60)]), "", "")
 	if recovering {
 		runRecord = job.Run
 	} else if persistErr == nil {

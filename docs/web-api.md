@@ -37,7 +37,7 @@ curl -fsS -H "$auth" "$api/sessions/$sid/state"
 | `DELETE /api/v1/sessions/{id}` | 空闲会话删除成功返回 204，运行中返回 409。默认保留磁盘文件。托管上传清理见下文 `purge_files`。 |
 | `POST /api/v1/model` 和 `POST /api/v1/mode` | JSON 中指定已有 session_id，分别配置 provider/model 或 mode。已开始的轮次保留原设置。 |
 
-HTTP 会话列表最多返回 100 条并包含子代理会话；JSON-RPC `session.list` 默认排除子代理并支持 `limit` 与 `include_subagents`。实时 `audit` 事件只由 JSON-RPC 推送；HTTP 使用 `GET /api/v1/audit` 查询，因此 HTTP `/api/v1/capabilities` 不包含 `audit.stream`，JSON-RPC `capabilities` 包含。`POST /api/v1/model` 的会话模型切换只在当前进程内生效，并会更新进程内 provider profile；推理强度的严格会话级隔离与跨进程恢复见路线图 C06。
+HTTP 会话列表最多返回 100 条并包含子代理会话；JSON-RPC `session.list` 默认排除子代理并支持 `limit` 与 `include_subagents`。实时 `audit` 事件只由 JSON-RPC 推送；HTTP 使用 `GET /api/v1/audit` 查询，因此 HTTP `/api/v1/capabilities` 不包含 `audit.stream`，JSON-RPC `capabilities` 包含。模型、推理强度、禁用工具、计划草稿和子代理授权范围按会话持久化并在重启后恢复，互不串用；凭据缺失时历史仍可读取，新轮次返回明确的缺少密钥错误。
 
 ## 排队、重试与重连
 

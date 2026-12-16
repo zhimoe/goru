@@ -126,8 +126,12 @@ func TestAgentConversationAndRestart(t *testing.T) {
 	if err != nil || got.Status != "completed" || got.Report != "second result" {
 		t.Fatal(got, err)
 	}
-	if err := reopened.SendAgent(t.Context(), "root", p.childID, "follow-up", nil); err == nil {
-		t.Fatal("lost scope after restart allowed new work")
+	if err := reopened.SendAgent(t.Context(), "root", p.childID, "follow-up", nil); err != nil {
+		t.Fatalf("persisted scope should allow follow-up after restart: %v", err)
+	}
+	got, err = reopened.WaitAgent(t.Context(), "root", p.childID, 3*time.Second)
+	if err != nil || got.Status != "completed" || got.Report != "second result" {
+		t.Fatalf("restarted follow-up = %+v, %v", got, err)
 	}
 }
 

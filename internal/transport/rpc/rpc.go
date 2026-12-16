@@ -255,10 +255,13 @@ func (s *Server) handleRequest(ctx context.Context, req jsonRPCMessage) {
 		reply(s.rt.Capabilities(runtime.CapabilitySurfaceRPC), nil)
 
 	case "models.list":
+		if sid := str("session_id"); sid != "" {
+			_ = s.rt.HydrateSession(ctx, sid)
+		}
 		reply(s.rt.ModelsCatalog(str("session_id")), nil)
 
 	case "session.create":
-		sess, err := s.rt.Engine.EnsureSession(ctx, str("session_id"), str("title"), "", "")
+		sess, err := s.rt.EnsureSession(ctx, str("session_id"), str("title"), "", "")
 		reply(sess, err)
 
 	case "session.list":
@@ -332,6 +335,10 @@ func (s *Server) handleRequest(ctx context.Context, req jsonRPCMessage) {
 	case "session.state":
 		sid := str("session_id")
 		if _, err := s.rt.Store.GetSession(ctx, sid); err != nil {
+			reply(nil, err)
+			return
+		}
+		if err := s.rt.HydrateSession(ctx, sid); err != nil {
 			reply(nil, err)
 			return
 		}

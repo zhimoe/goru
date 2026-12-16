@@ -45,7 +45,11 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.rt.ModelsCatalog(r.URL.Query().Get("session_id")))
+	sid := r.URL.Query().Get("session_id")
+	if sid != "" {
+		_ = s.rt.HydrateSession(r.Context(), sid)
+	}
+	writeJSON(w, http.StatusOK, s.rt.ModelsCatalog(sid))
 }
 
 func (s *Server) handleListSkills(w http.ResponseWriter, _ *http.Request) {
