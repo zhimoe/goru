@@ -58,6 +58,7 @@ func (w *loginWizard) setProviderOptions(current string) {
 	w.options = []loginOption{
 		{label: "DeepSeek", value: "deepseek", desc: "deepseek-flash / deepseek-v4-pro · thinking levels"},
 		{label: "OpenAI", value: "openai", desc: "GPT / o-series models · reasoning effort"},
+		{label: "Anthropic", value: "anthropic", desc: "Claude models"},
 		{label: "Other", value: "other", desc: "OpenAI-compatible: name, base URL, key, model"},
 	}
 	w.index = 0
@@ -108,14 +109,14 @@ func (w *loginWizard) listStep() bool {
 func (w *loginWizard) chooseProvider(index int) {
 	opt := w.options[index]
 	switch opt.value {
-	case "deepseek", "openai":
+	case "deepseek", "openai", "anthropic":
 		w.name = opt.value
 		w.kind = config.ProviderType(opt.value)
 		w.label = opt.label
 		w.step = loginAPIKey
 		env := "DEEPSEEK_API_KEY"
-		if w.kind == config.ProviderOpenAI {
-			env = "OPENAI_API_KEY"
+		if info, ok := config.ProviderInfo(w.kind); ok {
+			env = info.EnvVar
 		}
 		w.resetInput(w.width, "API key (blank uses $"+env+")", true)
 	case "other":

@@ -125,7 +125,7 @@ func TestModelViewNarrowTerminals(t *testing.T) {
 		assertFrameWidth(t, m)
 	}
 	m.login = newLoginWizard(m.contentWidth(), "deepseek")
-	m.login.chooseProvider(2)
+	m.login.chooseProvider(3)
 	m.login.input.SetValue("a")
 	view := m.View()
 	for i, line := range strings.Split(view.Content, "\n") {
@@ -367,6 +367,30 @@ func TestSlashThinkingUpdatesProfileAndNotice(t *testing.T) {
 	}
 }
 
+func TestLoginWizardAnthropicFlow(t *testing.T) {
+	m, rt := newTestModel(t, "")
+	m.login = newLoginWizard(m.contentWidth(), "deepseek")
+	m.login.chooseProvider(2)
+	if m.login.kind != config.ProviderAnthropic || m.login.step != loginAPIKey {
+		t.Fatalf("kind=%v step=%v, want anthropic API key", m.login.kind, m.login.step)
+	}
+	m.login.input.SetValue("sk-test-anthropic")
+	m.submitLogin()
+	if m.login.step != loginPickModel {
+		t.Fatalf("step = %v, want model picker", m.login.step)
+	}
+	if got := m.login.options[m.login.index].value; got != "claude-sonnet-4-20250514" {
+		t.Fatalf("default model = %q", got)
+	}
+	m.submitLogin()
+	if m.login != nil {
+		t.Fatal("wizard did not close after save")
+	}
+	if prov, model := rt.Engine.SessionModel(m.sessionID); prov != "anthropic" || model != "claude-sonnet-4-20250514" {
+		t.Fatalf("session model = %s/%s", prov, model)
+	}
+}
+
 func TestLoginWizardDeepSeekFlow(t *testing.T) {
 	m, rt := newTestModel(t, "")
 	m.login = newLoginWizard(m.contentWidth(), "deepseek")
@@ -495,7 +519,7 @@ func TestInputHistoryCJKCursor(t *testing.T) {
 func TestLoginWizardCustomKeyless(t *testing.T) {
 	m, rt := newTestModel(t, "")
 	m.login = newLoginWizard(m.contentWidth(), "")
-	m.login.chooseProvider(2)
+	m.login.chooseProvider(3)
 	m.login.input.SetValue("local")
 	m.submitLogin()
 	m.login.input.SetValue("http://127.0.0.1:1234/v1")
