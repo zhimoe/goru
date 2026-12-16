@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -100,6 +101,26 @@ type Message struct {
 	Kind      string            `json:"kind,omitempty"` // "", "compaction", "steer", "agent_report"
 	Metadata  map[string]any    `json:"metadata,omitempty"`
 	CreatedAt time.Time         `json:"created_at"`
+}
+
+// SearchText returns the text fields of a message that transcript search
+// indexes: content, thinking, tool results and tool call names/arguments.
+func (m Message) SearchText() string {
+	var b strings.Builder
+	b.WriteString(m.Content)
+	b.WriteString("\n")
+	b.WriteString(m.Thinking)
+	if m.ToolRes != nil {
+		b.WriteString("\n")
+		b.WriteString(m.ToolRes.Content)
+	}
+	for _, call := range m.ToolCalls {
+		b.WriteString("\n")
+		b.WriteString(call.Name)
+		b.WriteString(" ")
+		b.WriteString(MarshalJSONString(call.Arguments))
+	}
+	return strings.TrimSpace(b.String())
 }
 
 // Usage tracks token and cost accounting for a model call or turn.

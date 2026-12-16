@@ -47,7 +47,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	defer stop()
 
 	if len(args) == 0 {
-		return runTUI(ctx, nil, stdout, stderr)
+		return runTUIContext(nil, stdout, stderr)
 	}
 
 	switch args[0] {
@@ -64,7 +64,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		return 0
 	case "tui":
-		return runTUI(ctx, args[1:], stdout, stderr)
+		return runTUIContext(args[1:], stdout, stderr)
 	case "run", "exec":
 		return runHeadless(ctx, args[1:], stdin, stdout, stderr)
 	case "-p", "--print", "-print":
@@ -100,8 +100,24 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if strings.HasPrefix(args[0], "-") && isHeadlessInvocation(args) {
 			return runHeadless(ctx, args, stdin, stdout, stderr)
 		}
-		return runTUI(ctx, args, stdout, stderr)
+		return runTUIContext(args, stdout, stderr)
 	}
+}
+
+// runTUIContext keeps TUI Ctrl+C inside the TUI (the program translates
+// os.Interrupt into the Ctrl+C key) and still honors SIGTERM on Unix.
+func runTUIContext(args []string, stdout, stderr io.Writer) int {
+	var (
+		ctx  context.Context
+		stop context.CancelFunc
+	)
+	if goruntime.GOOS == "windows" {
+		ctx, stop = context.WithCancel(context.Background())
+	} else {
+		ctx, stop = signal.NotifyContext(context.Background(), syscall.SIGTERM)
+	}
+	defer stop()
+	return runTUI(ctx, args, stdout, stderr)
 }
 
 func isHeadlessInvocation(args []string) bool {

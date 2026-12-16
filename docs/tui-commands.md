@@ -146,5 +146,7 @@ TUI 支持 Program Status Protocol（OSC 7501，由 Rex 提出），向兼容终
 
 - 启动时保存并设置 console code page 65001，退出时恢复。
 - 推荐 Windows Terminal；CMD 下使用 `mote --version`、`mote doctor` 等 smoke 检查。
+- 原生 CMD 控制台没有 bracketed paste。多行粘贴时，紧随文本输入的 Enter 会按剪贴板内容前缀核对；匹配时作为换行插入而不是提交，CRLF 带来的额外 LF 也会被忽略。Windows Terminal 等支持 bracketed paste 的终端直接走粘贴事件。该检测依赖系统剪贴板可读。
+- `Ctrl+C`（包括以控制台信号形式到达的取消）统一按取消键处理：中断当前轮次或操作、清空草稿，再次按下退出；不会跳过终端恢复直接结束进程。
 - 明确不提供原生 OS 沙箱（非目标，不做也不排期）；命令默认按应用层策略与审批运行，`doctor` 会报告 `backend=none`。`no_network=true` 因无法强制隔离而被拒绝。需要 OS 级隔离时请在 WSL2 或容器中运行。
-- CI 运行 `scripts/test-windows.ps1`，覆盖 `--help`、`run --help`、`doctor --json`、`cmd.exe` 启动和 `--prompt` 拒绝路径。
+- CI 运行 `scripts/test-windows.ps1`，覆盖 `--help`、`run --help`、`doctor --json`、`cmd.exe` 启动和 `--prompt` 拒绝路径；Go 回归覆盖多行粘贴检测、CRLF 处理和 Ctrl+C 取消。

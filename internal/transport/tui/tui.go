@@ -6,9 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"os/signal"
 	goruntime "runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -129,6 +132,10 @@ type model struct {
 	selection        *selectionState
 	draftImages      []protocol.ImageAttachment
 	clipboardReading bool
+	nativePaste      nativePasteState
+	nativePasteOn    bool
+	clipboardText    func() (string, error)
+	now              func() time.Time
 	disabledTools    map[string]bool
 
 	queue               []tea.Msg
@@ -163,6 +170,9 @@ func Run(ctx context.Context, rt *runtime.Runtime, sessionID, approval string) e
 func RunWithOptions(ctx context.Context, rt *runtime.Runtime, opts Options) error {
 	restoreConsole := prepareConsole()
 	defer restoreConsole()
+	// Signal-delivered Ctrl+C (for example when a Windows console sends
+	// CTRL_C_EVENT instead of a key event) must behave like the Ctrl+C key
+	// rather than aborting the program and skipping turn cancellation.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	sess, err := rt.EnsureSession(ctx, strings.TrimSpace(opts.SessionID), "CLI Session", "", "")
@@ -183,8 +193,27 @@ func RunWithOptions(ctx context.Context, rt *runtime.Runtime, opts Options) erro
 	m.applySession(sess, msgs)
 	m.initialPrompt = strings.TrimSpace(opts.InitialPrompt)
 	defer m.finishProgramStatus()
-	p := tea.NewProgram(m, tea.WithContext(ctx))
+	p := tea.NewProgram(m, tea.WithContext(ctx), tea.WithoutSignalHandler())
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt)
+	stopSig := make(chan struct{})
+	var sigWG sync.WaitGroup
+	sigWG.Add(1)
+	go func() {
+		defer sigWG.Done()
+		for {
+			select {
+			case <-stopSig:
+				return
+			case <-sigCh:
+				p.Send(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+			}
+		}
+	}()
 	_, err = p.Run()
+	signal.Stop(sigCh)
+	close(stopSig)
+	sigWG.Wait()
 	return err
 }
 
@@ -243,6 +272,9 @@ func newModel(ctx context.Context, rt *runtime.Runtime, sessionID string) *model
 		bannerDirty:   true,
 		prog:          newProgramStatusReporter(),
 		progRest:      psIdle,
+		nativePasteOn: goruntime.GOOS == "windows",
+		clipboardText: readClipboardText,
+		now:           time.Now,
 	}
 	m.layout()
 	m.refreshViewport(true)
@@ -913,6 +945,19 @@ func (m *model) handleEvent(ev protocol.Event) tea.Cmd {
 
 func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
+	now := m.keyTime()
+	if m.nativePasteOn {
+		if key == "ctrl+j" && m.nativePaste.skipLF {
+			m.nativePaste.skipLF = false
+			return m, nil
+		}
+		if key != "enter" {
+			m.nativePaste.skipLF = false
+		}
+		if msg.Text != "" && key != "enter" {
+			m.nativePaste.lastTextAt = now
+		}
+	}
 	if key != "ctrl+c" {
 		m.quitArmedAt = time.Time{}
 	}
@@ -1114,6 +1159,15 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, m.enqueueFollowUpFromInput()
 		}
 	case "enter":
+		if m.nativePasteOn && m.pastedEnter(now) {
+			m.nativePaste.skipLF = true
+			m.input.InsertString("\n")
+			m.historyIdx = len(m.history)
+			m.updateAutocomplete()
+			m.layout()
+			return m, nil
+		}
+		m.nativePaste.skipLF = false
 		// Trailing backslash continuation (`\` + Enter inserts a newline, matching niya).
 		if curLines := strings.Split(m.input.Value(), "\n"); m.input.Line() >= 0 && m.input.Line() < len(curLines) {
 			lineRunes := []rune(curLines[m.input.Line()])

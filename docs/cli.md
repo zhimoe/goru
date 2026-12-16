@@ -38,7 +38,7 @@
 
 `-p`、`run`、`exec` 只支持同步委派。`--json` 输出单个结果对象，`--output-format stream-json` 输出逐行事件。没有位置参数时从 stdin 读取，超过 2 MiB 拒绝。已有会话的单次 `--approval` 只作用于当前轮次，交互模式则保存设置。已保存的计划在退出前保持只读。
 
-用 `mote acp` 为编辑器提供 ACP 服务，用 `mote rpc` 启动双向 JSON-RPC 2.0 stdio 服务。嵌入示例见 [SDK](sdk.md)。
+用 `mote acp` 为编辑器提供 ACP 服务，用 `mote rpc` 启动双向 JSON-RPC 2.0 stdio 服务。`mote acp` 在 `initialize` 中声明 `promptCapabilities.image=true`，`session/prompt` 支持 `text` 与 `image` 内容块：图片需为 `image/*` MIME 类型和 base64 数据，单次最多 4 张、解码后合计不超过 20 MiB；无效块或超限返回 JSON-RPC 错误且不回显图片数据。嵌入示例见 [SDK](sdk.md)。
 
 ## 本地服务与宿主
 

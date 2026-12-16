@@ -34,6 +34,9 @@ type Store interface {
 	ListMessages(ctx context.Context, sessionID string) ([]protocol.Message, error)
 	// ListBranch returns messages from root to headID (or session.HeadEventID if headID == "").
 	ListBranch(ctx context.Context, sessionID string, headID string) ([]protocol.Message, error)
+	// SearchBranch returns up to limit messages on the active branch matching
+	// every whitespace-separated query term, newest first.
+	SearchBranch(ctx context.Context, sessionID, headID, query string, limit int) ([]protocol.Message, error)
 	SearchMessages(ctx context.Context, query string, limit int) ([]protocol.SearchHit, error)
 
 	// Content-addressed blobs & file snapshots for crash-safe rewind
@@ -104,4 +107,21 @@ func matchSnippet(query string, fields ...string) (string, bool) {
 		return string(runes[start:end]), true
 	}
 	return "", false
+}
+
+func searchTerms(query string) []string {
+	return strings.Fields(strings.ToLower(strings.TrimSpace(query)))
+}
+
+func matchesSearchTerms(msg protocol.Message, terms []string) bool {
+	if len(terms) == 0 {
+		return false
+	}
+	lower := strings.ToLower(msg.SearchText())
+	for _, term := range terms {
+		if !strings.Contains(lower, term) {
+			return false
+		}
+	}
+	return true
 }

@@ -71,3 +71,36 @@ func TestSearchAndExport(t *testing.T) {
 		t.Fatalf("traversal guard missing: %+v", m.entries[len(m.entries)-1])
 	}
 }
+
+func TestSearchMatchesToolOutputAndAllTerms(t *testing.T) {
+	m, rt := newTestModel(t, "fixture-key")
+	ctx := t.Context()
+	sess, err := rt.NewSession(ctx, "search-tool")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	msgs := []protocol.Message{
+		{ID: "t1", SessionID: sess.ID, Role: protocol.RoleUser, Content: "alpha beta", CreatedAt: now},
+		{ID: "t2", ParentID: "t1", SessionID: sess.ID, Role: protocol.RoleTool, ToolRes: &protocol.ToolResult{ToolCallID: "c1", Name: "run", Content: "needle in tool output"}, CreatedAt: now.Add(time.Second)},
+	}
+	for _, msg := range msgs {
+		if err := rt.Store.AppendMessage(ctx, msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.sessionID = sess.ID
+
+	m.cmdSearch("needle output")
+	if m.picker == nil || len(m.picker.items) != 1 || !strings.Contains(m.picker.items[0].label, "[tool]") {
+		t.Fatalf("tool output search picker = %+v", m.picker)
+	}
+	m.closePicker()
+	m.cmdSearch("alpha needle")
+	if m.picker != nil {
+		t.Fatal("search across messages returned hits")
+	}
+	if len(m.entries) == 0 || !strings.Contains(m.entries[len(m.entries)-1].text, "No matches") {
+		t.Fatalf("missing no-match notice: %+v", m.entries)
+	}
+}

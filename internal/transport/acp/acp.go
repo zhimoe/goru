@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json/v2"
 	"fmt"
 	"io"
@@ -17,6 +18,11 @@ import (
 	"github.com/zhimoe/mote/internal/core/runtime"
 	"github.com/zhimoe/mote/internal/protocol"
 	"github.com/zhimoe/mote/internal/version"
+)
+
+const (
+	maxACPPromptImages    = 4
+	maxACPPromptImageSize = 20 << 20
 )
 
 type rpcFrame struct {
@@ -160,7 +166,7 @@ func (s *Server) handle(ctx context.Context, req rpcFrame) {
 			"agentCapabilities": map[string]any{
 				"loadSession": true,
 				"promptCapabilities": map[string]any{
-					"image": false,
+					"image": true,
 				},
 			},
 		}, nil)
@@ -236,7 +242,15 @@ func (s *Server) handle(ctx context.Context, req rpcFrame) {
 
 	case "session/prompt":
 		sid := cmp.Or(str("sessionId"), str("session_id"))
-		promptText := extractACPPrompt(p["prompt"])
+		promptText, images, promptErr := parseACPPrompt(p["prompt"])
+		if promptErr != nil {
+			reply(nil, promptErr)
+			return
+		}
+		if strings.TrimSpace(promptText) == "" && len(images) == 0 {
+			reply(nil, fmt.Errorf("prompt is required"))
+			return
+		}
 		approvalHook := protocol.ApprovalHookFunc(func(aCtx context.Context, aReq protocol.ApprovalRequest) (protocol.ApprovalDecision, error) {
 			resp, err := s.callClient(aCtx, "session/request_permission", map[string]any{
 				"sessionId": sid,
@@ -270,8 +284,10 @@ func (s *Server) handle(ctx context.Context, req rpcFrame) {
 		})
 
 		trace, err := s.rt.RunTurn(ctx, engine.TurnInput{
-			SessionID: sid,
-			Prompt:    promptText, OutputSchema: engine.SchemaText(p["output_schema"]),
+			SessionID:    sid,
+			Prompt:       promptText,
+			Images:       images,
+			OutputSchema: engine.SchemaText(p["output_schema"]),
 			ApprovalHook: approvalHook,
 		}, func(ev protocol.Event) {
 			switch ev.Type {
@@ -350,25 +366,62 @@ func (s *Server) handle(ctx context.Context, req rpcFrame) {
 	}
 }
 
-func extractACPPrompt(v any) string {
+func parseACPPrompt(v any) (string, []protocol.ImageAttachment, error) {
 	switch val := v.(type) {
+	case nil:
+		return "", nil, nil
 	case string:
-		return val
+		return val, nil, nil
 	case []any:
-		var out string
-		for _, item := range val {
-			if m, ok := item.(map[string]any); ok {
+		var texts []string
+		var images []protocol.ImageAttachment
+		totalBytes := 0
+		for idx, item := range val {
+			m, ok := item.(map[string]any)
+			if !ok {
+				return "", nil, fmt.Errorf("prompt block %d must be an object", idx+1)
+			}
+			blockType, _ := m["type"].(string)
+			switch blockType {
+			case "", "text":
 				if t, _ := m["text"].(string); t != "" {
-					if out != "" {
-						out += "\n"
-					}
-					out += t
+					texts = append(texts, t)
 				}
+			case "image":
+				if len(images) >= maxACPPromptImages {
+					return "", nil, fmt.Errorf("at most %d images are supported", maxACPPromptImages)
+				}
+				mime, _ := m["mimeType"].(string)
+				if mime == "" {
+					mime, _ = m["mime_type"].(string)
+				}
+				if !strings.HasPrefix(mime, "image/") || len(mime) == len("image/") {
+					return "", nil, fmt.Errorf("image block requires an image/* mimeType")
+				}
+				data, _ := m["data"].(string)
+				data = strings.TrimSpace(data)
+				if data == "" {
+					return "", nil, fmt.Errorf("image block requires base64 data")
+				}
+				decoded, err := base64.StdEncoding.DecodeString(data)
+				if err != nil {
+					return "", nil, fmt.Errorf("image block has invalid base64 data")
+				}
+				totalBytes += len(decoded)
+				if totalBytes > maxACPPromptImageSize {
+					return "", nil, fmt.Errorf("image attachments exceed %d MiB", maxACPPromptImageSize>>20)
+				}
+				images = append(images, protocol.ImageAttachment{
+					MIMEType: mime,
+					Data:     base64.StdEncoding.EncodeToString(decoded),
+				})
+			default:
+				return "", nil, fmt.Errorf("unsupported ACP prompt content block type %q", blockType)
 			}
 		}
-		return out
+		return strings.Join(texts, "\n"), images, nil
 	default:
-		return fmt.Sprint(v)
+		return "", nil, fmt.Errorf("invalid ACP prompt")
 	}
 }
 

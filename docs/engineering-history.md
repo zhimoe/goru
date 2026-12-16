@@ -2,6 +2,12 @@
 
 这里保留原工程清单的编号、验证范围和测试入口。不同日期的结论以当时的版本为准。后续任务见[开发路线图](runtime-roadmap.md)。
 
+## C07 交互与平台（2026-12-16）
+
+- [x] ACP 图片能力协商。`initialize` 声明 `promptCapabilities.image=true`，`session/prompt` 解析 `text` 与 `image` 内容块（`mimeType`/`mime_type`）并传入 `RunTurn`；校验 `image/*`、base64、最多 4 张与解码后 20 MiB 总上限，拒绝 audio/resource 等未知块；错误信息不回显 base64。[ACP 回归](../internal/transport/acp/images_test.go)。
+- [x] 大会话搜索性能。新增 `protocol.Message.SearchText` 与 `Store.SearchBranch`；SQLite 为每条消息物化小写 `search_text` 并建立 `messages_search_fts`（FTS5 trigram，≥3 字符词项走索引，短词与混合词项用 `instr` 补充），递归 CTE 仅遍历活动分支并按新到旧返回、提前限制命中数；旧数据库迁移时回填 `search_text` 并重建索引。TUI `/search` 改用该接口并移除整段分支加载与 O(n·m) 片段查找。回归见[分支搜索](../internal/store/search_branch_test.go)（含旧库迁移、分支隔离、工具调用/结果/思考命中、大小写与短词）与[大会话测试](../internal/store/search_perf_test.go)；本机 Apple M1 Pro 基准（2000 条、约 4 MiB）稀有词约 6.8 ms/op、2 字符短词约 12.4 ms/op。
+- [ ] Windows 原生控制台粘贴与取消。已实现原生 conhost 多行粘贴检测（基于剪贴板前缀与按键间隔，匹配时把 Enter 作为换行插入并吞掉 CRLF 额外 LF）、信号形式 `Ctrl+C` 转为 TUI 取消键（TUI 上下文不再因 SIGINT 直接终止，保留 SIGTERM 退出）。回归见 [TUI 粘贴与取消测试](../internal/transport/tui/paste_test.go) 与 [CLI 参数测试](../internal/cli/tui_args_test.go)。本机为 macOS，尚未在真实 Windows CMD/conhost 完成人工复测。
+
 ## 本地 Agent 交付（2026-12-15）
 
 - [x] S01、S02、S05、S06。分组帮助与补全共用命令表，补齐 [CLI 帮助检查](../internal/cli/headless_args_test.go)。[终端回归测试](../internal/transport/tui/project_test.go)覆盖上下文压缩、工具过滤、未知窗口、项目指令预览、拒绝过期写入和只读模式。

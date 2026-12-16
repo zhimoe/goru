@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/zhimoe/mote/internal/protocol"
 	_ "modernc.org/sqlite"
@@ -45,6 +46,7 @@ CREATE TABLE IF NOT EXISTS messages (
 	tool_result_json TEXT NOT NULL DEFAULT '',
 	kind TEXT NOT NULL DEFAULT '',
 	metadata_json TEXT NOT NULL DEFAULT '',
+	search_text TEXT NOT NULL DEFAULT '',
 	created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, created_at);
@@ -188,6 +190,9 @@ func NewSQLite(dbPath string) (*SQLiteStore, error) {
 	}
 	if err := migrateSearch(db); err != nil {
 		return nil, errors.Join(fmt.Errorf("migrate search index: %w", err), db.Close())
+	}
+	if err := migrateBranchSearch(db); err != nil {
+		return nil, errors.Join(fmt.Errorf("migrate branch search index: %w", err), db.Close())
 	}
 	if err := migrateWorkspace(db); err != nil {
 		return nil, errors.Join(fmt.Errorf("migrate workspace: %w", err), db.Close())
@@ -509,10 +514,10 @@ func (s *SQLiteStore) AppendMessage(ctx context.Context, msg protocol.Message) (
 		}
 	}()
 	_, err = tx.ExecContext(ctx,
-		`INSERT INTO messages (id, parent_id, session_id, role, content, thinking, images_json, tool_calls_json, tool_result_json, kind, metadata_json, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO messages (id, parent_id, session_id, role, content, thinking, images_json, tool_calls_json, tool_result_json, kind, metadata_json, search_text, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		msg.ID, msg.ParentID, msg.SessionID, string(msg.Role), msg.Content, msg.Thinking,
-		imgJSON, tcJSON, trJSON, msg.Kind, metaJSON, ts,
+		imgJSON, tcJSON, trJSON, msg.Kind, metaJSON, strings.ToLower(msg.SearchText()), ts,
 	)
 	if err != nil {
 		return err
@@ -582,6 +587,98 @@ func (s *SQLiteStore) ListBranch(ctx context.Context, sessionID string, headID s
 		byID[m.ID] = m
 	}
 	return branch(sessionID, cur, byID)
+}
+
+// SearchBranch searches only the active branch, newest message first. Terms
+// of three or more runes are answered by the FTS5 trigram index; shorter
+// terms fall back to instr() over the materialized lowercase search_text.
+func (s *SQLiteStore) SearchBranch(ctx context.Context, sessionID, headID, query string, limit int) (out []protocol.Message, err error) {
+	terms := searchTerms(query)
+	if len(terms) == 0 {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	sess, err := s.GetSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	cur := cmp.Or(headID, sess.HeadEventID)
+	if cur == "" {
+		return nil, nil
+	}
+	var exists int
+	if err := s.db.QueryRowContext(ctx, `SELECT 1 FROM messages WHERE id = ? AND session_id = ?`, cur, sessionID).Scan(&exists); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("%w: %s at message %s", ErrInvalidBranch, sessionID, cur)
+		}
+		return nil, err
+	}
+	var ftsTerms, shortTerms []string
+	for _, term := range terms {
+		if utf8.RuneCountInString(term) >= 3 {
+			ftsTerms = append(ftsTerms, term)
+		} else {
+			shortTerms = append(shortTerms, term)
+		}
+	}
+	sqlQuery := `WITH RECURSIVE chain(id, parent_id, depth) AS (
+		SELECT id, parent_id, 0 FROM messages WHERE id = ? AND session_id = ?
+		UNION
+		SELECT m.id, m.parent_id, chain.depth + 1 FROM messages m JOIN chain ON m.id = chain.parent_id WHERE m.session_id = ?
+	)
+	SELECT m.id, m.role, m.content, m.thinking, m.tool_calls_json, m.tool_result_json, m.created_at
+	FROM chain c JOIN messages m ON m.id = c.id WHERE 1=1`
+	args := []any{cur, sessionID, sessionID}
+	if len(ftsTerms) > 0 {
+		parts := make([]string, 0, len(ftsTerms))
+		for _, term := range ftsTerms {
+			parts = append(parts, `"`+strings.ReplaceAll(term, `"`, `""`)+`"`)
+		}
+		sqlQuery += ` AND m.rowid IN (SELECT rowid FROM messages_search_fts WHERE messages_search_fts MATCH ?)`
+		args = append(args, strings.Join(parts, " AND "))
+	}
+	for _, term := range shortTerms {
+		sqlQuery += ` AND instr(m.search_text, ?) > 0`
+		args = append(args, term)
+	}
+	sqlQuery += ` ORDER BY c.depth ASC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, sqlQuery, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && err == nil {
+			err = closeErr
+		}
+	}()
+	for rows.Next() {
+		var id, role, content, thinking, tcJSON, trJSON, created string
+		if err := rows.Scan(&id, &role, &content, &thinking, &tcJSON, &trJSON, &created); err != nil {
+			return nil, err
+		}
+		msg := protocol.Message{ID: id, SessionID: sessionID, Role: protocol.Role(role), Content: content, Thinking: thinking}
+		msg.CreatedAt, err = time.Parse(time.RFC3339Nano, created)
+		if err != nil {
+			return nil, fmt.Errorf("parse message %s created_at: %w", id, err)
+		}
+		if tcJSON != "" {
+			if err := json.Unmarshal([]byte(tcJSON), &msg.ToolCalls); err != nil {
+				return nil, fmt.Errorf("decode message %s tool_calls: %w", id, err)
+			}
+		}
+		if trJSON != "" {
+			var tr protocol.ToolResult
+			if err := json.Unmarshal([]byte(trJSON), &tr); err != nil {
+				return nil, fmt.Errorf("decode message %s tool_result: %w", id, err)
+			}
+			msg.ToolRes = &tr
+		}
+		out = append(out, msg)
+	}
+	return out, rows.Err()
 }
 
 func (s *SQLiteStore) PutBlob(ctx context.Context, data []byte) (string, error) {
@@ -954,6 +1051,104 @@ INSERT INTO messages_fts(messages_fts) VALUES('rebuild');`); err != nil {
 		}
 	}
 	return tx.Commit()
+}
+
+func migrateBranchSearch(db *sql.DB) (err error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
+			err = errors.Join(err, rbErr)
+		}
+	}()
+	var hasColumn bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name='search_text')`).Scan(&hasColumn); err != nil {
+		return err
+	}
+	added := false
+	if !hasColumn {
+		if _, err := tx.Exec(`ALTER TABLE messages ADD COLUMN search_text TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+		added = true
+	}
+	if added {
+		rows, err := tx.Query(`SELECT rowid, content, thinking, tool_calls_json, tool_result_json FROM messages`)
+		if err != nil {
+			return err
+		}
+		type pendingUpdate struct {
+			rowid int64
+			text  string
+		}
+		var updates []pendingUpdate
+		for rows.Next() {
+			var rowid int64
+			var content, thinking, tcJSON, trJSON string
+			if scanErr := rows.Scan(&rowid, &content, &thinking, &tcJSON, &trJSON); scanErr != nil {
+				if closeErr := rows.Close(); closeErr != nil {
+					return errors.Join(scanErr, closeErr)
+				}
+				return scanErr
+			}
+			updates = append(updates, pendingUpdate{rowid: rowid, text: searchTextFromJSON(content, thinking, tcJSON, trJSON)})
+		}
+		if rowErr := rows.Err(); rowErr != nil {
+			if closeErr := rows.Close(); closeErr != nil {
+				return errors.Join(rowErr, closeErr)
+			}
+			return rowErr
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		for _, update := range updates {
+			if _, err := tx.Exec(`UPDATE messages SET search_text = ? WHERE rowid = ?`, update.text, update.rowid); err != nil {
+				return err
+			}
+		}
+	}
+	var hasFTS bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='messages_search_fts')`).Scan(&hasFTS); err != nil {
+		return err
+	}
+	if !hasFTS || added {
+		if _, err := tx.Exec(`
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_search_fts USING fts5(search_text, content='messages', tokenize='trigram');
+CREATE TRIGGER IF NOT EXISTS messages_search_fts_insert AFTER INSERT ON messages BEGIN
+	INSERT INTO messages_search_fts(rowid, search_text) VALUES(new.rowid, new.search_text);
+END;
+CREATE TRIGGER IF NOT EXISTS messages_search_fts_delete AFTER DELETE ON messages BEGIN
+	INSERT INTO messages_search_fts(messages_search_fts, rowid, search_text) VALUES('delete', old.rowid, old.search_text);
+END;
+CREATE TRIGGER IF NOT EXISTS messages_search_fts_update AFTER UPDATE OF search_text ON messages BEGIN
+	INSERT INTO messages_search_fts(messages_search_fts, rowid, search_text) VALUES('delete', old.rowid, old.search_text);
+	INSERT INTO messages_search_fts(rowid, search_text) VALUES(new.rowid, new.search_text);
+END;
+INSERT INTO messages_search_fts(messages_search_fts) VALUES('rebuild');`); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func searchTextFromJSON(content, thinking, tcJSON, trJSON string) string {
+	msg := protocol.Message{Content: content, Thinking: thinking}
+	if tcJSON != "" {
+		var calls []protocol.ToolCall
+		if err := json.Unmarshal([]byte(tcJSON), &calls); err == nil {
+			msg.ToolCalls = calls
+		}
+	}
+	if trJSON != "" {
+		var tr protocol.ToolResult
+		if err := json.Unmarshal([]byte(trJSON), &tr); err == nil {
+			msg.ToolRes = &tr
+		}
+	}
+	return strings.ToLower(msg.SearchText())
 }
 
 // SearchMessages searches message content and thinking within the active workspace.

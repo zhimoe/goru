@@ -202,6 +202,37 @@ func (m *MemoryStore) ListBranch(_ context.Context, sessionID string, headID str
 	return branch(sessionID, cur, m.messages)
 }
 
+func (m *MemoryStore) SearchBranch(_ context.Context, sessionID, headID, query string, limit int) ([]protocol.Message, error) {
+	terms := searchTerms(query)
+	if len(terms) == 0 {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	s, ok := m.sessions[sessionID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	cur := cmp.Or(headID, s.HeadEventID)
+	if cur == "" {
+		return nil, nil
+	}
+	msgs, err := branch(sessionID, cur, m.messages)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]protocol.Message, 0, min(limit, len(msgs)))
+	for i := len(msgs) - 1; i >= 0 && len(out) < limit; i-- {
+		if matchesSearchTerms(msgs[i], terms) {
+			out = append(out, msgs[i])
+		}
+	}
+	return out, nil
+}
+
 func (m *MemoryStore) SearchMessages(_ context.Context, q string, limit int) ([]protocol.SearchHit, error) {
 	q = strings.TrimSpace(q)
 	if q == "" {

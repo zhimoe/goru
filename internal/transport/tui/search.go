@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/zhimoe/mote/internal/protocol"
@@ -24,30 +25,15 @@ func (m *model) cmdSearch(arg string) {
 		m.appendError("Finish or cancel the current operation before searching")
 		return
 	}
-	msgs, err := m.rt.Store.ListBranch(m.ctx, m.sessionID, "")
+	msgs, err := m.rt.Store.SearchBranch(m.ctx, m.sessionID, "", query, 50)
 	if err != nil {
 		m.appendError(err.Error())
 		return
 	}
 	terms := strings.Fields(strings.ToLower(query))
-	var hits []searchHit
-	for i := len(msgs) - 1; i >= 0 && len(hits) < 50; i-- {
-		msg := msgs[i]
+	hits := make([]searchHit, 0, len(msgs))
+	for _, msg := range msgs {
 		text := searchableText(msg)
-		if text == "" {
-			continue
-		}
-		lower := strings.ToLower(text)
-		ok := true
-		for _, term := range terms {
-			if !strings.Contains(lower, term) {
-				ok = false
-				break
-			}
-		}
-		if !ok {
-			continue
-		}
 		hits = append(hits, searchHit{role: string(msg.Role), excerpt: searchExcerpt(text, terms), id: msg.ID})
 	}
 	if len(hits) == 0 {
@@ -70,54 +56,23 @@ func (m *model) cmdSearch(arg string) {
 }
 
 func searchableText(msg protocol.Message) string {
-	var b strings.Builder
-	b.WriteString(msg.Content)
-	b.WriteString("\n")
-	b.WriteString(msg.Thinking)
-	if msg.ToolRes != nil {
-		b.WriteString("\n")
-		b.WriteString(msg.ToolRes.Content)
-	}
-	for _, call := range msg.ToolCalls {
-		b.WriteString("\n")
-		b.WriteString(call.Name)
-		b.WriteString(" ")
-		b.WriteString(protocol.MarshalJSONString(call.Arguments))
-	}
-	return strings.TrimSpace(b.String())
+	return msg.SearchText()
 }
 
 func searchExcerpt(text string, terms []string) string {
 	runes := []rune(text)
 	idx := 0
 	if len(terms) > 0 {
-		lowerRunes := []rune(strings.ToLower(text))
-		needle := []rune(terms[0])
-		if pos := findRuneSubslice(lowerRunes, needle); pos >= 0 && pos < len(runes) {
-			idx = max(0, pos-60)
+		lower := strings.ToLower(text)
+		if pos := strings.Index(lower, terms[0]); pos >= 0 {
+			runePos := utf8.RuneCountInString(lower[:pos])
+			if runePos < len(runes) {
+				idx = max(0, runePos-60)
+			}
 		}
 	}
 	end := min(len(runes), idx+220)
 	return strings.TrimSpace(string(runes[idx:end]))
-}
-
-func findRuneSubslice(haystack, needle []rune) int {
-	if len(needle) == 0 || len(needle) > len(haystack) {
-		return -1
-	}
-	for i := 0; i <= len(haystack)-len(needle); i++ {
-		match := true
-		for j := range needle {
-			if haystack[i+j] != needle[j] {
-				match = false
-				break
-			}
-		}
-		if match {
-			return i
-		}
-	}
-	return -1
 }
 
 func (m *model) revealSearchHit(hit searchHit) {
