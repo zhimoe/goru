@@ -873,3 +873,36 @@ func TestToolOutputInvalidUTF8Sanitized(t *testing.T) {
 		t.Fatalf("unexpected sanitized tool output: %q", toolContent)
 	}
 }
+
+func TestOversizedErrorOutputIsSpilled(t *testing.T) {
+	eng, _ := newTestEngineWithSQLite(t, t.TempDir())
+	eng.registry.MustRegister(&tools.FuncTool{
+		ToolName: "loud_fail",
+		ToolDesc: "fails with oversized output",
+		Risk:     protocol.RiskRead,
+		ExecuteFn: func(context.Context, map[string]any) (string, error) {
+			return "", errors.New("FAIL-HEAD\n" + strings.Repeat("error line\n", 5000) + "FAIL-TAIL")
+		},
+	})
+	res, tr := eng.ExecuteToolGate(
+		t.Context(),
+		"s-spill-err",
+		"turn-1",
+		protocol.ToolCall{ID: "c1", Name: "loud_fail", Arguments: map[string]any{}},
+		false,
+		nil,
+		nil,
+	)
+	if !res.IsError || tr.Status != "error" {
+		t.Fatalf("expected error result, got res=%+v trace=%+v", res, tr)
+	}
+	if res.SpillPath == "" {
+		t.Fatalf("expected oversized error to spill to disk, got empty SpillPath (len=%d)", len(res.Content))
+	}
+	if len(res.Content) > 25*1024 {
+		t.Fatalf("expected truncated error preview, got %d bytes", len(res.Content))
+	}
+	if !strings.Contains(res.Content, "FAIL-HEAD") || !strings.Contains(res.Content, "FAIL-TAIL") || !strings.Contains(res.Content, "truncated") {
+		t.Fatalf("unexpected spilled error preview: %q", res.Content[:min(300, len(res.Content))])
+	}
+}

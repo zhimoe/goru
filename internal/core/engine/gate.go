@@ -241,9 +241,7 @@ func (e *Engine) ExecuteToolGate(
 			e.recordAudit(ctx, sessionID, turnID, "redaction", tc.Name, "redacted", tool.RiskLevel(), "scrubbed secret from tool output", nil)
 		}
 	}
-	if !res.IsError {
-		res.Content, res.SpillPath = tools.SpillOutput(e.cfg.DataDir, sessionID, res.Content)
-	}
+	res.Content, res.SpillPath = tools.SpillOutput(e.cfg.DataDir, sessionID, res.Content)
 	if res.Tainted && !res.IsError {
 		res.Content = security.FrameUntrusted(tc.Name, res.Content)
 	}

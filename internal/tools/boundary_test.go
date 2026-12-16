@@ -52,3 +52,26 @@ func TestSearchRelevance(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestSearchMultiToolQuery(t *testing.T) {
+	r := NewRegistry()
+	catalog := []*FuncTool{
+		{ToolName: "web_fetch", ToolDesc: "Fetch an HTTP/HTTPS web page"},
+		{ToolName: "web_search", ToolDesc: "Search the web using a provider"},
+		{ToolName: "git_log", ToolDesc: "Show recent git commits"},
+	}
+	if err := r.ReplaceExtensions(nil, catalog, true); err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithScope(t.Context(), "s", nil)
+	got := r.SearchAndActivate(ctx, "web_fetch web_search", 10)
+	if len(got) != 2 {
+		t.Fatalf("expected 2 matches for multi-tool query, got %d: %+v", len(got), got)
+	}
+	if got[0].Name != "web_fetch" || got[1].Name != "web_search" {
+		t.Fatalf("unexpected matches: %+v", got)
+	}
+	if empty := r.SearchAndActivate(ctx, "   ", 10); len(empty) != 0 {
+		t.Fatalf("whitespace query should return 0 matches, got %+v", empty)
+	}
+}

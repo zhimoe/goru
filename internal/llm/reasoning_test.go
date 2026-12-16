@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/zhimoe/mote/internal/config"
+	"github.com/zhimoe/mote/internal/protocol"
 )
 
 func reasoningServer(t *testing.T, bodies *[]string) *httptest.Server {
@@ -84,5 +86,82 @@ func TestOpenAIReasoningPayload(t *testing.T) {
 	callProvider(t, config.ProviderOpenAI, "gpt-4.1", "high", &bodies)
 	if body := bodies[0]; strings.Contains(body, `"reasoning_effort"`) {
 		t.Fatalf("gpt-4.1 payload = %s", body)
+	}
+}
+
+func TestDeepSeekReasoningContentReplayScope(t *testing.T) {
+	var bodies []string
+	srv := reasoningServer(t, &bodies)
+	defer srv.Close()
+
+	p, err := NewProvider(config.ProviderProfile{
+		Provider:        config.ProviderDeepSeek,
+		BaseURL:         srv.URL,
+		Model:           "deepseek-flash",
+		ReasoningEffort: "high",
+	}, "key", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = p.Stream(t.Context(), Request{
+		Model:           "deepseek-flash",
+		ReasoningEffort: "high",
+		Messages: []protocol.Message{
+			{Role: protocol.RoleUser, Content: "turn 1"},
+			{Role: protocol.RoleAssistant, Content: "answer 1", Thinking: "old thinking"},
+			{Role: protocol.RoleUser, Content: "turn 2"},
+			{Role: protocol.RoleAssistant, Thinking: "step 1 thinking", ToolCalls: []protocol.ToolCall{{ID: "c1", Name: "read_file", Arguments: map[string]any{"path": "a.go"}}}},
+			{Role: protocol.RoleTool, ToolRes: &protocol.ToolResult{ToolCallID: "c1", Name: "read_file", Content: "package a"}},
+			{Role: protocol.RoleAssistant, Thinking: "", ToolCalls: []protocol.ToolCall{{ID: "c2", Name: "grep", Arguments: map[string]any{"pattern": "foo"}}}},
+			{Role: protocol.RoleTool, ToolRes: &protocol.ToolResult{ToolCallID: "c2", Name: "grep", Content: "(no matches)"}},
+		},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload struct {
+		Messages []map[string]any `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(bodies[0]), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Messages) != 7 {
+		t.Fatalf("expected 7 messages, got %d", len(payload.Messages))
+	}
+	// Earlier user turn assistant message must omit reasoning_content.
+	if _, has := payload.Messages[1]["reasoning_content"]; has {
+		t.Fatalf("earlier turn assistant should omit reasoning_content: %+v", payload.Messages[1])
+	}
+	// Current turn assistant messages must preserve reasoning_content (including empty string).
+	if got := payload.Messages[3]["reasoning_content"]; got != "step 1 thinking" {
+		t.Fatalf("current turn step 1 reasoning_content = %v, want %q", got, "step 1 thinking")
+	}
+	if got, ok := payload.Messages[5]["reasoning_content"]; !ok || got != "" {
+		t.Fatalf("current turn step 2 reasoning_content = (%v, %v), want empty string", got, ok)
+	}
+
+	// Non-DeepSeek providers must never send reasoning_content.
+	bodies = nil
+	oai, err := NewProvider(config.ProviderProfile{
+		Provider: config.ProviderOpenAI,
+		BaseURL:  srv.URL,
+		Model:    "gpt-4.1",
+	}, "key", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = oai.Stream(t.Context(), Request{
+		Model: "gpt-4.1",
+		Messages: []protocol.Message{
+			{Role: protocol.RoleUser, Content: "turn 1"},
+			{Role: protocol.RoleAssistant, Thinking: "should omit", ToolCalls: []protocol.ToolCall{{ID: "c1", Name: "read_file", Arguments: map[string]any{"path": "a.go"}}}},
+			{Role: protocol.RoleTool, ToolRes: &protocol.ToolResult{ToolCallID: "c1", Name: "read_file", Content: "ok"}},
+		},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(bodies[0], "reasoning_content") {
+		t.Fatalf("openai payload must not contain reasoning_content: %s", bodies[0])
 	}
 }

@@ -24,10 +24,16 @@ import (
 
 const maxGrepFileBytes = 16 << 20
 
-func compileSearchMatcher(pat string) (func([]byte) bool, error) {
-	if re, err := regexp.Compile(pat); err == nil {
+func compileSearchMatcher(pat string, ignoreCase bool) (func([]byte) bool, error) {
+	goPat := pat
+	opts := regexp2.None
+	if ignoreCase {
+		goPat = "(?i)" + pat
+		opts = regexp2.IgnoreCase
+	}
+	if re, err := regexp.Compile(goPat); err == nil {
 		return re.Match, nil
-	} else if re2, err2 := regexp2.Compile(pat, regexp2.None); err2 == nil {
+	} else if re2, err2 := regexp2.Compile(pat, opts); err2 == nil {
 		re2.MatchTimeout = 200 * time.Millisecond
 		return func(line []byte) bool {
 			matched, _ := re2.MatchString(string(line))
@@ -36,6 +42,20 @@ func compileSearchMatcher(pat string) (func([]byte) bool, error) {
 	} else {
 		return nil, err
 	}
+}
+
+func matchGrepGlob(globPat, path string) bool {
+	if globPat == "" {
+		return true
+	}
+	clean := filepath.ToSlash(path)
+	clean = strings.TrimPrefix(clean, "./")
+	if !strings.Contains(globPat, "/") {
+		matched, err := doublestar.PathMatch(globPat, filepath.Base(clean))
+		return err == nil && matched
+	}
+	matched, err := doublestar.PathMatch(globPat, clean)
+	return err == nil && matched
 }
 
 // RegisterSearch registers glob and grep tools.
@@ -92,12 +112,16 @@ func RegisterSearch(reg *tools.Registry, ws string) {
 
 	reg.MustRegister(&tools.FuncTool{
 		ToolName: "grep",
-		ToolDesc: "Search file contents with a regular expression (uses ripgrep when available).",
+		ToolDesc: "Search file contents with a regular expression (uses ripgrep when available). Supports optional path, glob filter, ignore_case, context lines, and match limit.",
 		ToolParams: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"pattern": map[string]any{"type": "string", "description": "Regex pattern to search for"},
-				"path":    map[string]any{"type": "string", "description": "File or directory path (default workspace)"},
+				"pattern":     map[string]any{"type": "string", "description": "Regex pattern to search for"},
+				"path":        map[string]any{"type": "string", "description": "File or directory path (default workspace)"},
+				"glob":        map[string]any{"type": "string", "description": "Optional file glob filter, e.g. *.go or src/**/*.ts"},
+				"ignore_case": map[string]any{"type": "boolean", "description": "Case-insensitive matching (default false)"},
+				"context":     map[string]any{"type": "integer", "description": "Context lines before and after each match (default 0)"},
+				"limit":       map[string]any{"type": "integer", "description": "Maximum matching lines to return (default 200)"},
 			},
 			"required": []string{"pattern"},
 		},
@@ -112,21 +136,36 @@ func RegisterSearch(reg *tools.Registry, ws string) {
 			if err != nil {
 				return "", err
 			}
+			globPat := strings.TrimSpace(strings.ReplaceAll(stringArg(args, "glob"), "\\", "/"))
+			globPat = strings.TrimPrefix(globPat, "./")
+			if globPat != "" {
+				if _, err := doublestar.PathMatch(globPat, "a"); err != nil {
+					return "", fmt.Errorf("invalid glob %q: %w", globPat, err)
+				}
+			}
+			ignoreCase, _ := args["ignore_case"].(bool)
+			ctxLines := min(20, max(0, intArg(args, "context", 0)))
+			limit := min(500, max(1, intArg(args, "limit", 200)))
+
 			root, err := os.OpenRoot(ws)
 			if err != nil {
 				return "", err
 			}
 			defer closeRoot(root)
-			matchLine, err := compileSearchMatcher(pat)
+			matchLine, err := compileSearchMatcher(pat, ignoreCase)
 			if err != nil {
 				return "", err
 			}
 			var b strings.Builder
 			hits := 0
+			truncated := false
 			explicitFile := false
 			visit := func(path string) error {
 				if err := ctx.Err(); err != nil {
 					return err
+				}
+				if !explicitFile && !matchGrepGlob(globPat, path) {
+					return nil
 				}
 				info, err := root.Lstat(path)
 				if err != nil {
@@ -156,13 +195,55 @@ func RegisterSearch(reg *tools.Registry, ws string) {
 				}
 				sc := bufio.NewScanner(io.MultiReader(bytes.NewReader(probe[:n]), f))
 				sc.Buffer(nil, (2<<20)+1)
+				if ctxLines == 0 {
+					for line := 1; sc.Scan(); line++ {
+						if matchLine(sc.Bytes()) {
+							if hits >= limit || b.Len() >= 1<<20 {
+								truncated = true
+								return fs.SkipAll
+							}
+							fmt.Fprintf(&b, "%s:%d:%s\n", path, line, strings.ToValidUTF8(sc.Text(), "\uFFFD"))
+							hits++
+						}
+					}
+					return sc.Err()
+				}
+
+				type numberedLine struct {
+					num  int
+					text string
+				}
+				var before []numberedLine
+				lastPrinted := 0
+				afterRemain := 0
 				for line := 1; sc.Scan(); line++ {
-					if matchLine(sc.Bytes()) {
-						fmt.Fprintf(&b, "%s:%d:%s\n", path, line, strings.ToValidUTF8(sc.Text(), "\uFFFD"))
-						hits++
-						if hits >= 200 || b.Len() >= 1<<20 {
+					raw := sc.Bytes()
+					text := strings.ToValidUTF8(string(raw), "\uFFFD")
+					if matchLine(raw) {
+						if hits >= limit || b.Len() >= 1<<20 {
+							truncated = true
 							return fs.SkipAll
 						}
+						for _, prev := range before {
+							if prev.num > lastPrinted {
+								fmt.Fprintf(&b, "%s-%d-%s\n", path, prev.num, prev.text)
+								lastPrinted = prev.num
+							}
+						}
+						fmt.Fprintf(&b, "%s:%d:%s\n", path, line, text)
+						lastPrinted = line
+						hits++
+						afterRemain = ctxLines
+					} else if afterRemain > 0 {
+						if line > lastPrinted {
+							fmt.Fprintf(&b, "%s-%d-%s\n", path, line, text)
+							lastPrinted = line
+						}
+						afterRemain--
+					}
+					before = append(before, numberedLine{num: line, text: text})
+					if len(before) > ctxLines {
+						before = before[1:]
 					}
 				}
 				return sc.Err()
@@ -175,13 +256,16 @@ func RegisterSearch(reg *tools.Registry, ws string) {
 				explicitFile = true
 				err = visit(target)
 			} else {
-				err = walkSearch(ctx, root, target, visit)
+				err = walkSearch(ctx, ws, root, target, visit)
 			}
-			if err != nil && err != fs.SkipAll {
+			if err != nil && !errors.Is(err, fs.SkipAll) {
 				return "", err
 			}
 			if b.Len() == 0 {
 				return "(no matches)", nil
+			}
+			if truncated {
+				fmt.Fprintf(&b, "... (truncated at %d matches; narrow with path, glob, or limit)\n", hits)
 			}
 			return b.String(), nil
 		},
@@ -195,48 +279,59 @@ func stringArg(args map[string]any, key string) string {
 
 // Let ripgrep apply repository ignore rules, but never let an external process
 // open a user-selected filename for reading. Content always goes through Root.
-func walkSearch(ctx context.Context, root *os.Root, target string, visit func(string) error) error {
-	if rg, err := exec.LookPath("rg"); err == nil && target == "." {
-		cmd := exec.CommandContext(ctx, rg, "--no-config", "--files", "--null")
-		cmd.Dir = root.Name()
-		out, err := cmd.StdoutPipe()
-		if err != nil {
-			return err
-		}
-		if err := cmd.Start(); err != nil {
-			return err
-		}
-		reader := bufio.NewReader(out)
-		var scanErr error
-		for {
-			name, err := reader.ReadString(0)
-			if err == io.EOF {
-				break
+func walkSearch(ctx context.Context, ws string, root *os.Root, target string, visit func(string) error) error {
+	if rg, err := exec.LookPath("rg"); err == nil {
+		evalRoot, err1 := filepath.EvalSymlinks(ws)
+		evalTarget, err2 := filepath.EvalSymlinks(filepath.Join(ws, target))
+		if err1 == nil && err2 == nil {
+			if _, relErr := workspace.Relative(evalRoot, evalTarget); relErr == nil {
+				cmd := exec.CommandContext(ctx, rg, "--no-config", "--files", "--null")
+				cmd.Dir = evalTarget
+				out, err := cmd.StdoutPipe()
+				if err != nil {
+					return err
+				}
+				if err := cmd.Start(); err != nil {
+					return err
+				}
+				reader := bufio.NewReader(out)
+				var scanErr error
+				for {
+					name, err := reader.ReadString(0)
+					if err == io.EOF {
+						break
+					}
+					if err != nil {
+						scanErr = err
+						break
+					}
+					relName := strings.TrimSuffix(name, "\x00")
+					if target != "." {
+						relName = filepath.Join(target, relName)
+					}
+					if scanErr = visit(relName); scanErr != nil {
+						break
+					}
+				}
+				if scanErr != nil {
+					_ = cmd.Process.Kill()
+				}
+				err = cmd.Wait()
+				if scanErr != nil {
+					return scanErr
+				}
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 {
+					return nil
+				}
+				return err
 			}
-			if err != nil {
-				scanErr = err
-				break
-			}
-			if scanErr = visit(strings.TrimSuffix(name, "\x00")); scanErr != nil {
-				break
-			}
 		}
-		if scanErr != nil {
-			_ = cmd.Process.Kill()
-		}
-		err = cmd.Wait()
-		if scanErr != nil {
-			return scanErr
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 {
-			return nil
-		}
-		return err
 	}
-	return fs.WalkDir(root.FS(), filepath.ToSlash(target), func(p string, d fs.DirEntry, err error) error {
+	targetSlash := filepath.ToSlash(target)
+	return fs.WalkDir(root.FS(), targetSlash, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -244,9 +339,11 @@ func walkSearch(ctx context.Context, root *os.Root, target string, visit func(st
 			return ctx.Err()
 		}
 		if d.IsDir() {
-			switch d.Name() {
-			case ".git", "node_modules", "vendor":
-				return fs.SkipDir
+			if p != targetSlash {
+				switch d.Name() {
+				case ".git", "node_modules", "vendor", ".venv", "venv", "__pycache__", ".eval-cache", "dist", "build", "target":
+					return fs.SkipDir
+				}
 			}
 			return nil
 		}

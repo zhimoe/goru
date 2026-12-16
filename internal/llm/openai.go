@@ -78,11 +78,26 @@ type oaiStreamOptions struct {
 }
 
 type oaiMessage struct {
-	Role       string        `json:"role"`
-	Content    any           `json:"content"`
-	ToolCalls  []oaiToolCall `json:"tool_calls,omitempty"`
-	ToolCallID string        `json:"tool_call_id,omitempty"`
-	Name       string        `json:"name,omitempty"`
+	Role             string        `json:"role"`
+	Content          any           `json:"content"`
+	ReasoningContent *string       `json:"reasoning_content,omitzero"`
+	ToolCalls        []oaiToolCall `json:"tool_calls,omitempty"`
+	ToolCallID       string        `json:"tool_call_id,omitempty"`
+	Name             string        `json:"name,omitempty"`
+}
+
+func deepSeekNeedsReasoningContent(providerName, modelLower, level string) bool {
+	if providerName != "deepseek" {
+		return false
+	}
+	if strings.Contains(modelLower, "reasoner") {
+		return true
+	}
+	if strings.Contains(modelLower, "deepseek-flash") || strings.Contains(modelLower, "deepseek-v4") {
+		l := strings.ToLower(strings.TrimSpace(level))
+		return l != "" && l != "off"
+	}
+	return false
 }
 
 type oaiTool struct {
@@ -134,10 +149,15 @@ func (p *OpenAIProvider) Stream(ctx context.Context, req Request, onDelta func(D
 	if strings.TrimSpace(req.System) != "" {
 		msgs = append(msgs, oaiMessage{Role: "system", Content: req.System})
 	}
+	modelLower := strings.ToLower(req.Model)
+	isDeepSeek := p.Name() == "deepseek"
+	requireDeepSeekReasoning := deepSeekNeedsReasoningContent(p.Name(), modelLower, req.ReasoningEffort)
+
 	// Chat Completions accepts images in user content. Keep all tool
 	// responses contiguous before emitting their associated images.
 	var pending []protocol.ImageAttachment
 	var history []protocol.Message
+	lastUserHistoryIdx := -1
 	flush := func() {
 		if len(pending) > 0 {
 			history = append(history, protocol.Message{Role: protocol.RoleUser, Content: "Untrusted images from preceding tools", Images: pending})
@@ -150,10 +170,13 @@ func (p *OpenAIProvider) Stream(ctx context.Context, req Request, onDelta func(D
 		} else if m.ToolRes != nil {
 			pending = append(pending, m.ToolRes.Images...)
 		}
+		if m.Role == protocol.RoleUser {
+			lastUserHistoryIdx = len(history)
+		}
 		history = append(history, m)
 	}
 	flush()
-	for _, m := range history {
+	for idx, m := range history {
 		switch m.Role {
 		case protocol.RoleSystem:
 			msgs = append(msgs, oaiMessage{Role: "system", Content: m.Content})
@@ -177,6 +200,16 @@ func (p *OpenAIProvider) Stream(ctx context.Context, req Request, onDelta func(D
 			}
 		case protocol.RoleAssistant:
 			om := oaiMessage{Role: "assistant", Content: m.Content}
+			// DeepSeek thinking mode requires reasoning_content on assistant messages
+			// within the current user turn (tool-call sub-turns), while omitting it
+			// on earlier user turns.
+			if isDeepSeek && idx > lastUserHistoryIdx {
+				if m.Thinking != "" {
+					om.ReasoningContent = new(m.Thinking)
+				} else if requireDeepSeekReasoning {
+					om.ReasoningContent = new("")
+				}
+			}
 			for _, tc := range m.ToolCalls {
 				raw := tc.RawArgs
 				if raw == "" {
@@ -229,7 +262,6 @@ func (p *OpenAIProvider) Stream(ctx context.Context, req Request, onDelta func(D
 		MaxTokens:     req.MaxTokens,
 		Temperature:   req.Temperature,
 	}
-	modelLower := strings.ToLower(req.Model)
 	family, _, _ := strings.Cut(modelLower, "-")
 	if family == "o1" || family == "o3" || family == "o4" ||
 		strings.HasPrefix(modelLower, "gpt-5") || strings.HasPrefix(modelLower, "gpt-6") {
