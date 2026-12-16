@@ -354,6 +354,32 @@ func (s *SQLiteStore) ListSessions(ctx context.Context, limit int) (out []protoc
 	return out, rows.Err()
 }
 
+func (s *SQLiteStore) FirstUserMessage(ctx context.Context, sessionID string) (string, error) {
+	if err := s.checkOwner(ctx, sessionID); err != nil {
+		return "", err
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT content FROM messages
+		 WHERE session_id = ? AND role = ? AND kind != 'steer' AND content != ''
+		 ORDER BY created_at ASC, rowid ASC`,
+		sessionID, string(protocol.RoleUser),
+	)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var content string
+		if err := rows.Scan(&content); err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(content) != "" {
+			return content, nil
+		}
+	}
+	return "", rows.Err()
+}
+
 func (s *SQLiteStore) UpdateSession(ctx context.Context, sess protocol.Session) error {
 	if s.workspace != "" && !sameWorkspace(sess.Workspace, s.workspace) {
 		return ErrNotFound

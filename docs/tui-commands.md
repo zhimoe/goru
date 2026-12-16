@@ -41,7 +41,7 @@
 | `/session` | 当前 session 的 ID、标题、时间、消息数、usage。 |
 | `/name <title>` | 重命名当前 session。 |
 | `/new` | 新建 session；不删除旧 session。 |
-| `/resume [id]` | 打开最近 session picker，或直接恢复指定 ID。 |
+| `/resume [id]` | 打开最近 session picker（优先显示自定义标题，占位标题则显示首条用户消息前缀，并附带目录、更新时间与完整 session ID），或直接恢复指定 ID；恢复后历史消息会重建到 TUI transcript。 |
 | `/changes [id]` | 列出当前分支每个文件的最新快照，传完整 ID 查看编号代码块。 |
 | `/changes reject <id> [编号…]` | 撤销快照中的选定代码块，省略编号撤销整个文件的这次改动。 |
 | `/rewind [message-id]` | 选择/指定消息，恢复文件快照并把 branch 移到该消息；plan mode 下禁用。 |

@@ -20,6 +20,30 @@ import (
 	"github.com/zhimoe/mote/internal/tools"
 )
 
+// deriveSessionTitle condenses the first prompt into a short single-line title.
+func deriveSessionTitle(prompt string) string {
+	flat := strings.Join(strings.Fields(prompt), " ")
+	if flat == "" {
+		return ""
+	}
+	const maxRunes = 60
+	runes := []rune(flat)
+	if len(runes) <= maxRunes {
+		return flat
+	}
+	return strings.TrimSpace(string(runes[:maxRunes])) + "…"
+}
+
+// isGenericSessionTitle reports whether title is a placeholder assigned before
+// any user prompt was available.
+func isGenericSessionTitle(title string) bool {
+	switch strings.ToLower(strings.TrimSpace(title)) {
+	case "", "cli session", "new session", "new chat", "untitled", "(untitled)":
+		return true
+	}
+	return false
+}
+
 // RunTurn executes a full streaming agent turn (LLM calls + tool execution + compaction + tracing).
 func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.Event)) (protocol.TurnTrace, error) {
 	e.mu.RLock()
@@ -86,10 +110,7 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 		e.activeMu.Unlock()
 	}()
 
-	title := in.Prompt
-	if len(title) > 60 {
-		title = strings.ToValidUTF8(title[:60], "") + "..."
-	}
+	title := deriveSessionTitle(in.Prompt)
 	turnID := in.TurnID
 	if turnID == "" {
 		turnID = uuid.New().String()
@@ -112,6 +133,14 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 			return e.finishTurn(turnCtx, trace, nil, err)
 		}
 		return protocol.TurnTrace{SessionID: sessID}, err
+	}
+	// Sessions created before their first prompt (by the TUI, desktop host, or
+	// SDK) start with a generic title. Derive a readable one from the first
+	// user message instead of waiting for an external title request.
+	if isGenericSessionTitle(sess.Title) && strings.TrimSpace(sess.HeadEventID) == "" && title != "" && title != sess.Title {
+		sess.Title = title
+		sess.UpdatedAt = time.Now().UTC()
+		_ = e.store.UpdateSession(turnCtx, sess)
 	}
 	send := func(evType protocol.EventType, payload map[string]any) {
 		if emit == nil {

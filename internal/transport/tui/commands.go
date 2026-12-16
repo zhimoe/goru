@@ -27,6 +27,39 @@ func sessionTitle(title string) string {
 	return title
 }
 
+const resumePreviewCells = 60
+
+func sessionPromptPreview(text string) string {
+	clean := oneLine(sanitizeOutput(text))
+	if clean == "" {
+		return ""
+	}
+	return truncateCells(clean, resumePreviewCells)
+}
+
+func isGenericSessionTitle(title string) bool {
+	switch strings.ToLower(strings.TrimSpace(title)) {
+	case "", "cli session", "new session", "new chat", "untitled", "(untitled)":
+		return true
+	}
+	return false
+}
+
+// resumeSessionTitle shows the user's title when one was set, otherwise the
+// first user prompt so sessions created with a placeholder title stay legible.
+func (m *model) resumeSessionTitle(sess protocol.Session) string {
+	title := oneLine(sanitizeOutput(sess.Title))
+	if title != "" && !isGenericSessionTitle(title) {
+		return title
+	}
+	if msg, err := m.rt.Store.FirstUserMessage(m.ctx, sess.ID); err == nil {
+		if preview := sessionPromptPreview(msg); preview != "" {
+			return preview
+		}
+	}
+	return sessionTitle(title)
+}
+
 func (m *model) cmdStatus() {
 	d := m.rt.Doctor()
 	provider, modelName := m.rt.Engine.SessionModel(m.sessionID)
@@ -135,9 +168,14 @@ func (m *model) cmdResume(arg string) {
 		if sess.Workspace != m.rt.Config.Workspace {
 			continue
 		}
+		meta := []string{}
+		if dir := shortenPath(sess.Workspace, 24); dir != "" {
+			meta = append(meta, dir)
+		}
+		meta = append(meta, sess.UpdatedAt.Local().Format("2006-01-02 15:04"), sess.ID)
 		items = append(items, pickerItem{
-			label: fmt.Sprintf("%s  %s", shortID(sess.ID), sessionTitle(sess.Title)),
-			desc:  fmt.Sprintf("%s · %s/%s · %s", sess.UpdatedAt.Local().Format("01-02 15:04"), sess.Provider, sess.Model, shortID(sess.ID)),
+			label: m.resumeSessionTitle(sess),
+			meta:  strings.Join(meta, " · "),
 			value: sess.ID,
 		})
 	}
@@ -159,7 +197,7 @@ func (m *model) loadSessionByID(id string) {
 		return
 	}
 	m.applySession(sess, msgs)
-	m.appendNotice("Resumed session " + shortID(sess.ID) + " · " + sessionTitle(sess.Title))
+	m.appendNotice("Resumed session " + shortID(sess.ID) + " · " + m.resumeSessionTitle(sess))
 }
 
 func (m *model) cmdRewind(arg string) {

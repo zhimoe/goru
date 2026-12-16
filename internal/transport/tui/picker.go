@@ -11,6 +11,7 @@ import (
 type pickerItem struct {
 	label string
 	desc  string
+	meta  string // optional second line, e.g. resume metadata
 	value any
 }
 
@@ -42,7 +43,7 @@ func (m *model) filteredPickerItems() []pickerItem {
 	q := strings.ToLower(strings.TrimSpace(p.filter))
 	out := make([]pickerItem, 0, len(p.items))
 	for _, item := range p.items {
-		if strings.Contains(strings.ToLower(item.label+" "+item.desc), q) {
+		if strings.Contains(strings.ToLower(item.label+" "+item.desc+" "+item.meta), q) {
 			out = append(out, item)
 		}
 	}
@@ -122,6 +123,7 @@ func (m *model) pickerView(width, height int) string {
 	}
 	panelWidth := min(max(40, width-8), 96)
 	panelHeight := min(max(8, height-4), 28)
+	contentWidth := max(20, panelWidth-6) // box border (2) + horizontal padding (4)
 	items := m.filteredPickerItems()
 	p.index = min(max(0, p.index), max(0, len(items)-1))
 
@@ -136,28 +138,63 @@ func (m *model) pickerView(width, height int) string {
 	lines = append(lines, "  "+dimStyle.Render("Filter: ")+textStyle.Render(filter))
 	lines = append(lines, "")
 
-	visible := max(3, panelHeight-6)
-	start := 0
-	if p.index >= visible {
-		start = p.index - visible + 1
+	itemRows := func(item pickerItem) int {
+		if item.meta != "" {
+			return 2
+		}
+		return 1
 	}
-	end := min(len(items), start+visible)
+	budget := max(3, panelHeight-6)
+	start := 0
+	if p.index > 0 {
+		used := 0
+		start = p.index
+		for i := p.index; i >= 0; i-- {
+			h := itemRows(items[i])
+			if used+h > budget && i != p.index {
+				break
+			}
+			used += h
+			start = i
+		}
+	}
+	end := start
+	for used := 0; end < len(items); end++ {
+		h := itemRows(items[end])
+		if used+h > budget && end > p.index {
+			break
+		}
+		used += h
+	}
 	for i := start; i < end; i++ {
 		item := items[i]
+		selected := i == p.index
 		marker := "  "
-		if i == p.index {
+		if selected {
 			marker = "▸ "
 		}
-		label := truncateCells(item.label, max(10, panelWidth-6))
+		if item.meta != "" {
+			titleRow := marker + truncateCells(item.label, max(10, contentWidth-2))
+			metaRow := "  " + truncateCells(item.meta, max(10, contentWidth-2))
+			if selected {
+				lines = append(lines, selectedRowStyle.Render(padCells(titleRow, contentWidth)))
+				lines = append(lines, selectedRowStyle.Render(padCells(metaRow, contentWidth)))
+			} else {
+				lines = append(lines, textStyle.Render(titleRow))
+				lines = append(lines, mutedStyle.Render(metaRow))
+			}
+			continue
+		}
+		label := truncateCells(item.label, max(10, contentWidth-2))
 		row := marker + label
 		if item.desc != "" {
-			room := panelWidth - lipgloss.Width(row) - 3
+			room := contentWidth - lipgloss.Width(row) - 2
 			if room > 8 {
 				row += "  " + truncateCells(item.desc, room)
 			}
 		}
-		if i == p.index {
-			lines = append(lines, selectedRowStyle.Render(padCells(row, panelWidth)))
+		if selected {
+			lines = append(lines, selectedRowStyle.Render(padCells(row, contentWidth)))
 		} else {
 			lines = append(lines, mutedStyle.Render(row))
 		}

@@ -23,6 +23,8 @@ type Store interface {
 	CreateSession(ctx context.Context, s protocol.Session) error
 	GetSession(ctx context.Context, id string) (protocol.Session, error)
 	ListSessions(ctx context.Context, limit int) ([]protocol.Session, error)
+	// FirstUserMessage returns the first non-steer user prompt content for a session.
+	FirstUserMessage(ctx context.Context, sessionID string) (string, error)
 	UpdateSession(ctx context.Context, s protocol.Session) error
 	UpdateSessionMode(ctx context.Context, workspace, id, mode string) error
 	UpdateSessionSettings(ctx context.Context, workspace, id, provider, model string, settings protocol.SessionSettings) error

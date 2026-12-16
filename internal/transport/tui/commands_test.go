@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	xansi "github.com/charmbracelet/x/ansi"
+
 	"github.com/zhimoe/mote/internal/protocol"
 )
 
@@ -188,5 +190,110 @@ func TestAgentStatusRequiresTerminalTrace(t *testing.T) {
 		if got := m.agentInfo(child).Status; got != tc.want {
 			t.Fatalf("status %q want %q", got, tc.want)
 		}
+	}
+}
+
+func TestResumePickerShowsPromptPreviewAndMetadata(t *testing.T) {
+	m, rt := newTestModel(t, "fixture-key")
+	ctx := t.Context()
+	generic, err := rt.NewSession(ctx, "CLI Session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := rt.Store.AppendMessage(ctx, protocol.Message{
+		ID: "u1", SessionID: generic.ID, Role: protocol.RoleUser,
+		Content: "修复 resume 候选列表没有用户输入的问题\n第二行", CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Store.AppendMessage(ctx, protocol.Message{
+		ID: "a1", ParentID: "u1", SessionID: generic.ID, Role: protocol.RoleAssistant,
+		Content: "done", CreatedAt: now.Add(time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	named, err := rt.NewSession(ctx, "Custom titled session")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m.cmdResume("")
+	if m.picker == nil || len(m.picker.items) < 2 {
+		t.Fatalf("resume picker = %+v", m.picker)
+	}
+	itemIndex := func(id string) int {
+		for i, item := range m.picker.items {
+			if item.value == id {
+				return i
+			}
+		}
+		return -1
+	}
+	idx := itemIndex(generic.ID)
+	if idx < 0 {
+		t.Fatalf("generic session missing from picker: %+v", m.picker.items)
+	}
+	item := m.picker.items[idx]
+	if !strings.Contains(item.label, "修复 resume 候选列表") || strings.Contains(item.label, "CLI Session") {
+		t.Fatalf("placeholder title was not replaced by prompt preview: %+v", item)
+	}
+	for _, want := range []string{shortenPath(rt.Config.Workspace, 24), generic.ID, now.Local().Format("2006-01-02")} {
+		if !strings.Contains(item.meta, want) {
+			t.Fatalf("resume item metadata missing %q: %+v", want, item)
+		}
+	}
+	if namedIdx := itemIndex(named.ID); namedIdx < 0 || m.picker.items[namedIdx].label != "Custom titled session" {
+		t.Fatalf("custom title not preserved: %+v", m.picker.items)
+	}
+
+	m.picker.filter = "候选列表"
+	filtered := m.filteredPickerItems()
+	if len(filtered) != 1 || filtered[0].value != generic.ID {
+		t.Fatalf("filter on user prompt failed: %+v", filtered)
+	}
+	m.picker.filter = ""
+	plain := xansi.Strip(m.pickerView(m.width, m.height))
+	if !strings.Contains(plain, "修复 resume 候选列表没有用户输入的问题") || !strings.Contains(plain, generic.ID) {
+		t.Fatalf("picker view missing prompt preview or session id:\n%s", plain)
+	}
+}
+
+func TestResumePickerSelectionReplaysHistory(t *testing.T) {
+	m, rt := newTestModel(t, "fixture-key")
+	ctx := t.Context()
+	sess, err := rt.NewSession(ctx, "CLI Session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	for _, msg := range []protocol.Message{
+		{ID: "h1", SessionID: sess.ID, Role: protocol.RoleUser, Content: "replay this history", CreatedAt: now},
+		{ID: "h2", ParentID: "h1", SessionID: sess.ID, Role: protocol.RoleAssistant, Content: "history replayed", CreatedAt: now.Add(time.Second)},
+	} {
+		if err := rt.Store.AppendMessage(ctx, msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.cmdResume("")
+	if m.picker == nil {
+		t.Fatal("resume picker did not open")
+	}
+	var item pickerItem
+	for _, candidate := range m.picker.items {
+		if candidate.value == sess.ID {
+			item = candidate
+			break
+		}
+	}
+	if item.value != sess.ID || m.picker.onSelect == nil {
+		t.Fatalf("resume item missing: %+v", item)
+	}
+	selectItem := m.picker.onSelect
+	m.closePicker()
+	_ = selectItem(item)
+	plain := xansi.Strip(strings.Join(renderEntries(m.entries, m.contentWidth(), true), "\n"))
+	if !strings.Contains(plain, "replay this history") || !strings.Contains(plain, "history replayed") {
+		t.Fatalf("resumed history not replayed into TUI:\n%s", plain)
 	}
 }

@@ -81,6 +81,22 @@ func (m *MemoryStore) ListSessions(_ context.Context, limit int) ([]protocol.Ses
 	return out, nil
 }
 
+func (m *MemoryStore) FirstUserMessage(_ context.Context, sessionID string) (string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if _, ok := m.sessions[sessionID]; !ok {
+		return "", ErrNotFound
+	}
+	for _, id := range m.sessMsgs[sessionID] {
+		msg, ok := m.messages[id]
+		if !ok || msg.Role != protocol.RoleUser || msg.Kind == "steer" || strings.TrimSpace(msg.Content) == "" {
+			continue
+		}
+		return msg.Content, nil
+	}
+	return "", nil
+}
+
 func (m *MemoryStore) UpdateSession(_ context.Context, s protocol.Session) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

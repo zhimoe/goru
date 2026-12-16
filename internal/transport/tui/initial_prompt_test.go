@@ -134,6 +134,25 @@ func TestInitialPromptRunsOnce(t *testing.T) {
 	}
 }
 
+func TestInitialPromptDerivesSessionTitle(t *testing.T) {
+	provider := &promptRecorder{}
+	m, rt, _ := newPromptTestModel(t, provider)
+	m.initialPrompt = "检查当前项目并修复 resume 列表"
+	if cmd := m.Init(); cmd == nil {
+		t.Fatal("Init returned nil command")
+	}
+	if done := waitForTurnDone(t, m); done.err != nil {
+		t.Fatalf("initial turn failed: %v", done.err)
+	}
+	sess, err := rt.Store.GetSession(t.Context(), m.sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess.Title != "检查当前项目并修复 resume 列表" {
+		t.Fatalf("session title = %q, want prompt-derived title", sess.Title)
+	}
+}
+
 func TestInitialPromptHonorsPlanMode(t *testing.T) {
 	provider := &promptRecorder{steps: []llm.Response{
 		{ToolCalls: []protocol.ToolCall{{
