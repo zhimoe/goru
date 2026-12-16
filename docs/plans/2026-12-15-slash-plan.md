@@ -1,6 +1,6 @@
 # Mote Slash 命令与 Help 改进计划
 
-S01、S02、S05 和 S06 已实现，S03 和 S04 待开发。基线为 Mote 2.0.2，当前可用命令见 [TUI 指南](../tui-commands.md)和 [CLI 指南](../cli.md)。任务进度统一在[开发路线图](../runtime-roadmap.md)维护。
+S01、S02、S03、S05 和 S06 已实现，S04 待开发。基线为 Mote 2.0.2，当前可用命令见 [TUI 指南](../tui-commands.md)和 [CLI 指南](../cli.md)。任务进度统一在[开发路线图](../runtime-roadmap.md)维护。
 
 ## 目标与取舍
 

@@ -2,6 +2,13 @@
 
 本文档对应 `mote` 交互式 TUI。命令只在单行输入以 `/` 开头时触发；`@path` 和图片附件会随下一次普通 prompt 发送。
 
+## 启动
+
+- `mote` 打开 TUI 等待输入。
+- `mote "检查当前项目"` 打开 TUI，并按当前审批模式自动发送一次首条消息；回答后继续交互。
+- `mote -- "doctor"` 或 `mote -- "--help"` 传入与子命令重名或以 `-` 开头的文本。已有子命令仍优先解析；`mote -p "…"` 保持单次输出并退出。
+- 可用 `mote tui --session ID "继续检查"` 在恢复的会话中发送首条消息。
+
 ## 帮助、上下文与项目初始化
 
 输入 `/` 查看补全，`/help` 浏览分组和快捷键。用 `/help coding` 查看一组命令，或用 `/help init` 查看单个命令的用法。可选分组为 `sessions`、`coding`、`models`、`extensions`、`system` 和 `shortcuts`。有自定义或插件命令时也可查看 `/help custom`。

@@ -142,18 +142,31 @@ type model struct {
 	askUI               *askUIState
 	nextCmd             tea.Cmd
 
-	evCh chan tea.Msg
+	initialPrompt string
+	evCh          chan tea.Msg
 }
 
 var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
+// Options configures an interactive TUI launch.
+type Options struct {
+	SessionID     string
+	Approval      string
+	InitialPrompt string
+}
+
 // Run launches the interactive Bubble Tea v2 Terminal Coding TUI.
 func Run(ctx context.Context, rt *runtime.Runtime, sessionID, approval string) error {
+	return RunWithOptions(ctx, rt, Options{SessionID: sessionID, Approval: approval})
+}
+
+// RunWithOptions launches the TUI with optional initial prompt and session settings.
+func RunWithOptions(ctx context.Context, rt *runtime.Runtime, opts Options) error {
 	restoreConsole := prepareConsole()
 	defer restoreConsole()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	sess, err := rt.Engine.EnsureSession(ctx, strings.TrimSpace(sessionID), "CLI Session", "", "")
+	sess, err := rt.Engine.EnsureSession(ctx, strings.TrimSpace(opts.SessionID), "CLI Session", "", "")
 	if err != nil {
 		return err
 	}
@@ -161,14 +174,15 @@ func Run(ctx context.Context, rt *runtime.Runtime, sessionID, approval string) e
 	if err != nil {
 		return err
 	}
-	if approval != "" && sess.PermissionMode != "plan" && sess.PermissionMode != approval {
-		sess.PermissionMode, err = rt.SetSessionMode(ctx, sess.ID, approval)
+	if opts.Approval != "" && sess.PermissionMode != "plan" && sess.PermissionMode != opts.Approval {
+		sess.PermissionMode, err = rt.SetSessionMode(ctx, sess.ID, opts.Approval)
 		if err != nil {
 			return err
 		}
 	}
 	m := newModel(ctx, rt, sess.ID)
 	m.applySession(sess, msgs)
+	m.initialPrompt = strings.TrimSpace(opts.InitialPrompt)
 	defer m.finishProgramStatus()
 	p := tea.NewProgram(m, tea.WithContext(ctx))
 	_, err = p.Run()
@@ -238,7 +252,20 @@ func newModel(ctx context.Context, rt *runtime.Runtime, sessionID string) *model
 }
 
 func (m *model) Init() tea.Cmd {
-	return tea.Batch(waitEvent(m.ctx, m.evCh), m.syncProgramStatus())
+	cmds := []tea.Cmd{waitEvent(m.ctx, m.evCh), m.syncProgramStatus()}
+	if prompt := m.consumeInitialPrompt(); prompt != "" {
+		m.rememberInput(prompt)
+		m.layout()
+		m.addUserMessage(prompt)
+		cmds = append(cmds, m.startTurnWithOptions(prompt, turnOptions{ExpandMentions: true}))
+	}
+	return tea.Batch(cmds...)
+}
+
+func (m *model) consumeInitialPrompt() string {
+	prompt := strings.TrimSpace(m.initialPrompt)
+	m.initialPrompt = ""
+	return prompt
 }
 
 func waitEvent(ctx context.Context, ch <-chan tea.Msg) tea.Cmd {

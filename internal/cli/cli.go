@@ -45,7 +45,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	defer stop()
 
 	if len(args) == 0 {
-		return runTUI(ctx, nil, stderr)
+		return runTUI(ctx, nil, stdout, stderr)
 	}
 
 	switch args[0] {
@@ -62,7 +62,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		return 0
 	case "tui":
-		return runTUI(ctx, args[1:], stderr)
+		return runTUI(ctx, args[1:], stdout, stderr)
 	case "run", "exec":
 		return runHeadless(ctx, args[1:], stdin, stdout, stderr)
 	case "-p", "--print", "-print":
@@ -93,28 +93,31 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "mcp", "skills", "plugins":
 		return runInspect(ctx, args[0], args[1:], stdout, stderr)
 	default:
-		if strings.HasPrefix(args[0], "-") {
-			for _, arg := range args {
-				if arg == "--" {
-					break
-				}
-				key, _, _ := strings.Cut(arg, "=")
-				switch key {
-				case "-p", "--print", "-print",
-					"--prompt", "-prompt",
-					"--json", "-json",
-					"--image", "-image",
-					"--output-format", "-output-format",
-					"--output-file", "-output-file",
-					"--output-schema", "-output-schema":
-					return runHeadless(ctx, args, stdin, stdout, stderr)
-				}
-			}
-			return runTUI(ctx, args, stderr)
+		if strings.HasPrefix(args[0], "-") && isHeadlessInvocation(args) {
+			return runHeadless(ctx, args, stdin, stdout, stderr)
 		}
-		fmt.Fprintf(stderr, "unknown command %q (run `mote --help`)\n", args[0])
-		return 2
+		return runTUI(ctx, args, stdout, stderr)
 	}
+}
+
+func isHeadlessInvocation(args []string) bool {
+	for _, arg := range args {
+		if arg == "--" {
+			return false
+		}
+		key, _, _ := strings.Cut(arg, "=")
+		switch key {
+		case "-p", "--print", "-print",
+			"--prompt", "-prompt",
+			"--json", "-json",
+			"--image", "-image",
+			"--output-format", "-output-format",
+			"--output-file", "-output-file",
+			"--output-schema", "-output-schema":
+			return true
+		}
+	}
+	return false
 }
 
 type commonFlags struct {
@@ -160,21 +163,27 @@ func (c *commonFlags) toRuntimeOptions() runtime.Options {
 	}
 }
 
-func runTUI(ctx context.Context, args []string, stderr io.Writer) int {
-	fs := flag.NewFlagSet("tui", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	cf := bindCommonFlags(fs)
-	sessionID := fs.String("session", "", "Resume session ID")
-	if err := fs.Parse(args); err != nil {
+func runTUI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	parsed, err := parseTUIArgs(args)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 2
 	}
-	rt, err := runtime.New(ctx, cf.toRuntimeOptions())
+	if parsed.Help {
+		printTUIHelp(stdout)
+		return 0
+	}
+	rt, err := runtime.New(ctx, parsed.toRuntimeOptions())
 	if err != nil {
 		fmt.Fprintf(stderr, "init error: %v\n", err)
 		return 1
 	}
 	defer rt.Close()
-	if err := tui.Run(ctx, rt, *sessionID, cf.approval); err != nil {
+	if err := tui.RunWithOptions(ctx, rt, tui.Options{
+		SessionID:     parsed.SessionID,
+		Approval:      parsed.approval,
+		InitialPrompt: parsed.prompt(),
+	}); err != nil {
 		fmt.Fprintf(stderr, "tui error: %v\n", err)
 		return 1
 	}
@@ -710,11 +719,13 @@ func printHelp(w io.Writer) {
 	fmt.Fprintf(w, `Mote v%s · Terminal coding agent
 
 Usage:
-  mote [options]                 Start an interactive session
+  mote [options] ["prompt"]      Start an interactive session
   mote <command> [options]       Run a command
 
 Examples:
   mote login                     Connect a model provider
+  mote "检查当前项目"             Open the TUI and send the first prompt
+  mote -- "doctor"               Send text that matches a subcommand name
   mote --model MODEL             Open the TUI with a model override
   mote -p "Summarize @README.md" Print one answer and exit
   mote run --json "Review this"  Return structured output
