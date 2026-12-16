@@ -168,16 +168,8 @@ func (m *model) handlePlanUpdate(items []protocol.PlanItem) {
 		m.plan = &planState{entry: -1}
 	}
 	m.plan.items = items
-	lines := planLines(items)
-	if m.plan.entry >= 0 && m.plan.entry < len(m.entries) {
-		e := &m.entries[m.plan.entry]
-		e.lines = lines
-		e.invalidate()
-		m.refreshViewport(false)
-		return
-	}
-	m.entries = append(m.entries, entry{kind: entryRaw, lines: lines})
-	m.plan.entry = len(m.entries) - 1
+	m.plan.entry = -1
+	m.layout()
 	m.refreshViewport(false)
 }
 

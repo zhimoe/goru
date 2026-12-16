@@ -217,7 +217,7 @@ type AuditEvent struct {
 type PlanItem struct {
 	ID     string `json:"id"`
 	Title  string `json:"title"`
-	Status string `json:"status"` // "pending" | "in_progress" | "completed" | "failed"
+	Status string `json:"status"` // "pending" | "in_progress" | "completed" | "failed" | "skipped"
 }
 
 // RiskLevel classifies the side-effect level of a tool.

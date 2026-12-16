@@ -104,6 +104,7 @@ type model struct {
 	initDraft      *runtime.InstructionDraft
 	contextTokens  int
 	toolEntries    map[string]int
+	thoughtEntry   int
 	watchedTasks   map[string]bool
 	taskCheck      time.Time
 
@@ -223,6 +224,7 @@ func newModel(ctx context.Context, rt *runtime.Runtime, sessionID string) *model
 		input:         ta,
 		evCh:          make(chan tea.Msg, 256),
 		toolEntries:   map[string]int{},
+		thoughtEntry:  -1,
 		disabledTools: map[string]bool{},
 		sessionTools:  make(map[string]map[string]bool),
 		historyIdx:    0,
@@ -273,8 +275,8 @@ func (m *model) imageRows() int {
 }
 
 func (m *model) dockHeight() int {
-	// status + attachment + input (top/bottom empty padding rows + textarea rows) + footer, plus autocomplete menu
-	return 2 + m.imageRows() + max(1, m.input.Height()) + 2 + m.autoRows()
+	// status + step checklist + attachment + input (top/bottom empty padding rows + textarea rows) + footer, plus autocomplete menu
+	return 2 + m.stepChecklistHeight() + m.imageRows() + max(1, m.input.Height()) + 2 + m.autoRows()
 }
 
 func (m *model) layout() {
@@ -438,6 +440,13 @@ func (m *model) trimEntries() {
 	drop := len(m.entries) - maxEntries
 	m.entries = append([]entry(nil), m.entries[drop:]...)
 	m.selection = nil
+	if m.thoughtEntry >= 0 {
+		if m.thoughtEntry < drop {
+			m.thoughtEntry = -1
+		} else {
+			m.thoughtEntry -= drop
+		}
+	}
 	if len(m.toolEntries) > 0 {
 		next := make(map[string]int, len(m.toolEntries))
 		for id, idx := range m.toolEntries {
@@ -544,6 +553,7 @@ func (m *model) cancelAsync() tea.Cmd {
 
 func (m *model) addUserMessage(text string) {
 	m.selection = nil
+	m.thoughtEntry = -1
 	m.entries = append(m.entries, entry{kind: entryUser, text: text})
 	m.refreshViewport(true)
 }
@@ -636,6 +646,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case turnDoneMsg:
 		m.progRest = programStatusForTurn(msg.trace.StopReason, msg.err)
+		m.thoughtEntry = -1
 		m.queue = nil
 		m.pendingAsk = nil
 		m.askUI = nil
@@ -785,6 +796,12 @@ func (m *model) handleEvent(ev protocol.Event) tea.Cmd {
 		callID, _ := ev.Payload["call_id"].(string)
 		m.phase = "Running tool"
 		m.phaseDetail = name
+		if name == "update_plan" {
+			// The live checklist replaces this tool row in the transcript.
+			m.refreshViewport(false)
+			return waitEvent(m.ctx, m.evCh)
+		}
+		m.noteToolActivity(name)
 		m.entries = append(m.entries, entry{
 			kind:    entryTool,
 			title:   cmp.Or(name, "tool"),
@@ -808,6 +825,14 @@ func (m *model) handleEvent(ev protocol.Event) tea.Cmd {
 		content, _ := ev.Payload["content"].(string)
 		content = boundOutput(sanitizeOutput(content), 8192)
 		duration, _ := ev.Payload["duration_ms"].(int)
+		if name == "update_plan" && !isErr {
+			m.phase = "Thinking"
+			m.phaseDetail = ""
+			return waitEvent(m.ctx, m.evCh)
+		}
+		if isErr && name != "update_plan" {
+			m.noteToolFailure()
+		}
 		idx, ok := m.toolEntries[callID]
 		if !ok || idx < 0 || idx >= len(m.entries) {
 			m.entries = append(m.entries, entry{kind: entryTool, title: cmp.Or(name, "tool")})
@@ -1265,6 +1290,7 @@ func (m *model) flushThinking() {
 		meta = formatDuration(time.Since(m.thoughtStarted))
 	}
 	m.thoughtStarted = time.Time{}
+	m.thoughtEntry = len(m.entries)
 	m.entries = append(m.entries, entry{kind: entryThinking, text: text, meta: meta})
 }
 
@@ -1297,7 +1323,12 @@ func (m *model) startTurnWithOptions(prompt string, opts turnOptions) tea.Cmd {
 	m.phaseDetail = ""
 	m.turnStarted = time.Now()
 	m.thoughtStarted = time.Time{}
+	m.thoughtEntry = -1
 	m.toolEntries = map[string]int{}
+	if m.plan != nil && len(m.plan.items) > 0 {
+		m.plan.items = nil
+		m.layout()
+	}
 	post := func(msg tea.Msg) {
 		select {
 		case m.evCh <- msg:
@@ -1604,6 +1635,12 @@ func (m *model) handleSlash(line string) (quit bool) {
 	case "/clear":
 		m.entries = nil
 		m.selection = nil
+		m.thoughtEntry = -1
+		if m.plan != nil {
+			m.plan.items = nil
+			m.plan.entry = -1
+		}
+		m.layout()
 		m.refreshViewport(true)
 	case "/help":
 		m.appendEntry(entry{kind: entryRaw, lines: helpLines(m.contentWidth(), arg, m.availableCommands())})
@@ -1895,14 +1932,16 @@ func (m *model) View() tea.View {
 
 	menuLines := m.autocompleteMenu(width)
 	status := m.statusLine(width)
+	stepLines := m.stepChecklistLines(width)
 	imageLine := m.imageLine(width)
 	inputLines, cursorX, cursorY := m.inputLines(width)
 	footer := m.footerLine(width)
 
-	all := make([]string, 0, len(body)+len(menuLines)+len(inputLines)+3)
+	all := make([]string, 0, len(body)+len(menuLines)+len(stepLines)+len(inputLines)+4)
 	all = append(all, body...)
 	all = append(all, menuLines...)
 	all = append(all, status)
+	all = append(all, stepLines...)
 	if imageLine != "" {
 		all = append(all, imageLine)
 	}
@@ -1930,7 +1969,7 @@ func (m *model) View() tea.View {
 	}
 	showCursor := !modalActive || m.approvalFeedbacking || (m.askUI != nil && m.askUI.otherMode)
 	if showCursor {
-		row := m.bodyHeight() + len(menuLines) + 1 + m.imageRows() + cursorY
+		row := m.bodyHeight() + len(menuLines) + 1 + len(stepLines) + m.imageRows() + cursorY
 		v.Cursor = tea.NewCursor(min(cursorX, width-1), min(row, m.height-1))
 	}
 	return v

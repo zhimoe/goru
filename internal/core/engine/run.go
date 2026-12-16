@@ -142,7 +142,7 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 		state.budget = newTurnBudget(e.cfg.Agent.MaxCostUSD, cmp.Or(e.cfg.Agent.MaxParallelAgents, 4))
 	}
 	turnCtx = context.WithValue(turnCtx, stateKey{}, state)
-	if state.Mode == "plan" {
+	if state.Mode == "plan" || in.AskHook != nil {
 		e.turnRegistry(turnCtx).Activate(turnCtx, "update_plan")
 	}
 	if in.AskHook != nil {

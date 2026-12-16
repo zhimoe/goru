@@ -50,6 +50,12 @@
 
 TUI 支持 Program Status Protocol（OSC 7501，由 Rex 提出），向兼容终端上报 `idle`、`working`、`blocked`（`permission` / `question` / `auth`）、`done`、`error`。在直连 Rex 窗格（未设置 `TMUX`/`STY` 且 `REX_BLOCK` 以 `block:` 开头）中自动开启；其他终端可用 `MOTE_PROGRAM_STATUS=1 mote` 开启，`MOTE_PROGRAM_STATUS=0` 关闭。`-p`、`run`、`rpc`、`acp` 和 `serve` 不发送该记录；退出时保留最后的 `done`/`error` 记录。
 
+## 任务清单与思考摘要
+
+交互式 TUI 中 `update_plan` 默认可用（无需进入 `/plan` 或 `tool_search`）：模型会在输入框上方实时维护最多 12 步的任务清单（`●` 进行中、`○` 待办、`✓` 完成、`✗` 失败、`⊘` 跳过），显示 `N/M steps`、失败/跳过计数和当前活动焦点；全部进入终态后自动隐藏。超过 7 步时显示 `⋮ N earlier` / `⋮ N more` 窗口。
+
+折叠的思考行会汇总思考耗时和随后的工具活动，例如 `▸ Thought for 4s, searched for 2 patterns, read 2 files · 1 failed`；`Ctrl+O` 展开最近一条思考或工具输出（`/expand all`、`/expand collapse` 批量切换）。`/plan` 与 `update_plan` 的计划草稿流程保持不变。
+
 ## 计划、审查、任务、子代理
 
 | 命令 | 说明 |

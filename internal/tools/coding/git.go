@@ -165,18 +165,29 @@ func RegisterGitAndPlan(reg *tools.Registry, opts Options) {
 
 	reg.MustRegister(&tools.FuncTool{
 		ToolName: "update_plan",
-		ToolDesc: "Update the structured task plan shown to the user.",
+		ToolDesc: "Shows the user a live checklist of the steps you are carrying out.\n\n" +
+			"When to use:\n" +
+			"- Call it once you have committed to an ordered list of 3 to 12 distinct steps for the current request, whether from an approved plan, a list the user gave you, a skill's procedure, or steps you worked out yourself.\n" +
+			"- Skip it for requests that take 1-2 steps, pure questions, and open-ended exploration where you cannot name the steps yet. Never invent steps just to fill the list.\n\n" +
+			"How to use:\n" +
+			"- Always send the full list. Each call replaces the previous one, so to re-plan, send the new list. Keep steps in the order you do them.\n" +
+			"- Mark the step you are working on \"in_progress\"; the rest are \"pending\" or \"completed\" (\"failed\" and \"skipped\" are also allowed).\n" +
+			"- Call it alongside the first tool call of a step so it adds no extra turn: once at the start, then each time you move on (mark the finished step completed and the next one in_progress in the same call).\n" +
+			"- Title rules: short and imperative (2-6 words), in plain words the user would use, e.g. \"Merge branch into main\"; no numbers, IDs or plan labels. Aim for 3 to 8 steps; group small tasks into one step rather than listing each.\n" +
+			"- When the last step is finished, call it once more with every step completed before writing your final reply.",
 		ToolParams: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"items": map[string]any{
-					"type": "array",
+					"type":        "array",
+					"maxItems":    12,
+					"description": "The full ordered list of steps (at most 12). Replaces any previous list.",
 					"items": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
-							"id":     map[string]any{"type": "string"},
-							"title":  map[string]any{"type": "string"},
-							"status": map[string]any{"type": "string", "enum": []string{"pending", "in_progress", "completed", "failed"}},
+							"id":     map[string]any{"type": "string", "description": "Optional stable identifier."},
+							"title":  map[string]any{"type": "string", "description": "Short imperative title of the step (2-6 words), e.g. 'Merge branch into main'."},
+							"status": map[string]any{"type": "string", "enum": []string{"pending", "in_progress", "completed", "failed", "skipped"}, "description": "Current status of the step."},
 						},
 						"required": []string{"title", "status"},
 					},
@@ -188,24 +199,77 @@ func RegisterGitAndPlan(reg *tools.Registry, opts Options) {
 		Parallel: false,
 		ExecuteFn: func(ctx context.Context, args map[string]any) (string, error) {
 			raw, _ := args["items"].([]any)
+			if len(raw) > 12 {
+				return "", fmt.Errorf("at most 12 steps are allowed")
+			}
 			items := make([]protocol.PlanItem, 0, len(raw))
 			for i, entry := range raw {
 				m, ok := entry.(map[string]any)
 				if !ok {
-					continue
+					return "", fmt.Errorf("step %d must be an object", i+1)
 				}
 				id, _ := m["id"].(string)
 				if id == "" {
 					id = fmt.Sprintf("%d", i+1)
 				}
 				title, _ := m["title"].(string)
+				title = strings.Join(strings.Fields(title), " ")
+				if title == "" {
+					return "", fmt.Errorf("step %d has an empty title", i+1)
+				}
 				status, _ := m["status"].(string)
+				status = strings.TrimSpace(status)
+				switch status {
+				case "pending", "in_progress", "completed", "failed", "skipped":
+				case "done":
+					status = "completed"
+				case "":
+					status = "pending"
+				default:
+					return "", fmt.Errorf("step %d has invalid status %q; use pending, in_progress, completed, skipped or failed", i+1, status)
+				}
 				items = append(items, protocol.PlanItem{ID: id, Title: title, Status: status})
 			}
 			if opts.OnPlanUpdate != nil {
 				opts.OnPlanUpdate(ctx, items)
 			}
-			return fmt.Sprintf("Plan updated (%d items)", len(items)), nil
+			if len(items) == 0 {
+				return "Cleared the step checklist.", nil
+			}
+			var out strings.Builder
+			done, active, pending, failed, skipped := 0, 0, 0, 0, 0
+			for _, item := range items {
+				switch item.Status {
+				case "completed":
+					done++
+				case "in_progress":
+					active++
+				case "failed":
+					failed++
+				case "skipped":
+					skipped++
+				default:
+					pending++
+				}
+			}
+			fmt.Fprintf(&out, "Step checklist updated (%d/%d done", done, len(items))
+			if active > 0 {
+				fmt.Fprintf(&out, ", %d in progress", active)
+			}
+			if pending > 0 {
+				fmt.Fprintf(&out, ", %d pending", pending)
+			}
+			if skipped > 0 {
+				fmt.Fprintf(&out, ", %d skipped", skipped)
+			}
+			if failed > 0 {
+				fmt.Fprintf(&out, ", %d failed", failed)
+			}
+			out.WriteString("):\n")
+			for i, item := range items {
+				fmt.Fprintf(&out, "%d. [%s] %s\n", i+1, item.Status, item.Title)
+			}
+			return strings.TrimRight(out.String(), "\n"), nil
 		},
 	})
 }

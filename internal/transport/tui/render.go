@@ -45,6 +45,7 @@ type entry struct {
 	isError   bool
 	running   bool
 	expanded  bool
+	activity  activityCounts
 
 	rendered         []string
 	renderedWidth    int
@@ -474,20 +475,26 @@ func (e *entry) renderLines(width int, showThoughts bool) []string {
 		if !showThoughts || strings.TrimSpace(e.text) == "" {
 			return nil
 		}
-		label := "○ Thought"
+		label := "Thought"
 		if e.meta != "" {
 			label += " for " + e.meta
 		}
+		if summary := e.activity.summary(); summary != "" {
+			label += ", " + summary
+		} else {
+			lineCount := strings.Count(strings.TrimSpace(e.text), "\n") + 1
+			noun := "lines"
+			if lineCount == 1 {
+				noun = "line"
+			}
+			label += fmt.Sprintf(" (%d %s)", lineCount, noun)
+		}
 		if e.expanded {
-			out := []string{appendHint("  "+brandStyle.Render(label), "Ctrl+O to collapse", width)}
+			out := []string{appendHint("  "+brandStyle.Render("▾ "+label), "Ctrl+O to collapse", width)}
 			out = append(out, outputLines(e.text, width, false, 120)...)
 			return out
 		}
-		preview := truncateCells(oneLine(lastRunes(sanitizeOutput(e.text), 240)), max(10, width-lipgloss.Width(label)-6))
-		row := "  " + brandStyle.Render(label)
-		if preview != "" {
-			row += mutedStyle.Render(" · " + preview)
-		}
+		row := "  " + brandStyle.Render("▸ "+label)
 		return []string{appendHint(row, "Ctrl+O to expand", width)}
 	case entryTool:
 		return renderToolEntry(e, width)

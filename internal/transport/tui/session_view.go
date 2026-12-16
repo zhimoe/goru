@@ -15,6 +15,7 @@ func (m *model) applySession(sess protocol.Session, msgs []protocol.Message) {
 	m.entries = nil
 	m.selection = nil
 	m.toolEntries = map[string]int{}
+	m.thoughtEntry = -1
 	m.usage = protocol.Usage{}
 	m.contextTokens = 0
 	m.streamBuf.Reset()
@@ -33,6 +34,7 @@ func (m *model) applySession(sess protocol.Session, msgs []protocol.Message) {
 	m.input.SetValue("")
 	m.input.Placeholder = "Ask anything · /login · /help · !shell · Ctrl+J newline"
 
+	lastThinking := -1
 	for _, msg := range msgs {
 		switch msg.Role {
 		case protocol.RoleUser:
@@ -49,12 +51,19 @@ func (m *model) applySession(sess protocol.Session, msgs []protocol.Message) {
 				m.entries = append(m.entries, entry{kind: entryNotice, text: "Compaction: " + oneLine(msg.Content), messageID: msg.ID})
 			}
 			if strings.TrimSpace(msg.Thinking) != "" {
+				lastThinking = len(m.entries)
 				m.entries = append(m.entries, entry{kind: entryThinking, text: msg.Thinking, messageID: msg.ID})
+			} else {
+				lastThinking = -1
 			}
 			if strings.TrimSpace(msg.Content) != "" {
 				m.entries = append(m.entries, entry{kind: entryAssistant, text: msg.Content, messageID: msg.ID})
 			}
 			for _, call := range msg.ToolCalls {
+				if lastThinking >= 0 && lastThinking < len(m.entries) && m.entries[lastThinking].kind == entryThinking {
+					m.entries[lastThinking].activity.addTool(call.Name)
+					m.entries[lastThinking].invalidate()
+				}
 				m.entries = append(m.entries, entry{
 					kind:      entryTool,
 					title:     call.Name,
@@ -78,6 +87,10 @@ func (m *model) applySession(sess protocol.Session, msgs []protocol.Message) {
 				if e.detail == "" {
 					e.detail = summarizeToolResult(res.Content)
 				}
+				if res.IsError && lastThinking >= 0 && lastThinking < len(m.entries) && m.entries[lastThinking].kind == entryThinking {
+					m.entries[lastThinking].activity.addFailure()
+					m.entries[lastThinking].invalidate()
+				}
 				delete(m.toolEntries, res.ToolCallID)
 			} else {
 				m.entries = append(m.entries, entry{
@@ -91,6 +104,7 @@ func (m *model) applySession(sess protocol.Session, msgs []protocol.Message) {
 			}
 		}
 	}
+	m.thoughtEntry = -1
 	if u, _, err := m.rt.SessionUsage(m.ctx, sess.ID); err == nil {
 		m.usage = u
 	}

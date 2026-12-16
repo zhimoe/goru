@@ -171,6 +171,21 @@ func TestDefaultDeferredToolsAndActivation(t *testing.T) {
 		}
 	}
 
+	// Interactive turns activate the live checklist and question tools.
+	if _, err := rt.RunTurn(t.Context(), engine.TurnInput{
+		SessionID: "s-interactive",
+		Prompt:    "hi",
+		AskHook: protocol.AskHookFunc(func(context.Context, protocol.AskRequest) (protocol.AskResponse, error) {
+			return protocol.AskResponse{}, nil
+		}),
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	interactiveSpecs := provider.requests[len(provider.requests)-1].Tools
+	if !hasTool(interactiveSpecs, "update_plan") || !hasTool(interactiveSpecs, "ask_question") {
+		t.Fatalf("expected interactive turn to activate update_plan and ask_question")
+	}
+
 	// Plan mode activates update_plan; interactive AskHook activates ask_question.
 	if _, err := rt.RunTurn(t.Context(), engine.TurnInput{
 		SessionID:    "s-plan",

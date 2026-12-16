@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	xansi "github.com/charmbracelet/x/ansi"
 	"github.com/zhimoe/mote/internal/protocol"
 )
 
@@ -33,18 +34,30 @@ func TestPlanModeGuards(t *testing.T) {
 	}
 }
 
-func TestPlanUpdateReusesEntry(t *testing.T) {
+func TestPlanUpdateFeedsPinnedChecklist(t *testing.T) {
 	m, _ := newTestModel(t, "fixture-key")
 	m.enterPlanMode()
-	items := []protocol.PlanItem{{ID: "1", Title: "inspect", Status: "in_progress"}}
-	m.handlePlanUpdate(items)
-	m.handlePlanUpdate([]protocol.PlanItem{{ID: "1", Title: "inspect", Status: "completed"}})
-	if m.plan == nil || m.plan.entry < 0 || m.plan.entry >= len(m.entries) {
-		t.Fatalf("plan entry = %+v", m.plan)
+	before := len(m.entries)
+	m.handlePlanUpdate([]protocol.PlanItem{
+		{ID: "1", Title: "inspect", Status: "in_progress"},
+		{ID: "2", Title: "edit", Status: "pending"},
+	})
+	if len(m.entries) != before {
+		t.Fatalf("plan update should not append a transcript entry: %+v", m.entries[before:])
 	}
-	joined := strings.Join(m.entries[m.plan.entry].lines, "\n")
-	if !strings.Contains(joined, "[x]") || !strings.Contains(joined, "inspect") {
-		t.Fatalf("plan lines = %q", joined)
+	if !m.stepChecklistVisible() {
+		t.Fatal("pinned checklist should be visible while steps are open")
+	}
+	lines := xansi.Strip(strings.Join(m.stepChecklistLines(m.contentWidth()), "\n"))
+	if !strings.Contains(lines, "2 steps") || !strings.Contains(lines, "● inspect") || !strings.Contains(lines, "○ edit") {
+		t.Fatalf("checklist lines = %q", lines)
+	}
+	m.handlePlanUpdate([]protocol.PlanItem{
+		{ID: "1", Title: "inspect", Status: "completed"},
+		{ID: "2", Title: "edit", Status: "completed"},
+	})
+	if m.stepChecklistVisible() || len(m.stepChecklistLines(m.contentWidth())) != 0 {
+		t.Fatalf("completed checklist should hide: %v", m.stepChecklistLines(m.contentWidth()))
 	}
 }
 
