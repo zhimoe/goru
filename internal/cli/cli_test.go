@@ -2,6 +2,8 @@ package cli
 
 import (
 	"bytes"
+	"flag"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -117,5 +119,59 @@ data: [DONE]
 		if rc := Run(args, strings.NewReader(""), &out, &fail); rc == 0 || !strings.Contains(fail.String(), "missing") {
 			t.Fatalf("schema violation: %d %s", rc, fail.String())
 		}
+	}
+}
+
+func TestParseCommonWithPositionalsAndMCPUsage(t *testing.T) {
+	fs := flag.NewFlagSet("mcp login", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	cf := bindCommonFlags(fs)
+	pos, err := parseCommonWithPositionals(fs, []string{"--workspace", "/tmp/ws", "office", "--config=/tmp/config.json"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pos) != 1 || pos[0] != "office" || cf.workspace != "/tmp/ws" || cf.configPath != "/tmp/config.json" {
+		t.Fatalf("pos=%v workspace=%q config=%q", pos, cf.workspace, cf.configPath)
+	}
+	pos, err = parseCommonWithPositionals(fs, []string{"--", "--server"})
+	if err != nil || len(pos) != 1 || pos[0] != "--server" {
+		t.Fatalf("terminator positional = %v err=%v", pos, err)
+	}
+
+	var out, errBuf bytes.Buffer
+	if code := Run([]string{"mcp", "--help"}, strings.NewReader(""), &out, &errBuf); code != 0 || !strings.Contains(out.String(), "mcp login") {
+		t.Fatalf("help code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"mcp", "login"}, strings.NewReader(""), &out, &errBuf); code != 2 || !strings.Contains(errBuf.String(), "usage: mote mcp login") {
+		t.Fatalf("missing server code=%d err=%q", code, errBuf.String())
+	}
+}
+
+func TestMCPLoginLogoutCLIErrors(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("MOTE_CONFIG_DIR", home)
+	t.Setenv("MOTE_DATA_DIR", home)
+	cfg := `{"mcp_servers":{"remote":{"enabled":true,"transport":"http","url":"http://127.0.0.1:1/mcp","oauth":{"enabled":true}}}}`
+	if err := os.WriteFile(filepath.Join(home, "config.json"), []byte(cfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ws := t.TempDir()
+	var out, errBuf bytes.Buffer
+	if code := Run([]string{"mcp", "login", "missing", "--workspace", ws}, strings.NewReader(""), &out, &errBuf); code != 1 || !strings.Contains(errBuf.String(), "unknown MCP server") {
+		t.Fatalf("unknown server code=%d err=%q", code, errBuf.String())
+	}
+	if code := Run([]string{"mcp", "logout", "remote", "--workspace", ws}, strings.NewReader(""), &out, &errBuf); code != 0 {
+		t.Fatalf("logout without credential code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+	cfgOff := `{"mcp_servers":{"plain":{"enabled":true,"transport":"http","url":"http://127.0.0.1:1/mcp"}}}`
+	if err := os.WriteFile(filepath.Join(home, "config.json"), []byte(cfgOff), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"mcp", "login", "plain", "--workspace", ws}, strings.NewReader(""), &out, &errBuf); code != 1 || !strings.Contains(errBuf.String(), "does not enable oauth") {
+		t.Fatalf("oauth disabled code=%d err=%q", code, errBuf.String())
 	}
 }

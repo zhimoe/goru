@@ -39,7 +39,7 @@
 | 办公 | 网页搜索、抓取、外部 agent-browser、[CSV、XLSX、PDF 分析](../examples/office/analysis.md)、可选 [CSV 月结插件](../examples/office/server.py) 生成带图表的 XLSX 和标注来源的 DOCX |
 | Web | 会话、审批、纠偏、重连、可选文件栏、上传、挂载文件注册、文本预览、按 ID 下载不可变产物 |
 | 内核 | 多步循环、取消、Steer、自动压缩后保留当前任务、最近一次纠偏及最近一组工具结果，子 Agent、审批 |
-| 扩展 | SKILL.md、资源读取、MCP 延迟工具、JS/TS 工具与钩子、插件冲突检测及重载失败保留旧版 |
+| 扩展 | SKILL.md、资源读取、MCP 延迟工具与远程 OAuth 2.1（按工作区保存凭据、PKCE、续期与撤销）、JS/TS 工具与钩子、插件冲突检测及重载失败保留旧版 |
 
 ## 验证范围
 

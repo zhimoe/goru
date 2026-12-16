@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	goruntime "runtime"
 	"strings"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/zhimoe/mote/internal/config"
 	"github.com/zhimoe/mote/internal/core/runtime"
+	"github.com/zhimoe/mote/internal/mcp"
 	"github.com/zhimoe/mote/internal/protocol"
 	"github.com/zhimoe/mote/internal/security"
 	"github.com/zhimoe/mote/internal/transport/acp"
@@ -90,7 +92,9 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runSessions(ctx, args[1:], stdout, stderr)
 	case "audit":
 		return runAudit(ctx, args[1:], stdout, stderr)
-	case "mcp", "skills", "plugins":
+	case "mcp":
+		return runMCP(ctx, args[1:], stdout, stderr)
+	case "skills", "plugins":
 		return runInspect(ctx, args[0], args[1:], stdout, stderr)
 	default:
 		if strings.HasPrefix(args[0], "-") && isHeadlessInvocation(args) {
@@ -685,6 +689,132 @@ func runAudit(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	return 0
 }
 
+// openMCPAuthURL launches the system browser for an OAuth authorization URL.
+// Tests replace this hook to simulate a browser without external processes.
+var openMCPAuthURL = func(rawURL string) error {
+	var cmd *exec.Cmd
+	switch goruntime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", rawURL)
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", rawURL)
+	default:
+		cmd = exec.Command("xdg-open", rawURL)
+	}
+	if err := cmd.Start(); err != nil {
+		return nil // URL was printed; the user can open it manually.
+	}
+	return nil
+}
+
+func parseCommonWithPositionals(fs *flag.FlagSet, args []string) ([]string, error) {
+	valueFlags := map[string]bool{
+		"workspace": true, "config": true, "provider": true, "model": true, "approval": true, "sandbox": true,
+	}
+	var flagArgs, positional []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			positional = append(positional, args[i+1:]...)
+			break
+		}
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
+			positional = append(positional, arg)
+			continue
+		}
+		trimmed := strings.TrimLeft(arg, "-")
+		key, _, hasEq := strings.Cut(trimmed, "=")
+		if !hasEq && valueFlags[key] {
+			if i+1 >= len(args) {
+				return nil, fmt.Errorf("flag needs an argument: %s", arg)
+			}
+			flagArgs = append(flagArgs, arg, args[i+1])
+			i++
+			continue
+		}
+		flagArgs = append(flagArgs, arg)
+	}
+	if err := fs.Parse(flagArgs); err != nil {
+		return nil, err
+	}
+	return positional, nil
+}
+
+func loadMCPConfig(cf *commonFlags) (config.Config, error) {
+	ws := cf.workspace
+	if strings.TrimSpace(ws) == "" {
+		var err error
+		ws, err = os.Getwd()
+		if err != nil {
+			return config.Config{}, err
+		}
+	}
+	abs, err := filepath.Abs(ws)
+	if err != nil {
+		return config.Config{}, err
+	}
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = real
+	}
+	cfg, _, err := config.Load(abs, cf.configPath, cf.trustProject || security.IsWorkspaceTrusted(abs))
+	return cfg, err
+}
+
+func runMCP(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && (args[0] == "login" || args[0] == "logout") {
+		action := args[0]
+		fs := flag.NewFlagSet("mcp "+action, flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		cf := bindCommonFlags(fs)
+		positional, err := parseCommonWithPositionals(fs, args[1:])
+		if err != nil {
+			return 2
+		}
+		if len(positional) != 1 {
+			fmt.Fprintf(stderr, "usage: mote mcp %s [options] SERVER\n", action)
+			return 2
+		}
+		name := positional[0]
+		cfg, err := loadMCPConfig(cf)
+		if err != nil {
+			fmt.Fprintf(stderr, "config error: %v\n", err)
+			return 1
+		}
+		server, ok := cfg.MCPServers[name]
+		if !ok {
+			fmt.Fprintf(stderr, "unknown MCP server %q\n", name)
+			return 1
+		}
+		if server.OAuth == nil || !server.OAuth.Enabled {
+			fmt.Fprintf(stderr, "MCP server %q does not enable oauth\n", name)
+			return 1
+		}
+		store := mcp.NewOAuthStore(cfg.DataDir, cfg.Workspace)
+		if action == "login" {
+			if _, err := mcp.Login(ctx, store, name, server, mcp.LoginOptions{OpenURL: openMCPAuthURL, Progress: stdout}); err != nil {
+				fmt.Fprintf(stderr, "mcp login failed: %v\n", err)
+				return 1
+			}
+			fmt.Fprintf(stdout, "OAuth authorization stored for MCP server %q\n", name)
+			return 0
+		}
+		if err := mcp.Logout(ctx, store, name, server); err != nil {
+			fmt.Fprintf(stderr, "mcp logout failed: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "Removed OAuth authorization for MCP server %q\n", name)
+		return 0
+	}
+	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
+		fmt.Fprintln(stdout, "Usage: mote mcp [status] [options] | mote mcp login [options] SERVER | mote mcp logout [options] SERVER")
+		return 0
+	}
+	if len(args) > 0 && args[0] == "status" {
+		args = args[1:]
+	}
+	return runInspect(ctx, "mcp", args, stdout, stderr)
+}
+
 func runInspect(ctx context.Context, what string, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet(what, flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -701,7 +831,14 @@ func runInspect(ctx context.Context, what string, args []string, stdout, stderr 
 	switch what {
 	case "mcp":
 		for _, s := range rt.MCP.Status() {
-			fmt.Fprintf(stdout, "%-18s  transport=%-6s  connected=%-5v  tools=%d  %s\n", s.Name, s.Transport, s.Connected, s.ToolCount, s.Error)
+			extra := ""
+			if s.OAuth {
+				extra = " oauth=true"
+			}
+			if s.AuthRequired {
+				extra += " auth=required"
+			}
+			fmt.Fprintf(stdout, "%-18s  transport=%-6s  connected=%-5v  tools=%d%s  %s\n", s.Name, s.Transport, s.Connected, s.ToolCount, extra, s.Error)
 		}
 	case "skills":
 		for _, s := range rt.ListSkills() {
@@ -740,6 +877,7 @@ Workspace & sessions:
 
 Extensions & integrations:
   mcp | skills | plugins         Inspect configured extensions
+  mcp login|logout SERVER        Authorize or revoke remote MCP OAuth
   serve                          HTTP, SSE, WebSocket and web terminal
   rpc                            JSON-RPC over stdio
   acp                            Agent Client Protocol for editors

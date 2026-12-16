@@ -11,6 +11,10 @@
 
 详见 [TUI 命令](tui-commands.md)。下面为较早版本的对照记录。
 
+## 远程 MCP OAuth（2026-12-16）
+
+- [x] 远程 MCP 授权按工作区隔离存储（0600 凭据、0700 目录）。实现 RFC 9728 受保护资源发现及 `WWW-Authenticate resource_metadata` 回退、RFC 8414/OIDC 授权服务器发现与 issuer 校验、动态客户端注册、PKCE S256、`resource` 绑定、过期前与 401 自动刷新重试、撤销后删除凭据，以及 `mote mcp login/logout/status`。模拟授权服务回归见 [OAuth 测试](../internal/mcp/oauth_test.go) 与 [CLI 参数/错误](../internal/cli/cli_test.go)。
+
 ## 出口策略与污点审批（2026-12-16）
 
 - [x] Web 内容不可信边界。`web.allowed_domains`/`web.denied_domains` 对抓取、搜索和浏览器生效，在拨号、初始请求和重定向时校验并拒绝 URL 内嵌凭据；浏览器启用 allowlist 时传递 `--allowed-domains`。轮次消费不可信工具输出后，后续执行或外部工具调用需重新审批，即使处于 `auto`/`yolo`。回归见[出口策略](../internal/security/egress_test.go)、[抓取与重定向](../internal/tools/web/egress_test.go)和[引擎污点审批](../internal/core/engine/taint_test.go)。

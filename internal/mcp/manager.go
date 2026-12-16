@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -26,22 +27,25 @@ import (
 
 // ServerStatus reports the connection status of one configured MCP server.
 type ServerStatus struct {
-	Name      string `json:"name"`
-	Transport string `json:"transport"`
-	Connected bool   `json:"connected"`
-	ToolCount int    `json:"tool_count"`
-	Error     string `json:"error,omitempty"`
+	Name         string `json:"name"`
+	Transport    string `json:"transport"`
+	Connected    bool   `json:"connected"`
+	ToolCount    int    `json:"tool_count"`
+	OAuth        bool   `json:"oauth,omitempty"`
+	AuthRequired bool   `json:"auth_required,omitempty"`
+	Error        string `json:"error,omitempty"`
 }
 
 type managedServer struct {
-	gate    sync.RWMutex
-	retired bool
-	name    string
-	cfg     config.MCPServerConfig
-	cmd     *exec.Cmd
-	session *mcpsdk.ClientSession
-	tools   []*tools.FuncTool
-	err     string
+	gate         sync.RWMutex
+	retired      bool
+	name         string
+	cfg          config.MCPServerConfig
+	cmd          *exec.Cmd
+	session      *mcpsdk.ClientSession
+	tools        []*tools.FuncTool
+	err          string
+	authRequired bool
 }
 
 // Manager manages MCP server connections, tool registration, resources, prompts, and hot reload.
@@ -54,6 +58,7 @@ type Manager struct {
 	sandbox  *sandbox.Sandbox
 	configs  map[string]config.MCPServerConfig
 	servers  map[string]*managedServer
+	oauth    *OAuthStore
 }
 
 func NewManager(reg *tools.Registry, sb *sandbox.Sandbox, cfgs map[string]config.MCPServerConfig) *Manager {
@@ -63,6 +68,13 @@ func NewManager(reg *tools.Registry, sb *sandbox.Sandbox, cfgs map[string]config
 		configs:  cfgs,
 		servers:  make(map[string]*managedServer),
 	}
+}
+
+// SetOAuthStore configures the workspace-scoped credential store for remote MCP OAuth.
+func (m *Manager) SetOAuthStore(store *OAuthStore) {
+	m.mu.Lock()
+	m.oauth = store
+	m.mu.Unlock()
 }
 
 // ConnectAll connects all enabled MCP servers and registers their tools into the registry.
@@ -93,8 +105,23 @@ func (m *Manager) connectOne(ctx context.Context, name string, cfg config.MCPSer
 	var stdioCmd *exec.Cmd
 	switch strings.ToLower(cmp.Or(cfg.Transport, "stdio")) {
 	case "http", "streamable-http", "sse":
-		httpClient := &http.Client{
-			Transport: headerRoundTripper{base: http.DefaultTransport, headers: cfg.Headers},
+		var httpClient *http.Client
+		if cfg.OAuth != nil && cfg.OAuth.Enabled {
+			authTransport, err := newOAuthTransport(name, cfg, m.oauth)
+			if err != nil {
+				return m.recordFailure(name, cfg, err)
+			}
+			if _, err := authTransport.credential(connCtx); err != nil {
+				if errors.Is(err, ErrOAuthRequired) {
+					err = fmt.Errorf("%w: MCP server %q requires authorization; run `mote mcp login %s`", ErrOAuthRequired, name, name)
+				}
+				return m.recordFailure(name, cfg, err)
+			}
+			httpClient = &http.Client{Transport: authTransport}
+		} else {
+			httpClient = &http.Client{
+				Transport: headerRoundTripper{base: http.DefaultTransport, headers: cfg.Headers},
+			}
 		}
 		transport = &mcpsdk.StreamableClientTransport{
 			Endpoint:   cfg.URL,
@@ -193,6 +220,7 @@ func (m *Manager) connectOne(ctx context.Context, name string, cfg config.MCPSer
 		Transport: cmp.Or(cfg.Transport, "stdio"),
 		Connected: true,
 		ToolCount: len(ms.tools),
+		OAuth:     cfg.OAuth != nil && cfg.OAuth.Enabled,
 	}
 }
 
@@ -212,14 +240,17 @@ func ClassifyToolRisk(t *mcpsdk.Tool) string {
 }
 
 func (m *Manager) recordFailure(name string, cfg config.MCPServerConfig, err error) ServerStatus {
+	authRequired := errors.Is(err, ErrOAuthRequired)
 	m.mu.Lock()
-	m.servers[name] = &managedServer{name: name, cfg: cfg, err: err.Error()}
+	m.servers[name] = &managedServer{name: name, cfg: cfg, err: err.Error(), authRequired: authRequired}
 	m.mu.Unlock()
 	return ServerStatus{
-		Name:      name,
-		Transport: cmp.Or(cfg.Transport, "stdio"),
-		Connected: false,
-		Error:     err.Error(),
+		Name:         name,
+		Transport:    cmp.Or(cfg.Transport, "stdio"),
+		Connected:    false,
+		OAuth:        cfg.OAuth != nil && cfg.OAuth.Enabled,
+		AuthRequired: authRequired,
+		Error:        err.Error(),
 	}
 }
 
@@ -231,6 +262,7 @@ func (m *Manager) Reload(ctx context.Context) []ServerStatus {
 		return []ServerStatus{{Error: "MCP manager closed"}}
 	}
 	candidate := NewManager(tools.NewRegistry(), m.sandbox, m.configs)
+	candidate.SetOAuthStore(m.oauth)
 	statuses := candidate.ConnectAll(ctx)
 	for _, st := range statuses {
 		if !st.Connected {
@@ -344,11 +376,13 @@ func (m *Manager) Status() []ServerStatus {
 	out := make([]ServerStatus, 0, len(m.servers))
 	for _, ms := range m.servers {
 		out = append(out, ServerStatus{
-			Name:      ms.name,
-			Transport: cmp.Or(ms.cfg.Transport, "stdio"),
-			Connected: ms.session != nil && ms.err == "",
-			ToolCount: len(ms.tools),
-			Error:     ms.err,
+			Name:         ms.name,
+			Transport:    cmp.Or(ms.cfg.Transport, "stdio"),
+			Connected:    ms.session != nil && ms.err == "",
+			ToolCount:    len(ms.tools),
+			OAuth:        ms.cfg.OAuth != nil && ms.cfg.OAuth.Enabled,
+			AuthRequired: ms.authRequired,
+			Error:        ms.err,
 		})
 	}
 	slices.SortFunc(out, func(a, b ServerStatus) int { return cmp.Compare(a.Name, b.Name) })

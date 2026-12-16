@@ -260,6 +260,7 @@ func New(ctx context.Context, opts Options) (*Runtime, error) {
 	reg := tools.NewRegistry()
 	shells := coding.NewShellManager()
 	mcpMgr := mcp.NewManager(reg, sb, cfg.MCPServers)
+	mcpMgr.SetOAuthStore(mcp.NewOAuthStore(cfg.DataDir, absWS))
 	plugMgr := plugins.NewManager(cfg.Plugins, reg, absWS, trusted, nil)
 	skillsMgr := skills.Discover(absWS, cfg.SkillsDirs, trusted)
 	cmds := instructions.LoadCustomCommands(absWS, trusted)

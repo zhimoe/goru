@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -91,6 +92,18 @@ type ProviderProfile struct {
 	Temperature     *float64          `json:"temperature,omitempty"`
 }
 
+// MCPOAuthConfig configures OAuth 2.1 authorization for a remote MCP server.
+// Discovery, dynamic client registration, PKCE, resource binding, refresh and
+// revocation are handled by the MCP manager; tokens are stored per workspace.
+type MCPOAuthConfig struct {
+	Enabled             bool     `json:"enabled,omitzero"`
+	ClientID            string   `json:"client_id,omitempty"`
+	ClientSecret        string   `json:"client_secret,omitempty"`
+	Scopes              []string `json:"scopes,omitempty"`
+	RedirectURL         string   `json:"redirect_url,omitempty"`
+	AuthorizationServer string   `json:"authorization_server,omitempty"`
+}
+
 // MCPServerConfig configures a single MCP server connection.
 type MCPServerConfig struct {
 	Required            bool              `json:"required,omitzero"`
@@ -105,6 +118,7 @@ type MCPServerConfig struct {
 	DisabledTools       []string          `json:"disabled_tools,omitempty"`
 	Deferred            bool              `json:"deferred,omitzero"`
 	TimeoutSec          int               `json:"timeout_sec,omitzero"`
+	OAuth               *MCPOAuthConfig   `json:"oauth,omitempty"`
 }
 
 // PermissionsConfig controls tool approval policy.
@@ -478,6 +492,30 @@ func (c *Config) Validate() error {
 	for name, server := range c.MCPServers {
 		if server.Required && !server.Enabled {
 			return fmt.Errorf("required MCP server %q must be enabled", name)
+		}
+		if server.OAuth != nil && server.OAuth.Enabled {
+			switch strings.ToLower(cmp.Or(server.Transport, "stdio")) {
+			case "http", "streamable-http", "sse":
+			default:
+				return fmt.Errorf("MCP server %q: oauth requires an http or sse transport", name)
+			}
+			urlStr := strings.TrimSpace(server.URL)
+			u, err := url.Parse(urlStr)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				return fmt.Errorf("MCP server %q: oauth requires a valid http(s) url", name)
+			}
+			if server.OAuth.RedirectURL != "" {
+				r, err := url.Parse(server.OAuth.RedirectURL)
+				if err != nil || r.Scheme != "http" || r.Host == "" || (r.Hostname() != "127.0.0.1" && r.Hostname() != "localhost" && r.Hostname() != "::1") {
+					return fmt.Errorf("MCP server %q: oauth.redirect_url must be a loopback http URL", name)
+				}
+			}
+			if server.OAuth.AuthorizationServer != "" {
+				a, err := url.Parse(server.OAuth.AuthorizationServer)
+				if err != nil || (a.Scheme != "http" && a.Scheme != "https") || a.Host == "" {
+					return fmt.Errorf("MCP server %q: invalid oauth.authorization_server", name)
+				}
+			}
 		}
 	}
 	if c.Files.MaxUploadBytes < 0 || c.Files.MaxUploadBytes > 1<<30 || c.Files.MaxSessionArtifacts < 0 {

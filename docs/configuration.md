@@ -16,6 +16,27 @@
 
 工具输出被标记为不可信（网页抓取/搜索、浏览器、MCP、插件、技能、脚本等）并进入当前轮次后，后续需要执行（`exec`）或访问外部能力（`web_fetch`、`web_search`、`browser`、MCP/插件工具）的调用即使在 `auto`/`yolo` 下也会重新要求审批；没有交互审批通道时拒绝。本地只读工具仍可继续使用，已按原工具和参数授权过的调用不重复询问。
 
+## 远程 MCP OAuth
+
+远程 MCP（`transport` 为 `http`、`streamable-http` 或 `sse`）可在配置中启用 OAuth 2.1：
+
+```json
+{
+  "mcp_servers": {
+    "remote": {
+      "enabled": true,
+      "transport": "http",
+      "url": "https://mcp.example.com/mcp",
+      "oauth": {"enabled": true, "scopes": ["mcp:tools"]}
+    }
+  }
+}
+```
+
+先运行 `mote mcp login [--workspace DIR] remote`，Mote 会打印授权地址并尝试打开本机浏览器，授权结果回到本机回环回调端口。凭据按工作区哈希保存在数据目录的 `mcp-oauth/` 下，令牌、客户端密钥文件权限为 0600，目录为 0700。`mote mcp logout remote` 先调用撤销端点（若授权服务器提供），再删除本地凭据；`mote mcp status` 或 `mote mcp` 显示 `oauth=true` 和 `auth_required`。需要 OS 级隔离或不同租户时不要共享同一个数据目录。
+
+客户端通过 RFC 9728 受保护资源元数据（含 `WWW-Authenticate` 中的 `resource_metadata` 回退）和 RFC 8414/OIDC 授权服务器元数据发现端点，校验发送者与授权服务器、资源 URI 一致，要求 PKCE S256；未配置 `client_id` 时使用动态客户端注册（RFC 7591），也支持 `client_secret_basic`/`client_secret_post`。授权码换取和刷新请求携带 `resource`，绑定到该 MCP 服务器 URL。访问令牌过期前 30 秒或收到 401 时自动用刷新令牌续期并重试一次（请求体不可重放时要求显式重试）；无刷新令牌或刷新被拒时删除凭据并报告 `auth_required`。可配置 `oauth.client_id`、`oauth.client_secret`、`oauth.scopes`、`oauth.redirect_url`（仅回环 HTTP）和 `oauth.authorization_server` 覆盖发现结果。凭据与 MCP 配置中的静态 Header 同属敏感数据；不要提交到版本库。
+
 ## 数据留存
 
 SQLite 会话按工作区绝对路径查询。无法确定归属的旧审计记录保留在数据库中，工作区查询不显示。使用 `mote audit` 或 `GET /api/v1/audit` 查询审计记录。
