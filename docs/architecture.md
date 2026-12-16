@@ -36,7 +36,7 @@
 | 命令 | 前台输出事件、后台交互管道、Unix PTY、分页日志、超时和退出状态 |
 | 调度 | 异步执行、同会话 FIFO 队列、幂等键、持久化重放、未领取任务恢复 |
 | 隔离 | 本地文件工具、macOS/Linux 默认要求 OS 子进程沙箱、Windows 明确不提供原生沙箱、[子代理工作树审查与合并](tui-commands.md#后台代理协作)、外部域名 allow/deny 与不可信输出后的执行/出口审批 |
-| 办公 | 网页搜索、抓取、外部 agent-browser、[CSV、XLSX、PDF 分析](../examples/office/analysis.md)、可选 [CSV 月结插件](../examples/office/server.py) 生成带图表的 XLSX 和标注来源的 DOCX |
+| 办公 | 网页搜索、抓取、外部 agent-browser（会话隔离、截图/下载产物交付）、[CSV、XLSX、PDF 分析](../examples/office/analysis.md)、可选 [CSV 月结插件](../examples/office/server.py) 生成带图表的 XLSX 和标注来源的 DOCX |
 | Web | 会话、审批、纠偏、重连、可选文件栏、上传、挂载文件注册、文本预览、按 ID 下载不可变产物 |
 | 内核 | 多步循环、取消、Steer、自动压缩后保留当前任务、最近一次纠偏及最近一组工具结果，子 Agent、审批 |
 | 扩展 | SKILL.md、资源读取、MCP 延迟工具与远程 OAuth 2.1（按工作区保存凭据、PKCE、续期与撤销）、JS/TS 工具与钩子、插件冲突检测及重载失败保留旧版 |

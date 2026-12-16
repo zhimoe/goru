@@ -343,7 +343,17 @@ func (r *Runtime) registerBuiltinTools() {
 	coding.RegisterShell(r.Registry, r.Config.Workspace, r.Sandbox, r.Shells)
 	coding.RegisterGitAndPlan(r.Registry, codingOpts)
 	web.Register(r.Registry, r.Config.Web, r.Config.Permissions.AllowPrivateNet)
-	r.Browsers = browser.Register(r.Registry, r.Config.Web, r.Config.Workspace, r.Config.Permissions.AllowPrivateNet, sessionIDFromCtx, r.Sandbox)
+	var browserHooks browser.Hooks
+	if r.filesEnabled {
+		browserHooks.Publish = func(ctx context.Context, path string) (string, error) {
+			a, err := r.publishWorkspaceArtifact(ctx, sessionIDFromCtx(ctx), path)
+			if err != nil {
+				return "", err
+			}
+			return "Published artifact " + a.ID, nil
+		}
+	}
+	r.Browsers = browser.RegisterWithHooks(r.Registry, r.Config.Web, r.Config.Workspace, r.Config.Permissions.AllowPrivateNet, sessionIDFromCtx, r.Sandbox, browserHooks)
 	r.skillTools = r.Skills.Tools()
 	if err := r.Registry.ReplaceExtensions(nil, r.skillTools, len(r.Skills.List()) == 0); err != nil {
 		panic(err)

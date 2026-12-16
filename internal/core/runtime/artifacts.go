@@ -73,34 +73,42 @@ func (r *Runtime) registerArtifactTool() {
 		ToolName: "publish_artifact", ToolDesc: "Publish a generated workspace file for download in the current Web session. Call after creating a requested deliverable.",
 		Risk: protocol.RiskWrite, ToolParams: map[string]any{"type": "object", "properties": map[string]any{"path": map[string]any{"type": "string"}}, "required": []string{"path"}},
 		ExecuteFn: func(ctx context.Context, args map[string]any) (string, error) {
-			sid := sessionIDFromCtx(ctx)
-			if _, err := r.Store.GetSession(ctx, sid); err != nil {
-				return "", err
-			}
 			p, _ := args["path"].(string)
-			rel, err := workspace.Relative(r.Config.Workspace, p)
+			a, err := r.publishWorkspaceArtifact(ctx, sessionIDFromCtx(ctx), p)
 			if err != nil {
-				return "", err
-			}
-			root, err := os.OpenRoot(r.Config.Workspace)
-			if err != nil {
-				return "", err
-			}
-			defer root.Close()
-			img, err := workspace.ReadLimited(root, rel, r.Config.Files.MaxUploadBytes)
-			if err != nil {
-				return "", err
-			}
-			if !img.Exists {
-				return "", os.ErrNotExist
-			}
-			a := protocol.Artifact{ID: uuid.New().String(), SessionID: sid, Name: filepath.Base(rel), Path: filepath.ToSlash(rel), Kind: "output", Size: len(img.Data), SHA256: store.HashBytes(img.Data), CreatedAt: time.Now().UTC()}
-			if err := r.Store.SaveArtifact(ctx, a, img.Data, r.Config.Files.MaxSessionArtifacts); err != nil {
 				return "", err
 			}
 			return protocol.MarshalJSONString(a), nil
 		},
 	})
+}
+
+// publishWorkspaceArtifact snapshots a workspace file as an output artifact for its session.
+func (r *Runtime) publishWorkspaceArtifact(ctx context.Context, sid, p string) (protocol.Artifact, error) {
+	if _, err := r.Store.GetSession(ctx, sid); err != nil {
+		return protocol.Artifact{}, err
+	}
+	rel, err := workspace.Relative(r.Config.Workspace, p)
+	if err != nil {
+		return protocol.Artifact{}, err
+	}
+	root, err := os.OpenRoot(r.Config.Workspace)
+	if err != nil {
+		return protocol.Artifact{}, err
+	}
+	defer root.Close()
+	img, err := workspace.ReadLimited(root, rel, r.Config.Files.MaxUploadBytes)
+	if err != nil {
+		return protocol.Artifact{}, err
+	}
+	if !img.Exists {
+		return protocol.Artifact{}, os.ErrNotExist
+	}
+	a := protocol.Artifact{ID: uuid.New().String(), SessionID: sid, Name: filepath.Base(rel), Path: filepath.ToSlash(rel), Kind: "output", Size: len(img.Data), SHA256: store.HashBytes(img.Data), CreatedAt: time.Now().UTC()}
+	if err := r.Store.SaveArtifact(ctx, a, img.Data, r.Config.Files.MaxSessionArtifacts); err != nil {
+		return protocol.Artifact{}, err
+	}
+	return a, nil
 }
 
 var ErrInvalidInput = errors.New("expected a regular inputs/<filename> file and matching SHA-256")

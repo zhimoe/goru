@@ -32,11 +32,25 @@ func Available(binary string) (string, bool) {
 	return p, err == nil
 }
 
+// Hooks delivers browser-produced files into hosted sessions.
+type Hooks struct {
+	// Publish snapshots a freshly delivered workspace file as a session artifact
+	// and returns a short summary. An error is reported as a warning in the tool
+	// result while the local file remains available.
+	Publish func(ctx context.Context, path string) (string, error)
+}
+
 // Register registers the `browser` tool powered by Vercel's `agent-browser` CLI.
 func Register(reg *tools.Registry, cfg config.WebToolsConfig, ws string, allowPrivate bool, sessionID func(context.Context) string, sb *sandbox.Sandbox) *Manager {
+	return RegisterWithHooks(reg, cfg, ws, allowPrivate, sessionID, sb, Hooks{})
+}
+
+// RegisterWithHooks registers the browser tool with optional artifact delivery hooks.
+func RegisterWithHooks(reg *tools.Registry, cfg config.WebToolsConfig, ws string, allowPrivate bool, sessionID func(context.Context) string, sb *sandbox.Sandbox, hooks Hooks) *Manager {
 	if !cfg.BrowserEnabled {
 		return nil
 	}
+	sweepStaleBrowserTemp(ws, time.Hour)
 	mgr := &Manager{sessions: make(map[string]session)}
 	bin := cmp.Or(strings.TrimSpace(cfg.BrowserBinary), "agent-browser")
 	namespace := uuid.New().String()
@@ -47,13 +61,13 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, ws string, allowPr
 
 	reg.MustRegister(&tools.FuncTool{
 		ToolName: "browser",
-		ToolDesc: "Automate a headless browser via `agent-browser` (snapshot + @e1 refs loop). Actions: open, snapshot, click, fill, type, press, screenshot, get_text, eval, wait, back, reload, close.",
+		ToolDesc: "Automate a headless browser via `agent-browser` (snapshot + @e1 refs loop). Actions: open, snapshot, click, fill, type, press, download, screenshot, get_text, eval, wait, back, reload, close. Screenshots and downloads are written inside the workspace and published as artifacts when file serving is enabled.",
 		ToolParams: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"action": map[string]any{
 					"type": "string",
-					"enum": []string{"open", "snapshot", "click", "fill", "type", "press", "screenshot", "get_text", "eval", "wait", "back", "reload", "close"},
+					"enum": []string{"open", "snapshot", "click", "fill", "type", "press", "download", "screenshot", "get_text", "eval", "wait", "back", "reload", "close"},
 				},
 				"url":     map[string]any{"type": "string", "description": "Target URL (for action=open)"},
 				"ref":     map[string]any{"type": "string", "description": "Element ref like @e1 or CSS selector (for click/fill/type/get_text)"},
@@ -100,7 +114,7 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, ws string, allowPr
 				return "", fmt.Errorf("browser requires externally enforced network isolation (web.browser_egress_isolated) or explicit allow_private_net")
 			}
 			closeArgs := append(cmdArgs[:len(cmdArgs):len(cmdArgs)], "close")
-			var screenshot, tmp string
+			var staged, deliverTarget string
 			switch action {
 			case "open":
 				if _, err := web.ValidateURLWithPolicy(urlStr, allowPrivate, egress); err != nil {
@@ -129,6 +143,24 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, ws string, allowPr
 				cmdArgs = append(cmdArgs, "type", ref, val)
 			case "press":
 				cmdArgs = append(cmdArgs, "press", cmp.Or(val, "Enter"))
+			case "download":
+				if ref == "" {
+					return "", fmt.Errorf("ref is required for download")
+				}
+				if val == "" {
+					val = "download-" + uuid.New().String()
+				}
+				if !validDownloadTarget(val) {
+					return "", fmt.Errorf("expected a local filename in the workspace root without a leading dot")
+				}
+				deliverTarget = val
+				dir, err := os.MkdirTemp(ws, ".mote-download-")
+				if err != nil {
+					return "", err
+				}
+				defer func() { retErr = errors.Join(retErr, os.RemoveAll(dir)) }()
+				staged = filepath.Join(dir, "download")
+				cmdArgs = append(cmdArgs, "download", ref, staged)
 			case "screenshot":
 				if val == "" {
 					val = "screenshot-" + uuid.New().String() + ".png"
@@ -136,14 +168,14 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, ws string, allowPr
 				if !filepath.IsLocal(val) || strings.Contains(val, "..") || !strings.EqualFold(filepath.Ext(val), ".png") {
 					return "", fmt.Errorf("expected a local .png path")
 				}
-				screenshot = val
+				deliverTarget = val
 				dir, err := os.MkdirTemp(ws, ".mote-screen-")
 				if err != nil {
 					return "", err
 				}
 				defer func() { retErr = errors.Join(retErr, os.RemoveAll(dir)) }()
-				tmp = filepath.Join(dir, "capture.png")
-				cmdArgs = append(cmdArgs, "screenshot", tmp)
+				staged = filepath.Join(dir, "capture.png")
+				cmdArgs = append(cmdArgs, "screenshot", staged)
 				if full {
 					cmdArgs = append(cmdArgs, "--full")
 				}
@@ -212,33 +244,20 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, ws string, allowPr
 				delete(mgr.sessions, name)
 				mgr.mu.Unlock()
 			}
-			if screenshot != "" {
-				root, err := os.OpenRoot(ws)
-				if err != nil {
+			if deliverTarget != "" {
+				if err := deliverStagedFile(ws, staged, deliverTarget); err != nil {
 					return "", err
 				}
-				defer func() { retErr = errors.Join(retErr, root.Close()) }()
-				rel, err := workspace.Relative(ws, tmp)
-				if err != nil {
-					return "", err
+				result := deliverTarget
+				if hooks.Publish != nil {
+					summary, pubErr := hooks.Publish(ctx, deliverTarget)
+					if pubErr != nil {
+						result += "\n[artifact not published: " + pubErr.Error() + "]"
+					} else if summary != "" {
+						result += "\n" + summary
+					}
 				}
-				img, err := workspace.Read(root, rel)
-				if err != nil {
-					return "", err
-				}
-				if !img.Exists {
-					return "", fmt.Errorf("browser produced no screenshot")
-				}
-				f, err := root.OpenFile(screenshot, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-				if err != nil {
-					return "", err
-				}
-				_, err = f.Write(img.Data)
-				closeErr := f.Close()
-				if err != nil {
-					return "", err
-				}
-				return screenshot, closeErr
+				return result, nil
 			}
 			return strings.TrimSpace(out), nil
 		},
@@ -282,6 +301,66 @@ func (m *Manager) CloseSession(id string) error {
 		delete(m.sessions, name)
 	}
 	return result
+}
+
+func validDownloadTarget(target string) bool {
+	return filepath.IsLocal(target) && filepath.Dir(target) == "." && !strings.HasPrefix(target, ".") &&
+		!strings.ContainsAny(target, "\\/:*?\"<>|\x00\r\n")
+}
+
+func deliverStagedFile(ws, staged, target string) error {
+	root, err := os.OpenRoot(ws)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	rel, err := workspace.Relative(ws, staged)
+	if err != nil {
+		return err
+	}
+	img, err := workspace.Read(root, rel)
+	if err != nil {
+		return err
+	}
+	if !img.Exists {
+		return fmt.Errorf("browser produced no file")
+	}
+	f, err := root.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	_, writeErr := f.Write(img.Data)
+	closeErr := f.Close()
+	if err := errors.Join(writeErr, closeErr); err != nil {
+		_ = root.Remove(target)
+		return err
+	}
+	return nil
+}
+
+func sweepStaleBrowserTemp(ws string, maxAge time.Duration) {
+	if maxAge <= 0 || ws == "" {
+		return
+	}
+	entries, err := os.ReadDir(ws)
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-maxAge)
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, ".mote-screen-") && !strings.HasPrefix(name, ".mote-download-") {
+			continue
+		}
+		if entry.Type()&os.ModeSymlink != 0 || !entry.IsDir() {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		_ = os.RemoveAll(filepath.Join(ws, name))
+	}
 }
 
 func browserSessionName(runtimeID, sessionID, label string) string {

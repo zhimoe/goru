@@ -81,6 +81,12 @@ func TestPolicyDevToolchainApproval(t *testing.T) {
 	if d, _ := yoloPolicy.Evaluate("s1", "browser", protocol.RiskExec, map[string]any{"action": "eval"}); d != DecisionAsk {
 		t.Fatalf("browser eval should require review, got %s", d)
 	}
+	if d, _ := yoloPolicy.Evaluate("s1", "browser", protocol.RiskExec, map[string]any{"action": "download", "ref": "@e1"}); d != DecisionAsk {
+		t.Fatalf("browser download should require review, got %s", d)
+	}
+	if d, _ := yoloPolicy.Evaluate("s1", "browser", protocol.RiskExec, map[string]any{"action": "click", "ref": "@e1"}); d != DecisionAllow {
+		t.Fatalf("browser click in yolo = %s", d)
+	}
 
 	ask := NewPolicyEngine(ws, config.PermissionsConfig{Mode: "ask"})
 	if d, _ := ask.Evaluate("s1", "run_command", protocol.RiskExec, map[string]any{"command": "go test ./..."}); d != DecisionAsk {

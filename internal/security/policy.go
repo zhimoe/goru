@@ -231,8 +231,13 @@ func (p *PolicyEngine) EvaluateMode(mode, sessionID, toolName, riskLevel string,
 			return DecisionAsk, "compound command, interpreter or destructive operation"
 		}
 	}
-	if toolName == "browser" && args["action"] == "eval" && !p.hasSessionGrant(sessionID, toolName, args) {
-		return DecisionAsk, "JavaScript can access browser data and network"
+	if toolName == "browser" && !p.hasSessionGrant(sessionID, toolName, args) {
+		switch args["action"] {
+		case "eval":
+			return DecisionAsk, "JavaScript can access browser data and network"
+		case "download":
+			return DecisionAsk, "browser downloads write files from untrusted origins"
+		}
 	}
 	if matchesAnyRule(p.allowRules, toolName, args) {
 		return DecisionAllow, "matched allow rule"

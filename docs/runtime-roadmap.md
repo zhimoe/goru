@@ -15,7 +15,7 @@
 - [ ] G4 追加 DOCX、PPTX 和图表生成。用同一组样本在 TUI 与 Web 比对结果，验证 20 MiB 文件和刷新后下载。
 - [ ] G5 验证 `internal/proc` 的进程组取消、浏览器异常回收和输出事件的限流、脱敏。测试长命令、断线和退出。
 - [ ] G6 用可选检索 MCP 检查项目资料的权限与来源。Windows 原生无沙箱模式由现有平台行为和 CI 覆盖；原生 OS 沙箱明确不做。
-- [ ] P1 浏览器。验证并行会话的 Cookie 隔离、任务取消与进程清理。为截图、下载、表单提交和用户接管设计授权与产物交付流程。
+- [ ] P1 浏览器。并行会话隔离、取消/超时进程组清理、截图与下载的审批和 Web 产物交付已验证；人工接管浏览器仍待实现。
 - [x] P1 远程 MCP。按工作区保存 OAuth 凭据，`mote mcp login/logout/status` 管理；模拟授权服务验证受保护资源与授权服务器发现（含 `WWW-Authenticate` 回退）、动态客户端注册、PKCE S256、资源绑定、过期/401 续期和撤销。参见 [配置说明](configuration.md#远程-mcp-oauth) 与 [MCP OAuth 回归](../internal/mcp/oauth_test.go)。
 
 ## 独立 Web 平台

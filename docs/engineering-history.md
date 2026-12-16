@@ -11,6 +11,10 @@
 
 详见 [TUI 命令](tui-commands.md)。下面为较早版本的对照记录。
 
+## 浏览器隔离与产物交付（2026-12-16）
+
+- [x] 浏览器会话隔离与清理。并行 Mote 会话使用独立 `--session` 与 daemon；关闭单个会话只关闭对应浏览器；取消/超时杀掉整个进程组并回收子进程；启动时清理超过 1 小时的遗留 `.mote-screen-*`/`.mote-download-*` 目录。`screenshot` 与新增 `download` 动作只写工作区新文件（`O_EXCL`，不覆盖），启用 `--files` 时自动发布为会话产物，发布失败给出警告并保留本地文件；`download`/`eval` 在 yolo 下仍要求审批。回归见[浏览器交付、隔离、取消测试](../internal/tools/browser/delivery_test.go)、[Web 产物自动发布](../internal/core/runtime/browser_artifact_test.go)和[策略测试](../internal/security/security_test.go)。
+
 ## 远程 MCP OAuth（2026-12-16）
 
 - [x] 远程 MCP 授权按工作区隔离存储（0600 凭据、0700 目录）。实现 RFC 9728 受保护资源发现及 `WWW-Authenticate resource_metadata` 回退、RFC 8414/OIDC 授权服务器发现与 issuer 校验、动态客户端注册、PKCE S256、`resource` 绑定、过期前与 401 自动刷新重试、撤销后删除凭据，以及 `mote mcp login/logout/status`。模拟授权服务回归见 [OAuth 测试](../internal/mcp/oauth_test.go) 与 [CLI 参数/错误](../internal/cli/cli_test.go)。
