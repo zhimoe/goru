@@ -17,23 +17,24 @@ import (
 
 	"github.com/zhimoe/mote/internal/config"
 	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/security"
 	"github.com/zhimoe/mote/internal/tools"
 	"golang.org/x/net/html"
 )
 
 // ValidateURL blocks non-HTTP(S) schemes and private/loopback/metadata IPs unless allowPrivate is true.
 func ValidateURL(rawURL string, allowPrivate bool) (*url.URL, error) {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
+	return ValidateURLWithPolicy(rawURL, allowPrivate, nil)
+}
+
+// ValidateURLWithPolicy applies the configured egress host rules and the
+// private-network boundary before a request is sent.
+func ValidateURLWithPolicy(rawURL string, allowPrivate bool, policy *security.EgressPolicy) (*url.URL, error) {
+	u, err := policy.CheckURL(rawURL)
 	if err != nil {
-		return nil, fmt.Errorf("invalid URL: %w", err)
-	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return nil, fmt.Errorf("unsupported URL scheme %q (only http/https allowed)", u.Scheme)
+		return nil, err
 	}
 	host := u.Hostname()
-	if host == "" {
-		return nil, fmt.Errorf("URL missing host")
-	}
 	if !allowPrivate {
 		if strings.EqualFold(host, "localhost") || strings.HasSuffix(strings.ToLower(host), ".local") {
 			return nil, fmt.Errorf("blocked private host %q", host)
@@ -49,12 +50,15 @@ func isBlockedIP(ip net.IP) bool {
 	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
 }
 
-func newSafeHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client {
+func newSafeHTTPClient(timeout time.Duration, allowPrivate bool, policy *security.EgressPolicy) *http.Client {
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			host, port, err := net.SplitHostPort(addr)
 			if err != nil {
+				return nil, err
+			}
+			if err := policy.CheckHost(host); err != nil {
 				return nil, err
 			}
 			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
@@ -80,7 +84,7 @@ func newSafeHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client {
 			if len(via) >= 5 {
 				return fmt.Errorf("too many redirects")
 			}
-			_, err := ValidateURL(req.URL.String(), allowPrivate)
+			_, err := ValidateURLWithPolicy(req.URL.String(), allowPrivate, policy)
 			return err
 		},
 	}
@@ -88,13 +92,17 @@ func newSafeHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client {
 
 // Register registers web_fetch and web_search tools.
 func Register(reg *tools.Registry, cfg config.WebToolsConfig, allowPrivate bool) {
+	policy, err := security.NewEgressPolicy(cfg.AllowedDomains, cfg.DeniedDomains)
+	if err != nil {
+		policy = security.DenyAllEgress()
+	}
 	if cfg.FetchEnabled {
 		maxBytes := cfg.FetchMaxBytes
 		if maxBytes <= 0 {
 			maxBytes = 1 << 20
 		}
 		timeout := time.Duration(cmp.Or(cfg.FetchTimeoutSec, 30)) * time.Second
-		client := newSafeHTTPClient(timeout, allowPrivate)
+		client := newSafeHTTPClient(timeout, allowPrivate, policy)
 
 		reg.MustRegister(&tools.FuncTool{
 			ToolName: "web_fetch",
@@ -109,9 +117,10 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, allowPrivate bool)
 			Risk:      protocol.RiskRead,
 			Parallel:  true,
 			IsTainted: true,
+			IsEgress:  true,
 			ExecuteFn: func(ctx context.Context, args map[string]any) (string, error) {
 				rawURL, _ := args["url"].(string)
-				if _, err := ValidateURL(rawURL, allowPrivate); err != nil {
+				if _, err := ValidateURLWithPolicy(rawURL, allowPrivate, policy); err != nil {
 					return "", err
 				}
 				req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
@@ -139,7 +148,7 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, allowPrivate bool)
 	}
 
 	provider := cmp.Or(cfg.SearchProvider, "duckduckgo")
-	searchClient := newSafeHTTPClient(20*time.Second, allowPrivate)
+	searchClient := newSafeHTTPClient(20*time.Second, allowPrivate, policy)
 	reg.MustRegister(&tools.FuncTool{
 		ToolName: "web_search",
 		ToolDesc: "Search the web using the configured search provider (DuckDuckGo, Tavily, Brave, or SearXNG).",
@@ -154,6 +163,7 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, allowPrivate bool)
 		Risk:      protocol.RiskRead,
 		Parallel:  true,
 		IsTainted: true,
+		IsEgress:  true,
 		ExecuteFn: func(ctx context.Context, args map[string]any) (string, error) {
 			q, _ := args["query"].(string)
 			if strings.TrimSpace(q) == "" {

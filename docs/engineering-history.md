@@ -11,6 +11,10 @@
 
 详见 [TUI 命令](tui-commands.md)。下面为较早版本的对照记录。
 
+## 出口策略与污点审批（2026-12-16）
+
+- [x] Web 内容不可信边界。`web.allowed_domains`/`web.denied_domains` 对抓取、搜索和浏览器生效，在拨号、初始请求和重定向时校验并拒绝 URL 内嵌凭据；浏览器启用 allowlist 时传递 `--allowed-domains`。轮次消费不可信工具输出后，后续执行或外部工具调用需重新审批，即使处于 `auto`/`yolo`。回归见[出口策略](../internal/security/egress_test.go)、[抓取与重定向](../internal/tools/web/egress_test.go)和[引擎污点审批](../internal/core/engine/taint_test.go)。
+
 ## 会话配置隔离（2026-12-16）
 
 - [x] C06 恢复一致性。会话记录持久化模型、推理强度、禁用工具、计划草稿/任务/进入前模式和非隔离子代理原始授权范围；切换会话不再改写全局 provider profile 或凭据。凭据缺失时历史仍可打开，新轮次返回明确错误。独立工作树代理重启后明确拒绝续跑。[运行时设置隔离](../internal/core/runtime/session_settings_test.go)、[存储往返](../internal/store/session_settings_test.go)、[TUI 切换恢复](../internal/transport/tui/session_settings_test.go)、[headless](../internal/transport/headless/session_settings_test.go) 与 [ACP 恢复](../internal/transport/acp/session_test.go)均有回归。

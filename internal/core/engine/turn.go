@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"sync/atomic"
+
 	"github.com/zhimoe/mote/internal/llm"
 	"github.com/zhimoe/mote/internal/protocol"
 )
@@ -60,7 +62,19 @@ type TurnState struct {
 	Send     func(protocol.EventType, map[string]any)
 	usage    *protocol.Usage
 	budget   *TurnBudget
+	tainted  atomic.Bool
 }
+
+// MarkTainted records that untrusted tool output entered this turn. Subsequent
+// mutating or external tool calls require fresh approval.
+func (s *TurnState) MarkTainted() {
+	if s != nil {
+		s.tainted.Store(true)
+	}
+}
+
+// Tainted reports whether untrusted tool output has entered this turn.
+func (s *TurnState) Tainted() bool { return s != nil && s.tainted.Load() }
 
 func CurrentTurn(ctx context.Context) *TurnState {
 	v, _ := ctx.Value(stateKey{}).(*TurnState)

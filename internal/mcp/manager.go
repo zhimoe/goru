@@ -159,6 +159,7 @@ func (m *Manager) connectOne(ctx context.Context, name string, cfg config.MCPSer
 			Risk:        ClassifyToolRisk(t),
 			Parallel:    false,
 			IsTainted:   true,
+			IsEgress:    true,
 			SkipConfirm: !cfg.RequireConfirmation,
 			OutputFn: func(execCtx context.Context, args map[string]any) (tools.Output, error) {
 				ms.gate.RLock()

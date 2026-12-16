@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -138,16 +139,62 @@ type AgentConfig struct {
 
 // WebToolsConfig configures web_fetch, web_search, and agent-browser.
 type WebToolsConfig struct {
-	FetchEnabled          bool   `json:"fetch_enabled"`
-	FetchMaxBytes         int64  `json:"fetch_max_bytes,omitzero"`
-	FetchTimeoutSec       int    `json:"fetch_timeout_sec,omitzero"`
-	SearchProvider        string `json:"search_provider,omitempty"` // "duckduckgo" | "tavily" | "brave" | "searxng"
-	SearchURL             string `json:"search_url,omitempty"`
-	SearchKeyEnv          string `json:"search_key_env,omitempty"`
-	BrowserEgressIsolated bool   `json:"browser_egress_isolated,omitzero"`
-	BrowserEnabled        bool   `json:"browser_enabled"`
-	BrowserBinary         string `json:"browser_binary,omitempty"` // defaults to "agent-browser"
-	BrowserProvider       string `json:"browser_provider,omitempty"`
+	FetchEnabled          bool     `json:"fetch_enabled"`
+	FetchMaxBytes         int64    `json:"fetch_max_bytes,omitzero"`
+	FetchTimeoutSec       int      `json:"fetch_timeout_sec,omitzero"`
+	SearchProvider        string   `json:"search_provider,omitempty"` // "duckduckgo" | "tavily" | "brave" | "searxng"
+	SearchURL             string   `json:"search_url,omitempty"`
+	SearchKeyEnv          string   `json:"search_key_env,omitempty"`
+	BrowserEgressIsolated bool     `json:"browser_egress_isolated,omitzero"`
+	BrowserEnabled        bool     `json:"browser_enabled"`
+	BrowserBinary         string   `json:"browser_binary,omitempty"` // defaults to "agent-browser"
+	BrowserProvider       string   `json:"browser_provider,omitempty"`
+	AllowedDomains        []string `json:"allowed_domains,omitempty"`
+	DeniedDomains         []string `json:"denied_domains,omitempty"`
+}
+
+// NormalizeDomainRule validates and canonicalizes one egress domain rule.
+// Rules are exact lower-case hosts or wildcard subdomains such as "*.example.com".
+func NormalizeDomainRule(raw string) (string, error) {
+	rule := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(raw)), ".")
+	if rule == "" {
+		return "", errors.New("empty domain rule")
+	}
+	base := rule
+	if rest, ok := strings.CutPrefix(rule, "*."); ok {
+		if rest == "" {
+			return "", fmt.Errorf("invalid domain rule %q", raw)
+		}
+		base = rest
+	}
+	if base == "*" || strings.ContainsAny(base, "*/:@ \t\r\n") || strings.HasPrefix(base, ".") {
+		return "", fmt.Errorf("invalid domain rule %q", raw)
+	}
+	for label := range strings.SplitSeq(base, ".") {
+		if label == "" || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return "", fmt.Errorf("invalid domain rule %q", raw)
+		}
+		for _, r := range label {
+			if !(r >= 'a' && r <= 'z') && !(r >= '0' && r <= '9') && r != '-' && r != '_' {
+				return "", fmt.Errorf("invalid domain rule %q", raw)
+			}
+		}
+	}
+	return rule, nil
+}
+
+func normalizeDomainRules(rules []string) ([]string, error) {
+	out := make([]string, 0, len(rules))
+	for _, raw := range rules {
+		rule, err := NormalizeDomainRule(raw)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(out, rule) {
+			out = append(out, rule)
+		}
+	}
+	return out, nil
 }
 
 // PluginsConfig configures the MoeJS sandboxed plugin runtime.
@@ -438,6 +485,15 @@ func (c *Config) Validate() error {
 	}
 	c.Files.MaxUploadBytes = cmp.Or(c.Files.MaxUploadBytes, 8<<20)
 	c.Files.MaxSessionArtifacts = cmp.Or(c.Files.MaxSessionArtifacts, 32)
+	allowed, err := normalizeDomainRules(c.Web.AllowedDomains)
+	if err != nil {
+		return fmt.Errorf("web.allowed_domains: %w", err)
+	}
+	denied, err := normalizeDomainRules(c.Web.DeniedDomains)
+	if err != nil {
+		return fmt.Errorf("web.denied_domains: %w", err)
+	}
+	c.Web.AllowedDomains, c.Web.DeniedDomains = allowed, denied
 	mode, err := ParsePermissionMode(c.Permissions.Mode)
 	if err != nil {
 		return err

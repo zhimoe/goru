@@ -109,6 +109,13 @@ func (p *PolicyEngine) GrantSession(sessionID, toolName string, args map[string]
 	p.sessionGrants[sessionID][grantKey(toolName, args)] = true
 }
 
+// HasSessionGrant reports whether the exact tool call was persistently approved in this session.
+func (p *PolicyEngine) HasSessionGrant(sessionID, toolName string, args map[string]any) bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.hasSessionGrant(sessionID, toolName, args)
+}
+
 func (p *PolicyEngine) hasSessionGrant(sessionID, toolName string, args map[string]any) bool {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {

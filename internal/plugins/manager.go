@@ -242,6 +242,7 @@ func (m *Manager) LoadSource(name, path, source string) PluginInfo {
 				Risk:       risk,
 				Parallel:   false,
 				IsTainted:  true,
+				IsEgress:   true,
 				ExecuteFn: func(ctx context.Context, callArgs map[string]any) (string, error) {
 					lp.mu.Lock()
 					defer lp.mu.Unlock()

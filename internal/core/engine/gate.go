@@ -85,11 +85,22 @@ func (e *Engine) ExecuteToolGate(
 	}
 
 	cp, ok := tool.(tools.ConfirmationPolicy)
+	state := CurrentTurn(ctx)
 	mode := ""
-	if state := CurrentTurn(ctx); state != nil {
+	if state != nil {
 		mode = state.Mode
 	}
 	decision, reason := e.policy.EvaluateMode(mode, sessionID, tc.Name, tool.RiskLevel(), tc.Arguments, ok && cp.SkipConfirmation())
+	if decision == security.DecisionAllow && state.Tainted() && !e.policy.HasSessionGrant(sessionID, tc.Name, tc.Arguments) {
+		egress := false
+		if et, ok := tool.(tools.EgressTool); ok {
+			egress = et.Egress()
+		}
+		if tool.RiskLevel() == protocol.RiskExec || egress {
+			decision = security.DecisionAsk
+			reason = "session consumed untrusted content; approval required for execution or external actions"
+		}
+	}
 	switch decision {
 	case security.DecisionDeny:
 		e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "deny", tool.RiskLevel(), reason, tc.Arguments)
@@ -244,6 +255,7 @@ func (e *Engine) ExecuteToolGate(
 	res.Content, res.SpillPath = tools.SpillOutput(e.cfg.DataDir, sessionID, res.Content)
 	if res.Tainted && !res.IsError {
 		res.Content = security.FrameUntrusted(tc.Name, res.Content)
+		state.MarkTainted()
 	}
 
 	if e.plugins != nil {

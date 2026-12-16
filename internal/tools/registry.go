@@ -38,6 +38,13 @@ type ConfirmationPolicy interface {
 	SkipConfirmation() bool
 }
 
+// EgressTool marks tools that can send data outside the local workspace, such
+// as web requests, remote extensions, or browser automation. After untrusted
+// content enters a turn, egress tools require fresh approval even in auto/yolo modes.
+type EgressTool interface {
+	Egress() bool
+}
+
 // FuncTool is a convenient struct-based Tool implementation.
 type Output struct {
 	Text   string
@@ -54,6 +61,7 @@ type FuncTool struct {
 	Risk        string
 	Parallel    bool
 	IsTainted   bool
+	IsEgress    bool
 	SkipConfirm bool
 	PreviewFn   func(args map[string]any) string
 	ExecuteFn   func(ctx context.Context, args map[string]any) (string, error)
@@ -65,6 +73,7 @@ func (f *FuncTool) Parameters() map[string]any { return f.ToolParams }
 func (f *FuncTool) RiskLevel() string          { return cmp.Or(f.Risk, protocol.RiskExec) }
 func (f *FuncTool) ParallelSafe() bool         { return f.Parallel }
 func (f *FuncTool) Tainted() bool              { return f.IsTainted }
+func (f *FuncTool) Egress() bool               { return f.IsEgress }
 func (f *FuncTool) Execute(ctx context.Context, args map[string]any) (string, error) {
 	if f.OutputFn != nil {
 		out, err := f.OutputFn(ctx, args)

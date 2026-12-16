@@ -12,6 +12,10 @@
 
 `ask`、`auto`、`plan` 和 `yolo` 控制审批。规则优先级为 deny、ask、allow。plan 禁止写入和执行。复杂 Shell 表达式和未识别命令即使在 yolo 下也需要确认。会话中的持续授权只匹配相同工具和参数。`git_commit` 默认提交已有暂存区，传 `paths` 时仅暂存并提交指定路径。
 
+`web.allowed_domains` 与 `web.denied_domains` 限制外部 HTTP 出口。规则为精确小写主机名或通配子域（如 `*.example.com`，同时匹配根域），deny 优先；配置非空 allow 时仅允许匹配主机。`web_fetch` 在发起请求、DNS 解析前的拨号和每次重定向时校验，并拒绝带 URL 凭据的地址；`web_search` 通过同一拨号策略限制搜索服务主机。设置 allow 时，`browser` 向 agent-browser 传入 `--allowed-domains` 并在打开 URL 前校验；仅设置 deny 时只拦截直接打开和重定向验证，页面内的子资源请求需要配合出口隔离或 allowlist。
+
+工具输出被标记为不可信（网页抓取/搜索、浏览器、MCP、插件、技能、脚本等）并进入当前轮次后，后续需要执行（`exec`）或访问外部能力（`web_fetch`、`web_search`、`browser`、MCP/插件工具）的调用即使在 `auto`/`yolo` 下也会重新要求审批；没有交互审批通道时拒绝。本地只读工具仍可继续使用，已按原工具和参数授权过的调用不重复询问。
+
 ## 数据留存
 
 SQLite 会话按工作区绝对路径查询。无法确定归属的旧审计记录保留在数据库中，工作区查询不显示。使用 `mote audit` 或 `GET /api/v1/audit` 查询审计记录。

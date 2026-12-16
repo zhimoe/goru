@@ -57,7 +57,9 @@
     "fetch_enabled": true,
     "search_provider": "duckduckgo",
     "browser_enabled": true,
-    "browser_binary": "agent-browser"
+    "browser_binary": "agent-browser",
+    "allowed_domains": [],
+    "denied_domains": []
   },
   "plugins": {
     "enabled": true,

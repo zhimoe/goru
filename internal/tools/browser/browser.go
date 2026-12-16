@@ -20,6 +20,7 @@ import (
 	"github.com/zhimoe/mote/internal/config"
 	"github.com/zhimoe/mote/internal/proc"
 	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/security"
 	"github.com/zhimoe/mote/internal/tools"
 	"github.com/zhimoe/mote/internal/tools/web"
 )
@@ -39,6 +40,10 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, ws string, allowPr
 	mgr := &Manager{sessions: make(map[string]session)}
 	bin := cmp.Or(strings.TrimSpace(cfg.BrowserBinary), "agent-browser")
 	namespace := uuid.New().String()
+	egress, err := security.NewEgressPolicy(cfg.AllowedDomains, cfg.DeniedDomains)
+	if err != nil {
+		egress = security.DenyAllEgress()
+	}
 
 	reg.MustRegister(&tools.FuncTool{
 		ToolName: "browser",
@@ -61,6 +66,7 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, ws string, allowPr
 		Risk:      protocol.RiskExec,
 		Parallel:  false,
 		IsTainted: true,
+		IsEgress:  true,
 		ExecuteFn: func(ctx context.Context, args map[string]any) (output string, retErr error) {
 			binPath, ok := Available(bin)
 			if !ok {
@@ -83,6 +89,9 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, ws string, allowPr
 			}
 			name := browserSessionName(namespace, sid, sess)
 			cmdArgs := []string{"--session", name}
+			if allowed := egress.AllowedDomains(); len(allowed) > 0 {
+				cmdArgs = append(cmdArgs, "--allowed-domains", strings.Join(allowed, ","))
+			}
 			if cfg.BrowserProvider != "" {
 				cmdArgs = append(cmdArgs, "-p", cfg.BrowserProvider)
 			}
@@ -94,7 +103,7 @@ func Register(reg *tools.Registry, cfg config.WebToolsConfig, ws string, allowPr
 			var screenshot, tmp string
 			switch action {
 			case "open":
-				if _, err := web.ValidateURL(urlStr, allowPrivate); err != nil {
+				if _, err := web.ValidateURLWithPolicy(urlStr, allowPrivate, egress); err != nil {
 					return "", err
 				}
 				cmdArgs = append(cmdArgs, "open", urlStr)
