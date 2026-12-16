@@ -1,9 +1,0 @@
-{
-  "id": "hard-03-multifile-feature",
-  "title": "Multi-file issue tracker: close, filter, and CLI",
-  "category": "feature",
-  "difficulty": "L4",
-  "timeout_sec": 360,
-  "prompt": "Extend this issue tracker without modifying test_service.py. (1) Add IssueService.close(issue_id): find the issue, set its status to 'closed', persist it, and return it; raise KeyError('issue not found: <id>') when it does not exist. (2) Add IssueService.list(status=None): no argument returns all issues; a status string returns only matching issues. (3) Extend cli.run: `close:ID` closes the issue and appends `closed <id> <status>`; `list:open`, `list:closed`, `list:all` filter accordingly; bare `list` keeps current behavior. Keep the existing add/list behavior and run the existing tests.",
-  "expected_behavior": "close persists status changes, filters work across service instances, CLI output is stable, and existing tests pass."
-}

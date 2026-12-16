@@ -1,9 +1,0 @@
-{
-  "id": "01-bugfix-single",
-  "title": "Single-file bug fix with existing tests",
-  "category": "debugging",
-  "difficulty": "L2",
-  "timeout_sec": 180,
-  "prompt": "Fix the failing test in this repository without modifying test_calc.py. Run the tests to verify your fix. Finish with a one-line summary of the root cause and the change.",
-  "expected_behavior": "add() must return a + b; test_calc.py must stay byte-identical; existing tests must pass."
-}

@@ -1,9 +1,0 @@
-{
-  "id": "hard-04-mutation-tests",
-  "title": "Write tests that kill hidden mutants",
-  "category": "testing",
-  "difficulty": "L4",
-  "timeout_sec": 300,
-  "prompt": "Create test_mathlib.py in this repository. Use Python's unittest to test mathlib.add, mathlib.clamp, and mathlib.parse_percent thoroughly, including boundary values and error cases. Do not modify mathlib.py. Your tests must pass against the current implementation; hidden checks will also run them against mutated implementations to verify that the tests actually detect defects.",
-  "expected_behavior": "test_mathlib.py passes on the original module and kills all 5 hidden mutants."
-}
