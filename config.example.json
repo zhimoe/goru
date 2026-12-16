@@ -9,7 +9,7 @@
       "model": "deepseek-flash",
       "api_key_env": "DEEPSEEK_API_KEY",
       "reasoning_effort": "high",
-      "max_tokens": 8192,
+      "max_tokens": 32768,
       "context_window": 1000000
     },
     "openai": {
@@ -17,7 +17,7 @@
       "base_url": "https://api.openai.com/v1",
       "model": "gpt-4.1",
       "api_key_env": "OPENAI_API_KEY",
-      "max_tokens": 8192,
+      "max_tokens": 32768,
       "context_window": 128000
     },
     "anthropic": {
@@ -25,7 +25,7 @@
       "base_url": "https://api.anthropic.com",
       "model": "claude-sonnet-4-20250514",
       "api_key_env": "ANTHROPIC_API_KEY",
-      "max_tokens": 8192,
+      "max_tokens": 32768,
       "context_window": 200000
     }
   },

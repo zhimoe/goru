@@ -114,7 +114,8 @@ func Environment() []string {
 		"SystemRoot", "SystemDrive", "COMSPEC", "PATHEXT", "USERPROFILE", "WINDIR",
 		"LOCALAPPDATA", "APPDATA", "ProgramFiles", "ProgramFiles(x86)", "CommonProgramFiles", "ProgramData",
 		"HOMEDRIVE", "HOMEPATH", "PSModulePath",
-		"GOPATH", "GOCACHE", "GOMODCACHE",
+		"GOPATH", "GOCACHE", "GOMODCACHE", "GOROOT", "GOTMPDIR",
+		"RUSTUP_HOME", "CARGO_HOME", "RUSTUP_TOOLCHAIN",
 	}
 	for _, k := range keys {
 		if v, ok := os.LookupEnv(k); ok {

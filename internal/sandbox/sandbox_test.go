@@ -4,10 +4,29 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/zhimoe/mote/internal/config"
 )
+
+func TestEnvironmentPreservesToolchainVars(t *testing.T) {
+	for _, key := range []string{"GOPATH", "GOCACHE", "GOMODCACHE", "GOROOT", "GOTMPDIR", "RUSTUP_HOME", "CARGO_HOME", "RUSTUP_TOOLCHAIN"} {
+		t.Setenv(key, "keep-"+key)
+	}
+	env := Environment()
+	got := map[string]string{}
+	for _, entry := range env {
+		if i := strings.IndexByte(entry, '='); i >= 0 {
+			got[entry[:i]] = entry[i+1:]
+		}
+	}
+	for _, key := range []string{"GOPATH", "GOCACHE", "GOMODCACHE", "GOROOT", "GOTMPDIR", "RUSTUP_HOME", "CARGO_HOME", "RUSTUP_TOOLCHAIN"} {
+		if got[key] != "keep-"+key {
+			t.Fatalf("Environment() missing preserved %s=%q (got %q)", key, "keep-"+key, got[key])
+		}
+	}
+}
 
 func TestSandboxDetectAndWorkspaceWrite(t *testing.T) {
 	ws := t.TempDir()

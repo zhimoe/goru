@@ -37,6 +37,8 @@ SQLite 会话按工作区绝对路径查询。无法确定归属的旧审计记�
 - `agent.max_parallel_agents` 为每个根轮次的活跃子代理上限，默认和零值均为 4。同步、后台和嵌套代理都占用名额，达到上限时立即返回工具错误。独立根轮次互不占用。
 - `agent.max_cost_usd` 为零时不限制费用。正值时，同一任务树一次只允许一个模型请求（含自动压缩），按返回的用量估算扣费后放行下一次。单次请求可能超额。同步用量已计入父 trace，后台用量查各自的 trace。汇总时不要重复累加同步子任务。
 
+- 所有内置 profile 默认 `max_tokens=32768`（此前为 8192），避免 high 思考级别下推理内容耗尽输出预算而提前结束；需要更长回复时可在 profile 中继续调大。沙箱子进程环境白名单保留 `GOPATH`/`GOCACHE`/`GOMODCACHE`/`GOROOT`/`GOTMPDIR` 以及 `RUSTUP_HOME`/`CARGO_HOME`/`RUSTUP_TOOLCHAIN`，便于 Go/Rust 工具链在 workspace-write 下工作。临时文件应写入工作区内，系统 `/tmp` 在 macOS 沙箱下不可写。
+
 ## 执行环境与验收
 
 **默认策略**　保留 workspace-write 和 require=true。工作区写权限适用于受保护的子进程，不保证任意文件读取受限。macOS 已取消对系统临时目录的通用写入授权。需要临时文件的工具应使用工作区内专用目录。doctor 会尝试通过已启用的后端启动短命令。容器中即使安装了 bwrap，内核仍可能拒绝创建命名空间，应在目标环境复跑下列检查。

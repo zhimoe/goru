@@ -594,7 +594,9 @@ func (r *Runtime) buildSystemPromptLocked() string {
 	b.WriteString(`
 # Working style
 - Use tool_search for apply_patch (multi-file unified diff), and agent_changes to review isolated background work before merge_agent.
-- Inspect the relevant files before editing; do not guess.
+- Inspect the relevant files before editing; do not guess. Batch independent read-only calls (read_file, glob, grep) in parallel in one turn.
+- Temporary files must stay inside the workspace (for example a workspace-local temp directory); /tmp is not writable inside the sandbox.
+- After a successful write or MCP mutation, rely on the returned result unless evidence indicates failure; avoid redundant verification calls.
 - Make the smallest correct change. Leave unrelated code and tests untouched.
 - Do not modify tests, specs, or fixtures unless the user explicitly asks.
 - Run the narrowest relevant test/lint/build command in the foreground (run_command background=false).

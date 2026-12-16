@@ -231,7 +231,7 @@ func Default() Config {
 			BaseURL:       p.DefaultURL,
 			Model:         p.DefaultModel,
 			APIKeyEnv:     p.EnvVar,
-			MaxTokens:     8192,
+			MaxTokens:     32768,
 			ContextWindow: cw,
 		}
 	}
@@ -341,7 +341,7 @@ func Load(workspace string, configPath string, trustProject bool) (Config, *Cred
 			prof.RequiresAPIKey = entry.RequiresAPIKey
 		}
 		if prof.MaxTokens <= 0 {
-			prof.MaxTokens = 8192
+			prof.MaxTokens = 32768
 		}
 		if prof.ContextWindow <= 0 {
 			prof.ContextWindow = 128000
@@ -447,7 +447,7 @@ func (c *Config) Validate() error {
 		if v := p.Prices; v != nil && min(v.Input, v.Output, v.CacheRead, v.CacheWrite) < 0 {
 			return fmt.Errorf("negative token price in profile %q", name)
 		}
-		if p.ThinkingBudget != 0 && (p.ThinkingBudget < 1024 || p.ThinkingBudget >= cmp.Or(p.MaxTokens, 8192)) {
+		if p.ThinkingBudget != 0 && (p.ThinkingBudget < 1024 || p.ThinkingBudget >= cmp.Or(p.MaxTokens, 32768)) {
 			return fmt.Errorf("invalid thinking_budget in %q", name)
 		}
 		p.ReasoningEffort = ClampThinkingLevel(p.Provider, p.Model, p.ReasoningEffort)
@@ -549,14 +549,14 @@ func (c *Config) ActiveProfile(providerName string) (string, ProviderProfile) {
 			BaseURL:       info.DefaultURL,
 			Model:         info.DefaultModel,
 			APIKeyEnv:     info.EnvVar,
-			MaxTokens:     8192,
+			MaxTokens:     32768,
 			ContextWindow: 128000,
 		}
 	}
 	return name, ProviderProfile{
 		Provider:      ProviderOpenAI,
 		Model:         name,
-		MaxTokens:     8192,
+		MaxTokens:     32768,
 		ContextWindow: 128000,
 	}
 }
