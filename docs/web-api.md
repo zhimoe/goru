@@ -37,6 +37,8 @@ curl -fsS -H "$auth" "$api/sessions/$sid/state"
 | `DELETE /api/v1/sessions/{id}` | 空闲会话删除成功返回 204，运行中返回 409。默认保留磁盘文件。托管上传清理见下文 `purge_files`。 |
 | `POST /api/v1/model` 和 `POST /api/v1/mode` | JSON 中指定已有 session_id，分别配置 provider/model 或 mode。已开始的轮次保留原设置。 |
 
+HTTP 会话列表最多返回 100 条并包含子代理会话；JSON-RPC `session.list` 默认排除子代理并支持 `limit` 与 `include_subagents`。实时 `audit` 事件只由 JSON-RPC 推送；HTTP 使用 `GET /api/v1/audit` 查询，因此 HTTP `/api/v1/capabilities` 不包含 `audit.stream`，JSON-RPC `capabilities` 包含。`POST /api/v1/model` 的会话模型切换只在当前进程内生效，并会更新进程内 provider profile；推理强度的严格会话级隔离与跨进程恢复见路线图 C06。
+
 ## 排队、重试与重连
 
 HTTP prompt 的 queue_mode 默认 reject，忙时返回 409。传 `{"prompt":"整理结论","queue_mode":"enqueue","wait":false}` 时，空闲立即启动，忙时返回 202 并保存 queued 轮次。按入队顺序执行，出队时采用当时的模型和权限设置。取消当前轮次不会取消后续显式排队项。queue_mode 为 steer 时只接受文本，不支持 wait=true、图片、Schema 和幂等键，语义同 /steer。旧版 /followup 仍在上一轮成功后消费。内嵌 Web 显式发送 enqueue。旧 WebSocket 客户端省略模式时保留忙时插话行为。

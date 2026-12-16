@@ -19,6 +19,14 @@ import (
 // ProtocolVersion is the Desktop Host API contract version.
 const ProtocolVersion = 1
 
+// CapabilitySurface identifies the transport surface whose capabilities are reported.
+type CapabilitySurface string
+
+const (
+	CapabilitySurfaceHTTP CapabilitySurface = "http"
+	CapabilitySurfaceRPC  CapabilitySurface = "rpc"
+)
+
 // CapabilitiesLimits exposes key server/runtime bounds for host clients.
 type CapabilitiesLimits struct {
 	MaxImages           int `json:"max_images"`
@@ -79,7 +87,9 @@ type ModelsReport struct {
 }
 
 // Capabilities returns the runtime's versioned capabilities for desktop hosts.
-func (r *Runtime) Capabilities() CapabilitiesReport {
+// Features are scoped to surface because capabilities such as audit.stream are
+// provided by the transport rather than the runtime.
+func (r *Runtime) Capabilities(surface CapabilitySurface) CapabilitiesReport {
 	r.mu.RLock()
 	cfg := r.Config
 	trusted := r.Trusted
@@ -106,13 +116,17 @@ func (r *Runtime) Capabilities() CapabilitiesReport {
 		"sessions.export",
 		"models.list",
 		"usage",
-		"audit.stream",
+	}
+	if surface == CapabilitySurfaceRPC {
+		features = append(features, "audit.stream")
+	}
+	features = append(features,
 		"images",
 		"mcp",
 		"skills",
 		"plugins",
 		"subagents",
-	}
+	)
 	if r.filesEnabled {
 		features = append(features, "files.artifacts")
 	}

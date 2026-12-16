@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -225,6 +226,15 @@ func TestRPCDesktopHostCapabilitiesSessionsDiffRewindAndSearch(t *testing.T) {
 	}
 	if strings.Contains(protocol.MarshalJSONString(caps), "sk-secret-do-not-leak") {
 		t.Fatal("capabilities leaked secret")
+	}
+	var rpcCaps runtime.CapabilitiesReport
+	if raw, err := json.Marshal(caps); err != nil {
+		t.Fatalf("marshal capabilities: %v", err)
+	} else if err := json.Unmarshal(raw, &rpcCaps); err != nil {
+		t.Fatalf("decode capabilities: %v", err)
+	}
+	if !slices.Contains(rpcCaps.Features, "audit.stream") {
+		t.Fatalf("RPC capabilities must advertise audit.stream: %+v", rpcCaps.Features)
 	}
 	models := h.callOK("models.list", nil)
 	if strings.Contains(protocol.MarshalJSONString(models), "sk-secret-do-not-leak") {

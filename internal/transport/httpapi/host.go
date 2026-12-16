@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/zhimoe/mote/internal/core/runtime"
 	"github.com/zhimoe/mote/internal/protocol"
 	"github.com/zhimoe/mote/internal/store"
 )
@@ -40,7 +41,7 @@ func (s *Server) hostRoutes(mux *http.ServeMux) {
 }
 
 func (s *Server) handleCapabilities(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, s.rt.Capabilities())
+	writeJSON(w, http.StatusOK, s.rt.Capabilities(runtime.CapabilitySurfaceHTTP))
 }
 
 func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {

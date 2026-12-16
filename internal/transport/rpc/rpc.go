@@ -252,7 +252,7 @@ func (s *Server) handleRequest(ctx context.Context, req jsonRPCMessage) {
 
 	switch req.Method {
 	case "initialize", "capabilities":
-		reply(s.rt.Capabilities(), nil)
+		reply(s.rt.Capabilities(runtime.CapabilitySurfaceRPC), nil)
 
 	case "models.list":
 		reply(s.rt.ModelsCatalog(str("session_id")), nil)
