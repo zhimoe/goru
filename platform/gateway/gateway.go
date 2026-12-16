@@ -1,0 +1,573 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+)
+
+// Config configures the gateway server.
+type Config struct {
+	ObjectDir           string
+	TempDir             string
+	SessionTTL          time.Duration
+	SecureCookies       bool
+	DisableRegistration bool
+	WaitReady           bool
+	ReadyTimeout        time.Duration
+	SigningKey          []byte
+	SignedTTL           time.Duration
+}
+
+// Server is the multi-tenant gateway HTTP handler.
+type Server struct {
+	cfg        Config
+	store      *Store
+	objects    ObjectStore
+	runner     Runner
+	signer     *SignedURLs
+	httpClient *http.Client
+	now        func() time.Time
+}
+
+// NewServer constructs a gateway server.
+func NewServer(store *Store, objects ObjectStore, runner Runner, cfg Config) (*Server, error) {
+	if store == nil {
+		return nil, errors.New("gateway store is required")
+	}
+	if objects == nil && cfg.ObjectDir != "" {
+		local, err := NewLocalObjectStore(cfg.ObjectDir)
+		if err != nil {
+			return nil, err
+		}
+		objects = local
+	}
+	if objects == nil {
+		return nil, errors.New("object store is required")
+	}
+	if cfg.SessionTTL <= 0 {
+		cfg.SessionTTL = 7 * 24 * time.Hour
+	}
+	if cfg.ReadyTimeout <= 0 {
+		cfg.ReadyTimeout = 30 * time.Second
+	}
+	if cfg.TempDir == "" {
+		cfg.TempDir = os.TempDir()
+	}
+	signer, err := NewSignedURLs(cfg.SigningKey, cfg.SignedTTL)
+	if err != nil {
+		return nil, err
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConnsPerHost = 16
+	transport.ResponseHeaderTimeout = 60 * time.Second
+	return &Server{
+		cfg: cfg, store: store, objects: objects, runner: runner, signer: signer,
+		httpClient: &http.Client{Transport: transport},
+		now:        time.Now,
+	}, nil
+}
+
+// Handler builds the gateway HTTP router.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	})
+	mux.HandleFunc("POST /api/auth/register", s.handleRegister)
+	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
+	mux.HandleFunc("POST /api/auth/logout", s.auth(s.handleLogout))
+	mux.HandleFunc("GET /api/auth/me", s.auth(s.handleMe))
+
+	mux.HandleFunc("GET /api/tenants/{tid}/members", s.auth(s.handleListMembers))
+	mux.HandleFunc("POST /api/tenants/{tid}/members", s.auth(s.handleCreateMember))
+	mux.HandleFunc("GET /api/tenants/{tid}/workspaces", s.auth(s.handleListTenantWorkspaces))
+	mux.HandleFunc("POST /api/tenants/{tid}/workspaces", s.auth(s.handleCreateWorkspace))
+
+	mux.HandleFunc("GET /api/workspaces/{wid}", s.auth(s.handleGetWorkspace))
+	mux.HandleFunc("DELETE /api/workspaces/{wid}", s.auth(s.handleDeleteWorkspace))
+	mux.HandleFunc("GET /api/workspaces/{wid}/usage", s.auth(s.handleUsage))
+
+	mux.HandleFunc("GET /api/workspaces/{wid}/sessions", s.auth(s.handleListSessions))
+	mux.HandleFunc("POST /api/workspaces/{wid}/sessions", s.auth(s.handleCreateSession))
+	mux.HandleFunc("DELETE /api/workspaces/{wid}/sessions/{sid}", s.auth(s.handleDeleteSession))
+	mux.HandleFunc("GET /api/workspaces/{wid}/sessions/{sid}/state", s.auth(s.handleWorkerState))
+	mux.HandleFunc("GET /api/workspaces/{wid}/sessions/{sid}/messages", s.auth(s.handleProxySessionGet))
+	mux.HandleFunc("GET /api/workspaces/{wid}/sessions/{sid}/traces", s.auth(s.handleProxySessionGet))
+	mux.HandleFunc("GET /api/workspaces/{wid}/sessions/{sid}/queue", s.auth(s.handleProxySessionGet))
+	mux.HandleFunc("GET /api/workspaces/{wid}/sessions/{sid}/runs/{turnID}", s.auth(s.handleProxySessionGet))
+	mux.HandleFunc("POST /api/workspaces/{wid}/sessions/{sid}/prompt", s.auth(s.handlePrompt))
+	mux.HandleFunc("POST /api/workspaces/{wid}/sessions/{sid}/cancel", s.auth(s.handleProxySessionPost))
+	mux.HandleFunc("POST /api/workspaces/{wid}/sessions/{sid}/steer", s.auth(s.handleProxySessionPost))
+	mux.HandleFunc("POST /api/workspaces/{wid}/sessions/{sid}/compact", s.auth(s.handleProxySessionPost))
+	mux.HandleFunc("POST /api/workspaces/{wid}/sessions/{sid}/fork", s.auth(s.handleProxySessionPost))
+	mux.HandleFunc("POST /api/workspaces/{wid}/sessions/{sid}/rewind", s.auth(s.handleProxySessionPost))
+	mux.HandleFunc("POST /api/workspaces/{wid}/sessions/{sid}/rename", s.auth(s.handleRenameSession))
+	mux.HandleFunc("GET /api/workspaces/{wid}/sessions/{sid}/events", s.auth(s.handleSessionEvents))
+	mux.HandleFunc("POST /api/workspaces/{wid}/approvals/{id}", s.auth(s.handleApprovalProxy))
+	mux.HandleFunc("POST /api/workspaces/{wid}/asks/{id}", s.auth(s.handleAskProxy))
+
+	s.fileRoutes(mux)
+	return mux
+}
+
+func (s *Server) workerURL(ws Workspace, path string) string {
+	return strings.TrimRight(ws.WorkerURL, "/") + "/api/v1" + path
+}
+
+func (s *Server) callWorker(r *http.Request, ws Workspace, method, path string, body []byte, headers http.Header) (*http.Response, error) {
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(r.Context(), method, s.workerURL(ws, path), reader)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+ws.WorkerToken)
+	req.Header.Set("Accept-Encoding", "identity")
+	for key, values := range headers {
+		for _, v := range values {
+			req.Header.Add(key, v)
+		}
+	}
+	return s.httpClient.Do(req)
+}
+
+func workerSessionPath(sid, suffix string) string {
+	return "/sessions/" + url.PathEscape(sid) + suffix
+}
+
+func copyWorkerResponse(w http.ResponseWriter, resp *http.Response) {
+	if ct := resp.Header.Get("Content-Type"); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	for _, h := range []string{"Cache-Control", "Retry-After"} {
+		if v := resp.Header.Get(h); v != "" {
+			w.Header().Set(h, v)
+		}
+	}
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
+}
+
+func readBodyLimited(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, *APIError) {
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			return nil, apiErr(http.StatusRequestEntityTooLarge, "body_too_large", "request body is too large")
+		}
+		return nil, apiErr(http.StatusBadRequest, "invalid_request", "could not read request body")
+	}
+	return data, nil
+}
+
+func (s *Server) workspaceAccess(r *http.Request, wid string, minRole Role) (Workspace, Role, *APIError) {
+	ws, err := s.store.GetWorkspace(r.Context(), wid)
+	if errors.Is(err, ErrNotFound) {
+		return Workspace{}, "", apiErr(http.StatusNotFound, "not_found", "workspace not found")
+	}
+	if err != nil {
+		return Workspace{}, "", apiErr(http.StatusInternalServerError, "internal_error", "could not load workspace")
+	}
+	role, apiE := s.requireTenant(r, ws.TenantID, minRole)
+	if apiE != nil {
+		return Workspace{}, "", apiE
+	}
+	return ws, role, nil
+}
+
+func (s *Server) sessionAccess(r *http.Request, wid, sid string, minRole Role) (Workspace, SessionRecord, Role, *APIError) {
+	ws, role, apiE := s.workspaceAccess(r, wid, minRole)
+	if apiE != nil {
+		return Workspace{}, SessionRecord{}, "", apiE
+	}
+	rec, err := s.store.GetSession(r.Context(), wid, sid)
+	if errors.Is(err, ErrNotFound) {
+		return Workspace{}, SessionRecord{}, "", apiErr(http.StatusNotFound, "not_found", "session not found")
+	}
+	if err != nil {
+		return Workspace{}, SessionRecord{}, "", apiErr(http.StatusInternalServerError, "internal_error", "could not load session")
+	}
+	if rec.UserID != currentPrincipal(r).User.ID {
+		// Do not reveal other users' session IDs within a shared workspace.
+		return Workspace{}, SessionRecord{}, "", apiErr(http.StatusNotFound, "not_found", "session not found")
+	}
+	return ws, rec, role, nil
+}
+
+func (s *Server) handleCreateWorkspace(w http.ResponseWriter, r *http.Request) {
+	tid := r.PathValue("tid")
+	if _, apiE := s.requireTenant(r, tid, RoleAdmin); apiE != nil {
+		writeError(w, apiE.Status, apiE.Code, apiE.Message)
+		return
+	}
+	if s.runner == nil {
+		writeError(w, http.StatusServiceUnavailable, "runner_unavailable", "workspace runner is not configured")
+		return
+	}
+	var body struct {
+		Name   string `json:"name"`
+		Quotas Quotas `json:"quotas"`
+	}
+	if err := decodeJSONBody(w, r, 64<<10, &body); err != nil {
+		writeError(w, err.Status, err.Code, err.Message)
+		return
+	}
+	body.Name = strings.TrimSpace(body.Name)
+	if body.Name == "" || len(body.Name) > 120 {
+		writeError(w, http.StatusBadRequest, "invalid_name", "workspace name is required and limited to 120 characters")
+		return
+	}
+	quotas, err := body.Quotas.WithDefaults()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_quotas", err.Error())
+		return
+	}
+	wid := newID()
+	workerToken := rand.Text()
+	inst, err := s.runner.Provision(r.Context(), WorkerSpec{WorkspaceID: wid, TenantID: tid, Token: workerToken, Quotas: quotas})
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "provision_failed", "could not provision workspace worker")
+		return
+	}
+	if s.cfg.WaitReady {
+		if err := WaitReady(r.Context(), inst.URL, s.cfg.ReadyTimeout); err != nil {
+			_ = s.runner.Destroy(context.WithoutCancel(r.Context()), inst)
+			writeError(w, http.StatusBadGateway, "worker_not_ready", "workspace worker did not become ready")
+			return
+		}
+	}
+	now := s.now().UTC()
+	ws := Workspace{
+		ID: wid, TenantID: tid, Name: body.Name, WorkerURL: inst.URL, WorkerToken: workerToken,
+		ContainerID: inst.ContainerID, Volume: inst.Volume, Status: "ready", Quotas: quotas,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	if err := s.store.CreateWorkspace(r.Context(), ws); err != nil {
+		_ = s.runner.Destroy(context.WithoutCancel(r.Context()), inst)
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not persist workspace")
+		return
+	}
+	writeJSON(w, http.StatusCreated, ws.View())
+}
+
+func (s *Server) handleGetWorkspace(w http.ResponseWriter, r *http.Request) {
+	ws, _, apiE := s.workspaceAccess(r, r.PathValue("wid"), RoleViewer)
+	if apiE != nil {
+		writeError(w, apiE.Status, apiE.Code, apiE.Message)
+		return
+	}
+	writeJSON(w, http.StatusOK, ws.View())
+}
+
+func (s *Server) handleDeleteWorkspace(w http.ResponseWriter, r *http.Request) {
+	ws, _, apiE := s.workspaceAccess(r, r.PathValue("wid"), RoleAdmin)
+	if apiE != nil {
+		writeError(w, apiE.Status, apiE.Code, apiE.Message)
+		return
+	}
+	if s.runner != nil {
+		if err := s.runner.Destroy(r.Context(), WorkerInstance{URL: ws.WorkerURL, ContainerID: ws.ContainerID, Volume: ws.Volume}); err != nil {
+			writeError(w, http.StatusBadGateway, "destroy_failed", "could not destroy workspace worker")
+			return
+		}
+	}
+	files, err := s.store.ListFilesByWorkspace(r.Context(), ws.ID)
+	if err == nil {
+		for _, f := range files {
+			if f.ObjectKey != "" {
+				_ = s.objects.Delete(r.Context(), f.ObjectKey)
+			}
+		}
+	}
+	if err := s.store.DeleteWorkspace(r.Context(), ws.ID); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not delete workspace")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
+	ws, _, apiE := s.workspaceAccess(r, r.PathValue("wid"), RoleViewer)
+	if apiE != nil {
+		writeError(w, apiE.Status, apiE.Code, apiE.Message)
+		return
+	}
+	sessions, err := s.store.CountSessions(r.Context(), ws.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not count sessions")
+		return
+	}
+	storage, err := s.store.SumFileBytes(r.Context(), ws.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not compute storage usage")
+		return
+	}
+	day := s.now().UTC().Format("2006-01-02")
+	prompts, err := s.store.GetDailyPrompts(r.Context(), ws.ID, day)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not load prompt usage")
+		return
+	}
+	writeJSON(w, http.StatusOK, Usage{WorkspaceID: ws.ID, Sessions: sessions, StorageBytes: storage, DailyPrompts: prompts, Day: day, Quotas: ws.Quotas})
+}
+
+func validSessionID(id string) bool {
+	if len(id) == 0 || len(id) > 128 || id == "." || id == ".." {
+		return false
+	}
+	for _, ch := range id {
+		if !(ch >= 'a' && ch <= 'z') && !(ch >= 'A' && ch <= 'Z') && !(ch >= '0' && ch <= '9') && ch != '-' && ch != '_' && ch != '.' {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
+	ws, _, apiE := s.workspaceAccess(r, r.PathValue("wid"), RoleViewer)
+	if apiE != nil {
+		writeError(w, apiE.Status, apiE.Code, apiE.Message)
+		return
+	}
+	sessions, err := s.store.ListSessions(r.Context(), ws.ID, currentPrincipal(r).User.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not list sessions")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sessions": sessions})
+}
+
+func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
+	ws, _, apiE := s.workspaceAccess(r, r.PathValue("wid"), RoleMember)
+	if apiE != nil {
+		writeError(w, apiE.Status, apiE.Code, apiE.Message)
+		return
+	}
+	body, apiE := readBodyLimited(w, r, 1<<20)
+	if apiE != nil {
+		writeError(w, apiE.Status, apiE.Code, apiE.Message)
+		return
+	}
+	var requested struct {
+		ID    string `json:"id"`
+		Title string `json:"title"`
+	}
+	if len(bytes.TrimSpace(body)) > 0 {
+		if err := unmarshalJSON(body, &requested); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_json", "invalid JSON body")
+			return
+		}
+	}
+	if requested.ID != "" && !validSessionID(requested.ID) {
+		writeError(w, http.StatusBadRequest, "invalid_session_id", "session id may contain letters, digits, dot, underscore, and hyphen")
+		return
+	}
+	resp, err := s.callWorker(r, ws, http.MethodPost, "/sessions", body, http.Header{"Content-Type": {"application/json"}})
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "worker_error", "workspace worker unavailable")
+		return
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "worker_error", "could not read worker response")
+		return
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(resp.StatusCode)
+		_, _ = w.Write(respBody)
+		return
+	}
+	var session struct {
+		ID    string `json:"id"`
+		Title string `json:"title"`
+	}
+	if err := unmarshalJSON(respBody, &session); err != nil || session.ID == "" {
+		writeError(w, http.StatusBadGateway, "worker_error", "worker returned an invalid session")
+		return
+	}
+	now := s.now().UTC()
+	rec := SessionRecord{ID: session.ID, WorkspaceID: ws.ID, UserID: currentPrincipal(r).User.ID, Title: session.Title, CreatedAt: now, UpdatedAt: now}
+	if err := s.store.CreateSession(r.Context(), rec, ws.Quotas.MaxSessions); err != nil {
+		// Roll back the worker session when ownership could not be recorded.
+		_, _ = s.callWorker(r, ws, http.MethodDelete, workerSessionPath(session.ID, ""), nil, nil)
+		if errors.Is(err, ErrQuota) {
+			writeError(w, http.StatusTooManyRequests, "quota_exceeded", "workspace session quota exceeded")
+			return
+		}
+		if errors.Is(err, ErrConflict) {
+			writeError(w, http.StatusConflict, "session_exists", "session id already exists")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not record session ownership")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(respBody)
+}
+
+func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
+	ws, rec, _, apiE := s.sessionAccess(r, r.PathValue("wid"), r.PathValue("sid"), RoleMember)
+	if apiE != nil {
+		writeError(w, apiE.Status, apiE.Code, apiE.Message)
+		return
+	}
+	resp, err := s.callWorker(r, ws, http.MethodDelete, workerSessionPath(rec.ID, ""), nil, nil)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "worker_error", "workspace worker unavailable")
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		copyWorkerResponse(w, resp)
+		return
+	}
+	files, _ := s.store.ListFilesBySession(r.Context(), ws.ID, rec.ID)
+	for _, f := range files {
+		if f.ObjectKey != "" {
+			_ = s.objects.Delete(r.Context(), f.ObjectKey)
+		}
+	}
+	_ = s.store.DeleteSessionFiles(r.Context(), ws.ID, rec.ID)
+	_ = s.store.DeleteSession(r.Context(), ws.ID, rec.ID)
+	_ = s.store.DeleteInteractionsBySession(r.Context(), ws.ID, rec.ID)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleProxySessionGet(w http.ResponseWriter, r *http.Request) {
+	ws, rec, _, apiE := s.sessionAccess(r, r.PathValue("wid"), r.PathValue("sid"), RoleViewer)
+	if apiE != nil {
+		writeError(w, apiE.Status, apiE.Code, apiE.Message)
+		return
+	}
+	suffix := strings.TrimPrefix(r.URL.Path, "/api/workspaces/"+url.PathEscape(r.PathValue("wid"))+"/sessions/"+url.PathEscape(rec.ID))
+	if suffix == r.URL.Path {
+		writeError(w, http.StatusBadRequest, "invalid_path", "could not derive worker path")
+		return
+	}
+	if q := r.URL.RawQuery; q != "" {
+		suffix += "?" + q
+	}
+	resp, err := s.callWorker(r, ws, http.MethodGet, workerSessionPath(rec.ID, suffix), nil, nil)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "worker_error", "workspace worker unavailable")
+		return
+	}
+	defer resp.Body.Close()
+	copyWorkerResponse(w, resp)
+}
+
+func (s *Server) handleProxySessionPost(w http.ResponseWriter, r *http.Request) {
+	ws, rec, _, apiE := s.sessionAccess(r, r.PathValue("wid"), r.PathValue("sid"), RoleMember)
+	if apiE != nil {
+		writeError(w, apiE.Status, apiE.Code, apiE.Message)
+		return
+	}
+	body, apiE := readBodyLimited(w, r, 1<<20)
+	if apiE != nil {
+		writeError(w, apiE.Status, apiE.Code, apiE.Message)
+		return
+	}
+	suffix := strings.TrimPrefix(r.URL.Path, "/api/workspaces/"+url.PathEscape(r.PathValue("wid"))+"/sessions/"+url.PathEscape(rec.ID))
+	if suffix == r.URL.Path {
+		writeError(w, http.StatusBadRequest, "invalid_path", "could not derive worker path")
+		return
+	}
+	headers := forwardedHeaders(r)
+	resp, err := s.callWorker(r, ws, http.MethodPost, workerSessionPath(rec.ID, suffix), body, headers)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "worker_error", "workspace worker unavailable")
+		return
+	}
+	defer resp.Body.Close()
+	copyWorkerResponse(w, resp)
+}
+
+func forwardedHeaders(r *http.Request) http.Header {
+	headers := http.Header{}
+	for _, key := range []string{"Content-Type", "Idempotency-Key", "X-Request-ID", "Last-Event-ID"} {
+		if v := r.Header.Get(key); v != "" {
+			headers.Set(key, v)
+		}
+	}
+	return headers
+}
+
+func (s *Server) handleRenameSession(w http.ResponseWriter, r *http.Request) {
+	ws, rec, _, apiE := s.sessionAccess(r, r.PathValue("wid"), r.PathValue("sid"), RoleMember)
+	if apiE != nil {
+		writeError(w, apiE.Status, apiE.Code, apiE.Message)
+		return
+	}
+	body, apiE := readBodyLimited(w, r, 1<<20)
+	if apiE != nil {
+		writeError(w, apiE.Status, apiE.Code, apiE.Message)
+		return
+	}
+	resp, err := s.callWorker(r, ws, http.MethodPost, workerSessionPath(rec.ID, "/rename"), body, forwardedHeaders(r))
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "worker_error", "workspace worker unavailable")
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		var parsed struct {
+			Title string `json:"title"`
+			Name  string `json:"name"`
+		}
+		_ = unmarshalJSON(body, &parsed)
+		title := parsed.Title
+		if title == "" {
+			title = parsed.Name
+		}
+		if title != "" {
+			_ = s.store.UpdateSessionTitle(r.Context(), ws.ID, rec.ID, title)
+		}
+	}
+	copyWorkerResponse(w, resp)
+}
+
+func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
+	ws, rec, _, apiE := s.sessionAccess(r, r.PathValue("wid"), r.PathValue("sid"), RoleMember)
+	if apiE != nil {
+		writeError(w, apiE.Status, apiE.Code, apiE.Message)
+		return
+	}
+	body, apiE := readBodyLimited(w, r, 2<<20)
+	if apiE != nil {
+		writeError(w, apiE.Status, apiE.Code, apiE.Message)
+		return
+	}
+	day := s.now().UTC().Format("2006-01-02")
+	allowed, err := s.store.TryIncrementPrompt(r.Context(), ws.ID, day, ws.Quotas.MaxDailyPrompts)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not reserve prompt quota")
+		return
+	}
+	if !allowed {
+		writeError(w, http.StatusTooManyRequests, "quota_exceeded", "workspace daily prompt quota exceeded")
+		return
+	}
+	resp, err := s.callWorker(r, ws, http.MethodPost, workerSessionPath(rec.ID, "/prompt"), body, forwardedHeaders(r))
+	if err != nil {
+		_ = s.store.DecrementPrompt(context.WithoutCancel(r.Context()), ws.ID, day)
+		writeError(w, http.StatusBadGateway, "worker_error", "workspace worker unavailable")
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_ = s.store.DecrementPrompt(context.WithoutCancel(r.Context()), ws.ID, day)
+	}
+	copyWorkerResponse(w, resp)
+}

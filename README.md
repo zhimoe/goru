@@ -47,7 +47,7 @@ One-shot commands support synchronous delegation. In the TUI, writable backgroun
 
 Open [localhost](http://127.0.0.1:4096). To build the standalone server, run `go build -o bin/mote-server ./cmd/mote-server`.
 
-**Use one instance per trusted workspace.** Sessions share files and credentials. A service token grants access to all sessions on that instance. Keep secrets outside the workspace. For uploads and downloads, configure a fixed `MOTE_SERVE_TOKEN` and start with `--files`. See the [file API](docs/web-api.md#文件与月结报告) and [CSV, XLSX and PDF example](examples/office/analysis.md).
+**Use one instance per trusted workspace.** Sessions share files and credentials. A service token grants access to all sessions on that instance. Keep secrets outside the workspace. For uploads and downloads, configure a fixed `MOTE_SERVE_TOKEN` and start with `--files`. See the [file API](docs/web-api.md#文件与月结报告) and [CSV, XLSX and PDF example](examples/office/analysis.md). For multiple tenants, put the independent [gateway](docs/gateway.md) in front of per-workspace workers; do not share one `mote serve` instance across untrusted users.
 
 ## Development
 

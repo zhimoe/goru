@@ -11,6 +11,7 @@
 | 编写脚本、获取结构化结果或连接编辑器 | [命令行与脚本](cli.md) |
 | 让子代理并行工作并审查合并 | [子代理与工作树](agents.md) |
 | 启动服务、排队、接收事件或处理审批 | [Web Terminal 与 HTTP API](web-api.md) |
+| 为多个租户部署独立网关、对象存储和容器 worker | [多租户网关](gateway.md) |
 | 排查服务不可用或请求延迟 | [探针](web-api.md#文件容量与服务探针) · [指标与请求关联](web-api.md#运行指标与请求关联) |
 | 分析 PDF 或表格、生成报告 | [只读分析示例](../examples/office/analysis.md) · [CSV 月结报告](web-api.md#文件与月结报告) |
 | 在应用中嵌入 Mote | [Go 与 Python SDK](sdk.md) |
@@ -21,7 +22,7 @@
 - [架构](architecture.md)说明当前实现、模块职责和事件格式。
 - [开发路线图](runtime-roadmap.md)集中记录未完成项和验收条件。
 - [Slash 命令与 Help 改进计划](plans/2026-12-15-slash-plan.md)说明终端帮助、启动方式和拟新增的交互入口。
-- [云端实施方案](plans/2026-12-15-cloud-agent.md)区分现有服务与拟议的多租户平台。
+- [云端实施方案](plans/2026-12-15-cloud-agent.md)区分现有服务与独立平台控制面。
 - [工程验收与历史评审](engineering-history.md)保留已关闭问题、回归证据和能力对照。
 - [CLI 里程碑](plans/2026-12-12-cli-tui-parity.md)与[桌面宿主提案](plans/2026-12-13-desktop-host-api.md)记录当时的设计背景。跨工具测评已迁至独立仓库 `agent-eval`。
 

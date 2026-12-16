@@ -11,6 +11,10 @@
 
 详见 [TUI 命令](tui-commands.md)。下面为较早版本的对照记录。
 
+## 多租户平台网关基础件（2026-12-16）
+
+- [x] 独立控制面 `platform/gateway` 与 `cmd/mote-gateway`。实现 PBKDF2 密码哈希、Bearer 与 HttpOnly `SameSite=Strict` Cookie 会话、租户成员角色（viewer/member/admin/owner）与跨账号/跨租户拒绝、按会话创建者归属、工作区会话/存储/每日提示/上传配额与用量、SSE `Last-Event-ID` 透传与 `/state` 交互归属重建、审批/问答代理、本地对象存储与短期签名直传/下载、上传确认与产物归档。Docker 运行器按工作区创建独立容器/卷、限制 CPU/内存/PID、cap-drop、只读根、tmpfs、回环端口并支持就绪等待、快照恢复与销毁。回归见[网关测试](../platform/gateway/gateway_test.go)、[运行器测试](../platform/gateway/runner_test.go) 与[对象存储测试](../platform/gateway/objects_test.go)；接口见[多租户网关](gateway.md)。真实容器端到端、出口网络策略、S3/OSS 后端、恶意文件扫描、预览和空闲调度仍为未完成平台任务。
+
 ## 办公文档生成与 20 MiB 对照（2026-12-16）
 
 - [x] G4 文档生成。`examples/office/server.py` 新增 `docx`、`pptx`、`chart` MCP 工具，支持标题/段落/要点/表格、演示页/备注和 PNG 柱状/折线/饼图，输出写入新建工作区目录并校验文件名与大小上限；`file-analysis` 技能同步工作流。[Python 回归](../examples/office/test_documents.py)覆盖生成、非法输入和 20 MiB CSV 根目录/上传目录求和一致；[Go 回归](../internal/transport/httpapi/large_file_test.go)覆盖 20 MiB 上传、发布及重启后下载摘要一致。配置与步骤见[分析示例](../examples/office/analysis.md)。

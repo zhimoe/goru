@@ -1,6 +1,6 @@
 # Mote 双模 Agent 架构与能力清单
 
-面向两个工作场景。Coding 用户要能读仓库、局部修改、运行验证、查看差异并回退。Cloud Web 用户要能上传业务材料、调研、分析、生成可验证的文档，在断线后取回结果。两者共享执行循环、模型、审批、追踪与会话。当前服务部署边界为**一个实例、一个受信任工作区**。场景名称描述产品目标，当前无独立的租户或模式隔离保证。
+面向两个工作场景。Coding 用户要能读仓库、局部修改、运行验证、查看差异并回退。Cloud Web 用户要能上传业务材料、调研、分析、生成可验证的文档，在断线后取回结果。两者共享执行循环、模型、审批、追踪与会话。`mote serve` 的部署边界为**一个实例、一个受信任工作区**；多租户控制面由独立[网关](gateway.md)承担，每个工作区调度独立 worker。
 
 ## 实际架构
 
@@ -12,6 +12,7 @@
 | 执行 | internal/core/engine、internal/llm | 多步调用、策略判断、审批、上下文、追踪与回退 |
 | 能力 | internal/tools、internal/mcp、internal/plugins、internal/skills | 本地工具、远程工具、MoeJS 扩展、按需技能 |
 | 边界与存储 | internal/security、internal/sandbox、internal/store | 工作区信任、子进程沙箱、审计、内存或 SQLite |
+| 平台控制面（可选） | platform/gateway、cmd/mote-gateway | 独立多租户网关：登录/RBAC、会话归属、配额、SSE/审批代理、本地对象存储与签名 URL、每工作区 Docker 容器/卷运行器 |
 
 编译基线见 [go.mod](../go.mod)。[事件与数据结构](../internal/protocol/protocol.go)定义 Go 契约。一次常规轮次由 `turn_start` 开始，可发出 `text_delta`、`approval_required`、`approval_resolved`、`tool_call_start`、`tool_call_result` 和 `usage`，以 `done` 结束。工具风险为 `read`、`write` 和 `exec`。HTTP/SSE/WS 与 JSON-RPC 传输层为会话分配递增的 seq 并支持持久化事件重放；TUI、headless 和 ACP 直接消费引擎事件，不提供同等的会话内重放。下例是序列化后的文本增量。
 
@@ -37,13 +38,13 @@
 | 调度 | 异步执行、同会话 FIFO 队列、幂等键、持久化重放、未领取任务恢复 |
 | 隔离 | 本地文件工具、macOS/Linux 默认要求 OS 子进程沙箱、Windows 明确不提供原生沙箱、[子代理工作树审查与合并](tui-commands.md#后台代理协作)、外部域名 allow/deny 与不可信输出后的执行/出口审批 |
 | 办公 | 网页搜索、抓取、外部 agent-browser（会话隔离、截图/下载产物交付）、[CSV、XLSX、PDF 分析](../examples/office/analysis.md)、可选[办公生成 MCP](../examples/office/server.py) 生成 DOCX、PPTX、PNG 图表和带公式图表的 XLSX 月结报告 |
-| Web | 会话、审批、纠偏、重连、可选文件栏、上传、挂载文件注册、文本预览、按 ID 下载不可变产物 |
+| Web | 会话、审批、纠偏、重连、可选文件栏、上传、挂载文件注册、文本预览、按 ID 下载不可变产物；独立网关提供多租户/角色、签名直传下载、产物归档与 Docker 工作区隔离 |
 | 内核 | 多步循环、取消、Steer、自动压缩后保留当前任务、最近一次纠偏及最近一组工具结果，子 Agent、审批 |
 | 扩展 | SKILL.md、资源读取、MCP 延迟工具与远程 OAuth 2.1（按工作区保存凭据、PKCE、续期与撤销）、JS/TS 工具与钩子、插件冲突检测及重载失败保留旧版 |
 
 ## 验证范围
 
-[本地 SDK 回归](../sdk/python/tests/test_http.py)验证并发轮次、审批、取消、文件上传及重启下载。[引擎回归](../internal/core/engine/engine_test.go)以确定性模型连续执行 30 次工具调用，跨多次压缩验证任务、调用 ID 和结果。[工作树测试](../internal/core/runtime/worktree_test.go)覆盖父目录未提交修改与并行合并冲突。多租户部署仍待验收。
+[本地 SDK 回归](../sdk/python/tests/test_http.py)验证并发轮次、审批、取消、文件上传及重启下载。[引擎回归](../internal/core/engine/engine_test.go)以确定性模型连续执行 30 次工具调用，跨多次压缩验证任务、调用 ID 和结果。[工作树测试](../internal/core/runtime/worktree_test.go)覆盖父目录未提交修改与并行合并冲突。[网关回归](../platform/gateway/gateway_test.go)用假 worker 覆盖跨租户/跨账号拒绝、RBAC、配额、SSE/审批与签名对象流程；[运行器测试](../platform/gateway/runner_test.go)验证容器隔离参数与快照命令。真实容器的端到端、出口网络策略、对象存储后端与压力测试仍待验收。
 
 ## 开发约定
 

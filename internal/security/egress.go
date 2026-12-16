@@ -63,8 +63,6 @@ func (p *EgressPolicy) AllowedDomains() []string {
 	return append([]string(nil), p.allow...)
 }
 
-func (p *EgressPolicy) hasAllowlist() bool { return p != nil && len(p.allow) > 0 }
-
 // CheckURL validates the scheme, rejects embedded credentials, and applies host rules.
 func (p *EgressPolicy) CheckURL(rawURL string) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))

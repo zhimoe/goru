@@ -308,12 +308,12 @@ func validDownloadTarget(target string) bool {
 		!strings.ContainsAny(target, "\\/:*?\"<>|\x00\r\n")
 }
 
-func deliverStagedFile(ws, staged, target string) error {
+func deliverStagedFile(ws, staged, target string) (retErr error) {
 	root, err := os.OpenRoot(ws)
 	if err != nil {
 		return err
 	}
-	defer root.Close()
+	defer func() { retErr = errors.Join(retErr, root.Close()) }()
 	rel, err := workspace.Relative(ws, staged)
 	if err != nil {
 		return err
@@ -332,8 +332,7 @@ func deliverStagedFile(ws, staged, target string) error {
 	_, writeErr := f.Write(img.Data)
 	closeErr := f.Close()
 	if err := errors.Join(writeErr, closeErr); err != nil {
-		_ = root.Remove(target)
-		return err
+		return errors.Join(err, root.Remove(target))
 	}
 	return nil
 }
@@ -359,7 +358,9 @@ func sweepStaleBrowserTemp(ws string, maxAge time.Duration) {
 		if err != nil || !info.ModTime().Before(cutoff) {
 			continue
 		}
-		_ = os.RemoveAll(filepath.Join(ws, name))
+		if err := os.RemoveAll(filepath.Join(ws, name)); err != nil {
+			continue
+		}
 	}
 }
 
