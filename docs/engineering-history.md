@@ -11,6 +11,10 @@
 
 详见 [TUI 命令](tui-commands.md)。下面为较早版本的对照记录。
 
+## 办公文档生成与 20 MiB 对照（2026-12-16）
+
+- [x] G4 文档生成。`examples/office/server.py` 新增 `docx`、`pptx`、`chart` MCP 工具，支持标题/段落/要点/表格、演示页/备注和 PNG 柱状/折线/饼图，输出写入新建工作区目录并校验文件名与大小上限；`file-analysis` 技能同步工作流。[Python 回归](../examples/office/test_documents.py)覆盖生成、非法输入和 20 MiB CSV 根目录/上传目录求和一致；[Go 回归](../internal/transport/httpapi/large_file_test.go)覆盖 20 MiB 上传、发布及重启后下载摘要一致。配置与步骤见[分析示例](../examples/office/analysis.md)。
+
 ## 浏览器隔离与产物交付（2026-12-16）
 
 - [x] 浏览器会话隔离与清理。并行 Mote 会话使用独立 `--session` 与 daemon；关闭单个会话只关闭对应浏览器；取消/超时杀掉整个进程组并回收子进程；启动时清理超过 1 小时的遗留 `.mote-screen-*`/`.mote-download-*` 目录。`screenshot` 与新增 `download` 动作只写工作区新文件（`O_EXCL`，不覆盖），启用 `--files` 时自动发布为会话产物，发布失败给出警告并保留本地文件；`download`/`eval` 在 yolo 下仍要求审批。回归见[浏览器交付、隔离、取消测试](../internal/tools/browser/delivery_test.go)、[Web 产物自动发布](../internal/core/runtime/browser_artifact_test.go)和[策略测试](../internal/security/security_test.go)。
@@ -181,7 +185,7 @@
 
 补充说明：
 
-- `examples/office/server.py` 并非只能处理 CSV：它以 CSV 为输入生成 XLSX 和 DOCX。review 说“仅有一个 CSV 示例”在“示例数量”上成立，但低估了示例能力；真正缺的是 Go 内置的 Office 文档解析/预览。
+- `examples/office/server.py` 并非只能处理 CSV：它以 CSV 为输入生成 XLSX 和 DOCX，并已补充通用 DOCX、PPTX 与 PNG 图表生成。review 说“仅有一个 CSV 示例”在“示例数量”上成立，但低估了示例能力；真正缺的是 Go 内置的 Office 文档解析/预览。
 - 多租户/工作区隔离是已声明的部署边界（README 和运行时路线图写明“一个实例、一个受信任工作区”“Sessions share a workspace”），不是隐藏缺陷。
 
 ## 历史审计已关闭项

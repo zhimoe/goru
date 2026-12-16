@@ -30,4 +30,29 @@ uv pip install --python /tmp/mote-office-venv/bin/python -r examples/office/requ
 
 例如，上传 sales.xlsx 或将它放在工作区根目录，然后要求 Agent 使用 file-analysis 技能，列出工作表，核对“销售”表的标题，从第 2 行开始汇总第 3 列并报告空值数。Web 中可以另请 Agent 写 Markdown 并发布下载。
 
-示例只读，支持 50 MiB 以内的 UTF-8 CSV、XLSX 和文字 PDF。表格预览每次最多 20 行、24 列、每格 128 字符。求和读取指定列到表末，支持最多 12 位整数和 6 位小数。公式仅读缓存。PDF 不做 OCR。解析不可信文档前应在独立受限容器中运行，限制 CPU、内存、网络及可访问目录。示例本身不提供租户隔离。
+`analysis_server.py` 是只读分析服务，支持 50 MiB 以内的 UTF-8 CSV、XLSX 和文字 PDF。表格预览每次最多 20 行、24 列、每格 128 字符。求和读取指定列到表末，支持最多 12 位整数和 6 位小数。公式仅读缓存。PDF 不做 OCR。
+
+`server.py` 是写操作的办公生成服务，可在配置的 `mcp_servers` 中另行添加：
+
+```json
+{
+  "office": {
+    "enabled": true,
+    "required": true,
+    "transport": "stdio",
+    "command": "/tmp/mote-office-venv/bin/python",
+    "args": ["/repo/examples/office/server.py", "/workspace"],
+    "require_confirmation": true
+  }
+}
+```
+
+提供 `docx`（标题、段落、要点、表格）、`pptx`（封面和内容页，含要点和备注）、`chart`（PNG 柱状/折线/饼图）和 `settlement`。生成文件写入工作区下新建的 `document-*`、`slides-*`、`chart-*` 或 `settlement-*` 目录并返回相对路径，不覆盖已有文件。文本和数值有长度与数量上限，文件名不得越出工作区。Web 会话中对返回路径调用 `publish_artifact` 后下载；TUI 直接使用本地路径。
+
+### 20 MiB 对照验收
+
+1. 使用上面的配置（`files.max_upload_bytes` 为 50 MiB）。在工作区根目录放一个约 20 MiB 的 CSV，并在 Web Terminal 上传同一文件；或直接以工作区根目录路径（TUI）和 `mote-upload-*` 路径（Web）调用 `sum_column`。
+2. 两次调用应返回相同的 `total`、`count` 和 `blanks`，并报告来源路径与范围。随后用 `chart`/`docx`/`pptx` 基于核对后的数值生成文件，Web 端发布并刷新后再次下载，核对 SHA-256。
+3. 自动化回归：`python -B -m unittest discover -s examples/office -v` 覆盖 20 MiB 根目录/上传目录求和一致性与文档生成；Go 测试 `TestTwentyMiBUploadPublishAndRestartDownload` 覆盖 20 MiB 上传、发布及重启后下载。
+
+解析不可信文档前应在独立受限容器中运行，限制 CPU、内存、网络及可访问目录。示例本身不提供租户隔离。

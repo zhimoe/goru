@@ -82,7 +82,7 @@ prompt、turn.run 和 session/prompt 可带 output_schema，Go SDK 提供 RunStr
 }
 ```
 
-在 Web Terminal 上传 UTF-8 CSV，包含 team、amount、status 三列。要求 Agent 对上传路径调用 mcp__office__settlement，再分别对两个返回路径调用 publish_artifact。默认 ask 模式逐次审批。插件把 paid 退款合计到团队净额，排除 pending，拒绝未知状态、超过两位小数的金额以及不安全的团队名。输出为带公式和图表的 XLSX 与含来源路径和摘要的 DOCX。该样例不解析用户上传的二进制 Office 文件。
+在 Web Terminal 上传 UTF-8 CSV，包含 team、amount、status 三列。要求 Agent 对上传路径调用 mcp__office__settlement，再分别对两个返回路径调用 publish_artifact。默认 ask 模式逐次审批。插件把 paid 退款合计到团队净额，排除 pending，拒绝未知状态、超过两位小数的金额以及不安全的团队名。输出为带公式和图表的 XLSX 与含来源路径和摘要的 DOCX。同一服务还提供 `docx`、`pptx`、`chart` 工具生成通用文档、演示文稿和 PNG 图表，返回工作区相对路径供发布；详见[分析示例](../examples/office/analysis.md)。该样例不解析用户上传的二进制 Office 文件。
 
 ## 文件容量与服务探针
 

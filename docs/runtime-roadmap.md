@@ -10,9 +10,9 @@
 
 ## 单工作区服务
 
-以下编号与[云端实施方案](plans/2026-12-15-cloud-agent.md)一致。G1 文件限制、G2 同会话排队、G3 服务探针和指标已交付；G4、G5 部分能力已交付，G6 未完成。现有接口见 [Web API](web-api.md)。
+以下编号与[云端实施方案](plans/2026-12-15-cloud-agent.md)一致。G1 文件限制、G2 同会话排队、G3 服务探针和指标、G4 文件分析与文档生成已交付；G5 部分能力已交付，G6 未完成。现有接口见 [Web API](web-api.md)。
 
-- [ ] G4 追加 DOCX、PPTX 和图表生成。用同一组样本在 TUI 与 Web 比对结果，验证 20 MiB 文件和刷新后下载。
+- [x] G4 DOCX、PPTX 和 PNG 图表生成；20 MiB 样本在 TUI 根目录路径与 Web 上传路径返回一致汇总，上传/发布/重启后下载摘要一致。见[分析示例](../examples/office/analysis.md)与 [Python 回归](../examples/office/test_documents.py)。
 - [ ] G5 验证 `internal/proc` 的进程组取消、浏览器异常回收和输出事件的限流、脱敏。测试长命令、断线和退出。
 - [ ] G6 用可选检索 MCP 检查项目资料的权限与来源。Windows 原生无沙箱模式由现有平台行为和 CI 覆盖；原生 OS 沙箱明确不做。
 - [ ] P1 浏览器。并行会话隔离、取消/超时进程组清理、截图与下载的审批和 Web 产物交付已验证；人工接管浏览器仍待实现。
