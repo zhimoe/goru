@@ -4,6 +4,8 @@
 
 默认在本机运行 `mote serve --port 4096`，浏览器打开 http://127.0.0.1:4096 。非回环地址未指定令牌时会生成临时令牌，日志不显示令牌值。通过 `MOTE_SERVE_TOKEN`、`server.bearer_token` 或 `--token` 配置固定令牌。每个实例只服务一个受信任工作区，令牌持有者可操作全部会话。需要多租户、RBAC 与对象存储时使用独立[多租户网关](gateway.md)，不要把同一实例的会话分给互不信任的用户。详见[部署边界](configuration.md#部署边界)。
 
+`mote serve` 常用参数：`--host`、`--port`（`0` 选择临时端口）、`--token`、`--files`、`--no-web`、`--print-ready`、`--exit-on-stdin-close`。`--print-ready` 在监听成功后向 stdout 输出单行 JSON：`type=ready`、`protocol_version`、`version`、`url`、`workspace`、`pid`；仅当令牌为自动生成时附加 `token` 字段，后续 stdout 保持静默。普通启动日志即使自动生成令牌也不打印令牌值。`--exit-on-stdin-close` 在 stdin 读到 EOF 时优雅关闭。
+
 下面的命令假设服务端和当前终端已经设置同一个 `MOTE_SERVE_TOKEN`。需要 `curl` 和 `jq`。先创建会话，再提交一轮异步请求并查状态。
 
 ```sh
@@ -36,6 +38,8 @@ curl -fsS -H "$auth" "$api/sessions/$sid/state"
 | `GET /api/v1/sessions/{id}/ws` | 同源连接可以传入 `last_seq`。服务先重放缓冲内事件，再发送 `session_state` 和实时事件。游标失效时收到 `resync_required`。嵌入式 Web Terminal 通过 `POST /api/v1/sessions/{id}/ws-ticket` 取得 30 秒内有效的单次连接凭证。 |
 | `DELETE /api/v1/sessions/{id}` | 空闲会话删除成功返回 204，运行中返回 409。默认保留磁盘文件。托管上传清理见下文 `purge_files`。 |
 | `POST /api/v1/model` 和 `POST /api/v1/mode` | JSON 中指定已有 session_id，分别配置 provider/model 或 mode。已开始的轮次保留原设置。 |
+| `GET /api/v1/sessions/{id}/messages`、`/traces`、`/runs/{turnID}` | 查询分支消息、最近轮次追踪和指定轮次运行状态；`/runs/{turnID}/retry` 可重试已中断轮次。 |
+| `POST /api/v1/sessions/{id}/steer`、`/compact`、`/fork`、`/rewind` | 插话、压缩上下文、fork 分支和回退到指定消息，行为与 TUI 同名操作一致。 |
 
 HTTP 会话列表最多返回 100 条并包含子代理会话；JSON-RPC `session.list` 默认排除子代理并支持 `limit` 与 `include_subagents`。实时 `audit` 事件只由 JSON-RPC 推送；HTTP 使用 `GET /api/v1/audit` 查询，因此 HTTP `/api/v1/capabilities` 不包含 `audit.stream`，JSON-RPC `capabilities` 包含。模型、推理强度、禁用工具、计划草稿和子代理授权范围按会话持久化并在重启后恢复，互不串用；凭据缺失时历史仍可读取，新轮次返回明确的缺少密钥错误。
 
@@ -50,6 +54,27 @@ prompt 可带 `Idempotency-Key`。同会话同键重试复用 turn_id，内容�
 SSE 与 WebSocket 先查 512 条内存记录，较早游标从持久日志恢复，每会话约 8192 条。历史快照返回 last_seq 和 draft。待审批、提问以 session_state 为准，重复或过期回复返回 409。JSON 上限 1 MiB，prompt 为 2 MiB。单实例每秒最多 128 次请求或命令，其中 prompt、retry、reload 和 compact 合计 12 次。HTTP 超限返回 429。
 
 prompt、turn.run 和 session/prompt 可带 output_schema，Go SDK 提供 RunStructured，Python run_turn 支持 output_schema。CLI 仍支持内联 Schema 或文件。引擎在首次验证失败后带错误信息纠正一次，最终答案通过校验后才输出。
+
+## 宿主控制与扩展接口
+
+以下接口与 JSON-RPC 宿主能力对应，均使用 Bearer Token 认证（`/healthz`、`/readyz` 与未启用认证的本机回环服务除外）：
+
+| 接口 | 契约 |
+|---|---|
+| `GET /api/v1/capabilities` | 返回版本、工作区信任、provider/model/thinking、审批模式、沙箱状态、功能特性与限制。HTTP 面不声明 `audit.stream`；JSON-RPC `capabilities` 声明 `audit.stream`。 |
+| `GET /api/v1/models?session_id=` | 返回可选择的 provider/model 目录与当前会话有效模型（不暴露密钥）；传入已有 session 时先恢复会话设置。 |
+| `GET /api/v1/skills`、`GET /api/v1/mcp`、`GET /api/v1/plugins` | 列出技能目录、MCP 连接状态（含 `oauth`/`auth_required`）与插件信息。 |
+| `GET /api/v1/doctor`、`GET /api/v1/audit`、`POST /api/v1/reload` | 运行诊断、查询审计记录与热重载 MCP/插件。 |
+| `GET /api/v1/sessions/search?q=&limit=` | 跨会话 SQLite 搜索消息，返回命中会话、片段与时间。 |
+| `POST /api/v1/sessions/{id}/rename` | 以 `{"title":"..."}` 或 `{"name":"..."}` 重命名会话。 |
+| `POST /api/v1/sessions/{id}/effort` | 设置该会话推理强度 `{"level":"low|medium|high|max|off"}`，不影响其他会话或全局 profile。 |
+| `GET /api/v1/sessions/{id}/usage` | 返回会话累计用量与轮次数。 |
+| `GET /api/v1/sessions/{id}/changes?message_id=`、`GET /api/v1/sessions/{id}/diff?message_id=&max_preview_bytes=` | 查看回退点变更快照与限定长度的 diff 预览。 |
+| `POST /api/v1/sessions/{id}/rewind/preview` | 以 `{"message_id":"..."}` 预检回退，不写文件。 |
+| `GET /api/v1/sessions/{id}/export?format=markdown\|json` | 导出经脱敏的会话内容。 |
+| `POST /api/v1/sessions/{id}/followup` | 旧版 follow-up 入队；新客户端优先使用 prompt 的 `queue_mode` 或队列接口。 |
+| `GET /api/v1/sessions/{id}/queue`、`DELETE .../queue/{itemID}`、`POST .../queue/clear` | 查看、撤回或清空待执行排队项。 |
+| `GET /api/v1/sessions/{id}/agents`、`GET .../agents/{agentID}`、`POST .../agents/{agentID}/steer`、`POST .../agents/{agentID}/stop` | 列出子代理、读取报告、纠正或停止子代理。 |
 
 ## 文件与月结报告
 
@@ -82,11 +107,11 @@ prompt、turn.run 和 session/prompt 可带 output_schema，Go SDK 提供 RunStr
 }
 ```
 
-在 Web Terminal 上传 UTF-8 CSV，包含 team、amount、status 三列。要求 Agent 对上传路径调用 mcp__office__settlement，再分别对两个返回路径调用 publish_artifact。默认 ask 模式逐次审批。插件把 paid 退款合计到团队净额，排除 pending，拒绝未知状态、超过两位小数的金额以及不安全的团队名。输出为带公式和图表的 XLSX 与含来源路径和摘要的 DOCX。同一服务还提供 `docx`、`pptx`、`chart` 工具生成通用文档、演示文稿和 PNG 图表，返回工作区相对路径供发布；详见[分析示例](../examples/office/analysis.md)。该样例不解析用户上传的二进制 Office 文件。
+在 Web Terminal 上传 UTF-8 CSV，包含 team、amount、status 三列。要求 Agent 对上传路径调用 mcp__office__settlement，再分别对两个返回路径调用 publish_artifact。默认 ask 模式逐次审批。插件把 paid 退款合计到团队净额，排除 pending，拒绝未知状态、超过两位小数的金额以及不安全的团队名。输出为带公式和图表的 XLSX 与含来源路径和摘要的 DOCX。`settlement` 输入 CSV 固定限制为 8 MiB；同一服务还提供 `docx`、`pptx`、`chart` 工具生成通用文档、演示文稿和 PNG 图表，返回工作区相对路径供发布；详见[分析示例](../examples/office/analysis.md)。该样例不解析用户上传的二进制 Office 文件。
 
 ## 文件容量与服务探针
 
-配置 files.max_upload_bytes 控制上传、挂载注册和发布，files.max_session_artifacts 控制会话内输入输出总数。0 使用默认值，负值无效，单文件配置最多 1 GiB。/api/v1/doctor 的 file_limits 返回生效值。文件在内存中读取并由存储层保存完整快照，按并发数预留内存及磁盘。编辑、回退和 TUI 导出的上限仍为 8 MiB。
+配置 files.max_upload_bytes 控制上传、挂载注册和发布，files.max_session_artifacts 控制会话内输入输出总数。0 使用默认值，负值无效，单文件配置最多 1 GiB。/api/v1/doctor 的 file_limits 返回生效值。文件在内存中读取并由存储层保存完整快照；部署方需按并发上传数预留内存与磁盘。编辑、回退和 TUI 导出的上限仍为 8 MiB。
 
 GET /healthz 检查 HTTP 存活。GET /readyz 检查服务未关闭、引擎已初始化、SQLite 可连接、工作区允许创建和删除临时文件，以及每个配置了 required=true 的 MCP 能列出工具。成功返回 200，未就绪返回 503。两个端点免认证且无正文，建议仅对内部探针开放。就绪检查不验证模型凭据或远端推理。原 /health 保留。
 

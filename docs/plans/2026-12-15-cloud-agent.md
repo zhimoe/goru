@@ -11,8 +11,8 @@
 | G1 | 已交付 | 上传、发布、挂载注册和托管文件清理。默认单文件 8 MiB，每会话共 32 项。编辑与回退有独立限制。[文件接口](../web-api.md#文件与月结报告) · [服务测试](../../internal/transport/httpapi/cloud_test.go) |
 | G2 | 已交付 | 忙时拒绝、插话或排队。SQLite 恢复未领取任务，已开始的中断任务需核对副作用后显式重试。[队列测试](../../internal/transport/httpapi/queue_test.go) |
 | G3 | 已交付 | 存活与就绪探针、令牌保护的指标、请求关联和结构化日志。[运维说明](../web-api.md#运行指标与请求关联) · [指标测试](../../internal/transport/httpapi/metrics_test.go) |
-| G4 | 已交付 | TUI 和 Web 共用的只读 MCP（CSV、XLSX、文字 PDF），写操作办公 MCP 支持 DOCX、PPTX、PNG 柱状/折线/饼图和 CSV 月结报告；20 MiB 样本在根目录与上传目录求和一致，Web 上传/发布/重启下载摘要一致。[分析示例](../../examples/office/analysis.md) · [Python 回归](../../examples/office/test_documents.py) · [Go 大文件回归](../../internal/transport/httpapi/large_file_test.go) |
-| G5 | 部分交付 | 已交付前台命令输出、后台输入管道、Unix PTY 与有界日志；待办为验证进程组取消、浏览器异常回收和输出事件的限流、脱敏。[交互终端](../tui-commands.md#交互终端) · [终端测试](../../internal/tools/coding/terminal_test.go) |
+| G4 | 已交付 | TUI 和 Web 共用的只读 MCP（CSV、XLSX、文字 PDF），写操作办公 MCP 支持 DOCX、PPTX、PNG 柱状/折线/饼图和 CSV 月结报告；Python 验证 20 MiB 样本根目录与模拟上传目录求和一致（`settlement` 输入另限 8 MiB），Go 验证 HTTP 上传/发布/重启后 20 MiB 下载摘要一致。[分析示例](../../examples/office/analysis.md) · [Python 回归](../../examples/office/test_documents.py) · [Go 大文件回归](../../internal/transport/httpapi/large_file_test.go) |
+| G5 | 已交付 | 前台命令输出、后台输入管道、Unix PTY 与有界日志；进程组取消/超时、长命令取消、浏览器取消与遗留临时目录清理、输出事件每通道 64 KiB 截断和脱敏均有回归。[交互终端](../tui-commands.md#交互终端) · [终端测试](../../internal/tools/coding/terminal_test.go) · [流式输出预算](../../internal/tools/coding/stream_test.go) · [浏览器清理](../../internal/tools/browser/delivery_test.go) · [输出脱敏](../../internal/core/engine/output_redaction_test.go) |
 | G6 | 未完成 | 待办为用可选检索 MCP 验证项目资料的权限与来源。Windows 不提供原生 OS 沙箱且明确不做（非目标）；无沙箱降级/拒绝行为由现有 CI 覆盖。 |
 
 Python 异步 HTTP 客户端支持审批、队列、文件和 SSE 续传，已作为配套能力交付，不单独占用 G 编号。见 [SDK 示例](../sdk.md#python-异步接入) 与[联测](../../sdk/python/tests/test_http.py)。

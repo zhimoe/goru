@@ -10,10 +10,10 @@
 
 ## 单工作区服务
 
-以下编号与[云端实施方案](plans/2026-12-15-cloud-agent.md)一致。G1 文件限制、G2 同会话排队、G3 服务探针和指标、G4 文件分析与文档生成已交付；G5 部分能力已交付，G6 未完成。现有接口见 [Web API](web-api.md)。
+以下编号与[云端实施方案](plans/2026-12-15-cloud-agent.md)一致。G1 文件限制、G2 同会话排队、G3 服务探针和指标、G4 文件分析与文档生成、G5 输出与清理验证已交付；G6 未完成。现有接口见 [Web API](web-api.md)。
 
-- [x] G4 DOCX、PPTX 和 PNG 图表生成；20 MiB 样本在 TUI 根目录路径与 Web 上传路径返回一致汇总，上传/发布/重启后下载摘要一致。见[分析示例](../examples/office/analysis.md)与 [Python 回归](../examples/office/test_documents.py)。
-- [ ] G5 验证 `internal/proc` 的进程组取消、浏览器异常回收和输出事件的限流、脱敏。测试长命令、断线和退出。
+- [x] G4 DOCX、PPTX 和 PNG 图表生成；Python 回归覆盖 20 MiB 样本在根目录与模拟上传目录求和一致（[test_documents.py](../examples/office/test_documents.py)），Go 回归覆盖 20 MiB HTTP 上传、发布与重启后下载摘要一致（[large_file_test.go](../internal/transport/httpapi/large_file_test.go)）。见[分析示例](../examples/office/analysis.md)。
+- [x] G5 进程组取消/超时、长命令取消、浏览器取消与遗留目录清理、输出事件每通道 64 KiB 截断和 `tool_output_delta` 脱敏均有回归；见 [proc 测试](../internal/proc/proc_test.go)、[终端测试](../internal/tools/coding/terminal_test.go)、[流式输出预算](../internal/tools/coding/stream_test.go)、[浏览器清理](../internal/tools/browser/delivery_test.go) 与 [输出脱敏](../internal/core/engine/output_redaction_test.go)。
 - [ ] G6 用可选检索 MCP 检查项目资料的权限与来源。Windows 原生无沙箱模式由现有平台行为和 CI 覆盖；原生 OS 沙箱明确不做。
 - [ ] P1 浏览器。并行会话隔离、取消/超时进程组清理、截图与下载的审批和 Web 产物交付已验证；人工接管浏览器仍待实现。
 - [x] P1 远程 MCP。按工作区保存 OAuth 凭据，`mote mcp login/logout/status` 管理；模拟授权服务验证受保护资源与授权服务器发现（含 `WWW-Authenticate` 回退）、动态客户端注册、PKCE S256、资源绑定、过期/401 续期和撤销。参见 [配置说明](configuration.md#远程-mcp-oauth) 与 [MCP OAuth 回归](../internal/mcp/oauth_test.go)。
@@ -28,7 +28,7 @@
 
 ## 扩展与协议
 
-- [ ] P2 插件管理。定义清单、稳定 ID、版本与权限，验证本地安装、启停、重载失败恢复和旧插件兼容性。
+- [ ] P2 插件管理。定义清单、稳定 ID、版本与权限，验证本地安装、启停与旧插件兼容性（重载失败保留旧版已交付并有回归）。
 - [ ] P2 SDK。对照 Go、Python、HTTP 和 RPC 的逐轮配置、审批、诊断、事件与错误，补齐跨客户端契约测试。
 - [ ] P2 运维。验证审计导出、跨实例指标和故障定位，整理容量测试与恢复手册。
 

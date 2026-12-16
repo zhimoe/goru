@@ -4,7 +4,7 @@
 
 默认使用当前目录。可用 `--workspace` 选择根目录。全局配置默认位于 `~/.config/mote/config.json`，可用 `MOTE_CONFIG_DIR` 更换目录。参照 [配置样例](../config.example.json) 填写需要覆盖的字段。配置中的 `workspace` 留空或填 `.`，与选定根目录冲突或使用未知字段会导致启动失败。
 
-运行 `mote login` 选择 DeepSeek、OpenAI 或兼容端点。也可在配置中使用 Anthropic。通过 `mote doctor` 检查配置。登录凭据按 0600 权限原子写入。`/logout` 只删除已保存的凭据，环境变量仍然生效。
+运行 `mote login` 或 TUI `/login` 选择 DeepSeek、OpenAI、Anthropic 或 OpenAI 兼容端点；也可直接在配置中配置 provider。通过 `mote doctor` 检查配置。登录凭据按 0600 权限原子写入。`/logout` 只删除已保存的凭据，环境变量仍然生效。
 
 用 `/trust status` 查看信任状态。先检查项目内的 `.mote/config.json`、插件、MCP、技能和指令，再用 `/trust allow` 授权并重启。项目指令可来自 `MOTE.md`、`AGENTS.md`、`AGENTS.override.md` 或 `CLAUDE.md`。用 `load_skill` 加载技能，`read_skill_resource` 读取技能目录内最多 128 KiB 的 UTF-8 资源。
 
@@ -12,9 +12,9 @@
 
 `ask`、`auto`、`plan` 和 `yolo` 控制审批。规则优先级为 deny、ask、allow。plan 禁止写入和执行。复杂 Shell 表达式和未识别命令即使在 yolo 下也需要确认。会话中的持续授权只匹配相同工具和参数。`git_commit` 默认提交已有暂存区，传 `paths` 时仅暂存并提交指定路径。
 
-`web.allowed_domains` 与 `web.denied_domains` 限制外部 HTTP 出口。规则为精确小写主机名或通配子域（如 `*.example.com`，同时匹配根域），deny 优先；配置非空 allow 时仅允许匹配主机。`web_fetch` 在发起请求、DNS 解析前的拨号和每次重定向时校验，并拒绝带 URL 凭据的地址；`web_search` 通过同一拨号策略限制搜索服务主机。设置 allow 时，`browser` 向 agent-browser 传入 `--allowed-domains` 并在打开 URL 前校验；仅设置 deny 时只拦截直接打开和重定向验证，页面内的子资源请求需要配合出口隔离或 allowlist。
+`web.allowed_domains` 与 `web.denied_domains` 限制外部 HTTP 出口。规则为精确小写主机名或通配子域（如 `*.example.com`，同时匹配根域），deny 优先；配置非空 allow 时仅允许匹配主机。`web_fetch` 在发起请求、DNS 解析前的拨号和每次重定向时校验，并拒绝带 URL 凭据的地址；`web_search` 通过同一拨号策略限制搜索服务主机。`browser` 在 `open` 前校验初始 URL 并拒绝内嵌凭据；配置 allow 时还向 agent-browser 传入 `--allowed-domains` 拦截导航、子资源、WebSocket 和 `sendBeacon`。仅配置 deny 时 Mote 只校验直接 `open` 的 URL，页面内导航、重定向和子资源请求需依赖外部出口隔离或改用 allowlist。
 
-工具输出被标记为不可信（网页抓取/搜索、浏览器、MCP、插件、技能、脚本等）并进入当前轮次后，后续需要执行（`exec`）或访问外部能力（`web_fetch`、`web_search`、`browser`、MCP/插件工具）的调用即使在 `auto`/`yolo` 下也会重新要求审批；没有交互审批通道时拒绝。本地只读工具仍可继续使用，已按原工具和参数授权过的调用不重复询问。
+工具输出被标记为不可信（网页抓取/搜索、浏览器、MCP、插件、技能资源文件 `read_skill_resource`、脚本等）并进入当前轮次后，后续需要执行（`exec`）或访问外部能力（`web_fetch`、`web_search`、`browser`、MCP/插件工具）的调用即使在 `auto`/`yolo` 下也会重新要求审批；没有交互审批通道时拒绝。本地只读工具仍可继续使用，已按原工具和参数授权过的调用不重复询问。
 
 ## 远程 MCP OAuth
 
@@ -33,9 +33,9 @@
 }
 ```
 
-先运行 `mote mcp login [--workspace DIR] remote`，Mote 会打印授权地址并尝试打开本机浏览器，授权结果回到本机回环回调端口。凭据按工作区哈希保存在数据目录的 `mcp-oauth/` 下，令牌、客户端密钥文件权限为 0600，目录为 0700。`mote mcp logout remote` 先调用撤销端点（若授权服务器提供），再删除本地凭据；`mote mcp status` 或 `mote mcp` 显示 `oauth=true` 和 `auth_required`。需要 OS 级隔离或不同租户时不要共享同一个数据目录。
+先运行 `mote mcp login [--workspace DIR] remote`，Mote 会打印授权地址并尝试打开本机浏览器，授权结果回到本机回环回调端口。凭据按工作区哈希保存在数据目录的 `mcp-oauth/` 下，令牌、客户端密钥文件权限为 0600，目录为 0700。`mote mcp logout remote` 先调用撤销端点（若授权服务器提供），再删除本地凭据；`mote mcp status` 或 `mote mcp` 显示 `oauth=true` 和 `auth=required`（JSON 状态字段为 `auth_required`）。需要 OS 级隔离或不同租户时不要共享同一个数据目录。
 
-客户端通过 RFC 9728 受保护资源元数据（含 `WWW-Authenticate` 中的 `resource_metadata` 回退）和 RFC 8414/OIDC 授权服务器元数据发现端点，校验发送者与授权服务器、资源 URI 一致，要求 PKCE S256；未配置 `client_id` 时使用动态客户端注册（RFC 7591），也支持 `client_secret_basic`/`client_secret_post`。授权码换取和刷新请求携带 `resource`，绑定到该 MCP 服务器 URL。访问令牌过期前 30 秒或收到 401 时自动用刷新令牌续期并重试一次（请求体不可重放时要求显式重试）；无刷新令牌或刷新被拒时删除凭据并报告 `auth_required`。可配置 `oauth.client_id`、`oauth.client_secret`、`oauth.scopes`、`oauth.redirect_url`（仅回环 HTTP）和 `oauth.authorization_server` 覆盖发现结果。凭据与 MCP 配置中的静态 Header 同属敏感数据；不要提交到版本库。
+客户端通过 RFC 9728 受保护资源元数据（含 `WWW-Authenticate` 中的 `resource_metadata` 回退）和 RFC 8414/OIDC 授权服务器元数据发现端点，校验发送者与授权服务器、资源 URI 一致，要求 PKCE S256；未配置 `client_id` 时使用动态客户端注册（RFC 7591），也支持 `client_secret_basic`/`client_secret_post`。授权码换取和刷新请求携带 `resource`，绑定到该 MCP 服务器 URL。访问令牌过期前 30 秒或收到 401 时自动用刷新令牌续期并重试一次（请求体不可重放时要求显式重试）；无刷新令牌或刷新被拒时删除凭据，JSON 状态标记 `auth_required=true`，CLI 显示 `auth=required`。可配置 `oauth.client_id`、`oauth.client_secret`、`oauth.scopes`、`oauth.redirect_url`（仅回环 HTTP）和 `oauth.authorization_server` 覆盖发现结果。凭据与 MCP 配置中的静态 Header 同属敏感数据；不要提交到版本库。
 
 ## 数据留存
 
@@ -54,7 +54,7 @@ SQLite 会话按工作区绝对路径查询。无法确定归属的旧审计记�
 
 - `sandbox.mode` 默认为 `workspace-write`，`require` 默认为 true。Shell、Git、浏览器和 stdio MCP 共用执行层。macOS 和 Linux 在 `require=true` 且后端不可用时拒绝受保护命令，`require=false` 才允许告警降级；`no_network=true` 时必须有后端。Windows 不提供原生 OS 沙箱，且明确不计划实现（非目标）：原生 Windows 上命令按应用层策略与审批运行，`doctor` 和 `capabilities` 上报 `backend=none`，`no_network=true` 因无法强制隔离而拒绝。需要 OS 级隔离时使用 WSL2 或容器。
 - Linux 需要 bwrap 和 prlimit。运行环境仅挂载系统运行目录、工作区和显式写目录，隔离 PID 与 IPC。单进程限制为 600 秒 CPU、512 MiB 文件、1024 个文件描述符。部署者另行设置容器内存和进程总量。
-- `web.browser_egress_isolated` 是部署者对外部网络隔离的声明。启用前应在浏览器所在网络阻断私网、回环和元数据访问，覆盖 DNS、重定向和页面脚本。未声明时默认仅允许关闭浏览器。显式设置 `permissions.allow_private_net=true` 会允许访问私网。截图仅写工作区内尚不存在的 PNG 文件。
+- `web.browser_egress_isolated` 是部署者对外部网络隔离的声明。启用前应在浏览器所在网络阻断私网、回环和元数据访问，覆盖 DNS、重定向和页面脚本。未声明时默认仅允许关闭浏览器。显式设置 `permissions.allow_private_net=true` 会允许访问私网。截图与下载仅创建工作区内尚不存在的新文件。
 - profiles 中可用 `requires_api_key: false` 和显式 base_url 配置免密 OpenAI 兼容端点。Anthropic 的 `thinking_budget` 为零时不开启手动思考，启用时最少 1024 且小于 max_tokens。o 系列可设置 `reasoning_effort`。
 - `prices_per_million` 可覆盖 input、output、cache_read、cache_write 四项美元单价，配置时请完整填写。未配置的未知模型按 15、75、15、18.75 估算。内置估算沿用 c075e8b 价格表，不代表最新报价。
 - 子任务 front matter 可指定同一提供方的 `model`、`allowed_tools` 和 `max_turns`。省略白名单时继承父级，空数组禁用全部工具。默认 15 步，max_subagent_depth=0 禁用委派。
@@ -79,4 +79,4 @@ MOTE_REQUIRE_NATIVE=1 go test -count=1 -v ./internal/sandbox
 
 **浏览器**　在 macOS 安装 Chrome 并将 agent-browser 0.45.0 加入 PATH 后，从仓库根目录运行 [scripts/test-chrome.sh](../scripts/test-chrome.sh)。脚本启动临时 Chrome 配置和随机本机调试端口，测试使用短路径 HOME，避免 Unix 套接字长度超限。Seatbelt 内的客户端通过 CDP 验证本地跳转、文本、截图和关闭。浏览器进程在沙箱外，测试显式允许回环访问。生产环境应将浏览器单独隔离并限制调试端口，另验收出口、下载和异常退出回收。
 
-每个 Mote 会话和标签组合生成独立的 `--session` 名，`agent-browser` 为每个会话使用独立 daemon 与浏览器，Cookie、存储、导航历史和登录态不跨会话共享；未启用持久化状态时关闭或空闲退出即丢弃瞬态数据。设置 `web.allowed_domains` 时同时向 agent-browser 传入 `--allowed-domains`，拦截导航、子资源、WebSocket 和 `sendBeacon`。`browser` 的 `screenshot` 只创建尚不存在的 `.png`，`download` 需要元素 `ref` 和根目录下的新文件名，写入使用 `O_EXCL`，不覆盖已有文件。启用 `--files` 的文件服务时，截图和下载完成后自动快照为当前会话产物（受 `files.max_upload_bytes` 和 `files.max_session_artifacts` 限制）；发布失败会在工具结果中提示但保留工作区文件。`browser` 的 `eval` 与 `download` 即使在 `yolo` 下也要求确认，缺少交互审批通道时拒绝；`click`/`fill`/`press` 等表单操作在 `ask`/`auto` 中逐次审批，并在消费不可信输出后受污点审批约束。任务取消或超时会终止整个进程组；启动时清理超过 1 小时的遗留 `.mote-screen-*`/`.mote-download-*` 临时目录。人工接管浏览器尚未提供独立开启动作，需要人工介入时由部署方提供外部可交互会话。
+Mote 为每个 Mote 会话和标签组合生成独立的 `--session` 名，并只关闭该会话对应的浏览器。按 agent-browser 文档约定，每个 `--session` 使用独立 daemon 与浏览器，Cookie、存储、导航历史和登录态不跨会话共享；未启用持久化状态时关闭或空闲退出即丢弃瞬态数据。Mote 回归验证会话名隔离与关闭范围，Cookie 隔离依赖该 CLI 行为。设置 `web.allowed_domains` 时向 agent-browser 传入 `--allowed-domains`，由其拦截导航、子资源、WebSocket 和 `sendBeacon`；仅设置 deny 时 Mote 只校验 `open` 的直接 URL。`browser` 的 `screenshot` 只创建尚不存在的 `.png`；`download` 需要 `ref`，`value` 省略时使用 `download-<uuid>`，目标为根目录下不存在的新文件，写入使用 `O_EXCL`，不覆盖已有文件。启用 `--files` 的文件服务时，截图和下载完成后自动快照为当前会话产物（受 `files.max_upload_bytes` 和 `files.max_session_artifacts` 限制）；发布失败会在工具结果中提示但保留工作区文件。`browser` 的 `eval` 与 `download` 即使在 `yolo` 下也要求确认，缺少交互审批通道时拒绝；`click`/`fill`/`press` 等表单操作在 `ask`/`auto` 中逐次审批，并在消费不可信输出后受污点审批约束。任务取消或超时会终止整个进程组；启动时清理超过 1 小时的遗留 `.mote-screen-*`/`.mote-download-*` 临时目录。人工接管浏览器尚未提供独立开启动作，需要人工介入时由部署方提供外部可交互会话。

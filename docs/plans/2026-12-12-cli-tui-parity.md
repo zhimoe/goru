@@ -998,10 +998,10 @@ func ReadImage(ctx context.Context) (Image, error)
 
 剩余限制（不阻塞当前里程碑）：
 
-- `/agents send` 和 `/agents answer` 在后续 A03 中交付，见[使用说明](../tui-commands.md#后台代理协作)。
+- `/agents send` 和 `/agents answer` 后续已由 A03 交付，见[使用说明](../tui-commands.md#后台代理协作)。
 - ACP 仍声明 `image: false`，未解析 image content block。
 - Windows TUI conhost 全自动化（SendKeys/PTY）未做；保留 Windows-only 单测 + CLI/CMD smoke + 手动清单。
-- `/search` 仍是 active branch 扫描，没有 SQLite FTS/跨 session 搜索。
+- TUI `/search` 仍只扫描 active branch；跨会话 SQLite 搜索已通过 HTTP `/api/v1/sessions/search` 和 RPC `session.search` 提供。
 - background subagent 的 live event 不会在父 turn 结束后回放到父 transcript；用 `/agents report` 查看。
 
 ---

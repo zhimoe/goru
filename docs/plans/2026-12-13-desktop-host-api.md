@@ -71,7 +71,7 @@ Mote 的 Agent 核心引擎能力已经很扎实（流式输出、审批、提�
 | --- | --- | --- | --- | --- |
 | **macOS** | Seatbelt（`sandbox-exec`，保留） | Unix 进程组 `pgid`（已有） | `sandbox.mode=workspace-write`，`require=true` | 原生支持 |
 | **Linux** | `bubblewrap` + `prlimit`（保留） | Unix 进程组 `pgid`（已有） | `sandbox.mode=workspace-write`，`require=true` | 原生支持 |
-| **Windows** | **明确不做（非目标，`backend="none"`，与 Pi 对齐）** | **Job Object（已实现，仅进程清理）** | 本地按应用层策略运行，依靠策略引擎（`ask`/`auto`/`plan`/`yolo`）+ 工作区路径校验 + 环境白名单；`doctor` 与 `capabilities` 明确上报 `os_sandbox: false` | **WSL2**（直接复用 Linux `bwrap`）或容器 |
+| **Windows** | **明确不做（非目标，`backend="none"`，与 Pi 对齐）** | **Job Object（已实现，仅进程清理）** | 本地按应用层策略运行，依靠策略引擎（`ask`/`auto`/`plan`/`yolo`）+ 工作区路径校验 + 环境白名单；`doctor` 与 `capabilities` 明确上报 `sandbox.backend="none"`、`sandbox.available=false` | **WSL2**（直接复用 Linux `bwrap`）或容器 |
 
 ### 2.2 为什么明确不做 Windows 原生 OS 沙箱
 
@@ -345,7 +345,7 @@ Job Object 只负责进程生命周期清理，不提供文件系统或网络隔
 | # | 能力 | 规格概要 |
 | --- | --- | --- |
 | P1-1 | **同会话 Follow-up 排队** | 在引擎层区分 `steer`（当前轮下一 step 注入）与 `follow_up`（当前轮正常结束后自动启动下一轮）；提供 `turn.followup`、`queue.list`、`queue.remove`、`queue.clear` 与 `queue_update` 事件；SQLite 持久化队列，避免重启丢失 |
-| P1-2 | **扩展与配置观测接口** | RPC/HTTP 暴露 `skills.list`（支持按工作区禁用列表过滤）、`mcp.status`、`mcp.reload`、`plugins.list` |
+| P1-2 | **扩展与配置观测接口** | RPC/HTTP 暴露 `skills.list`（返回当前技能目录；按工作区禁用列表过滤未实现）、`mcp.status`、`mcp.reload`、`plugins.list` |
 | P1-3 | **子 Agent 观测与控制面** | 复用 `internal/core/runtime/agents.go` 暴露 `agents.list`、`agents.report`、`agents.steer`、`agents.stop`；确保校验 `ParentSession` 与 `Workspace` 归属 |
 | P1-4 | **会话导出** | 暴露 `session.export`（`format: "markdown" \| "json"`），经 `Redactor` 脱敏，默认只写工作区内或返回内容流 |
 | P1-5 | **`mote serve` 桌面宿主对齐** | 若桌面端采用 HTTP+SSE 接入：1) 支持 `--port 0 --print-ready`（监听成功后向 stdout 输出单行 JSON `{type:"ready", protocol_version, version, url, workspace, pid}` 且后续 stdout 静默）；2) 支持 `--parent-pid` / `--exit-on-stdin-close` 防孤儿进程；3) 暴露第 3 节所有新增能力的对应 `/api/v1/...` 路由 |

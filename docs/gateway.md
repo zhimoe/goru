@@ -86,7 +86,7 @@ MOTE_GATEWAY_SIGNING_KEY='replace-with-32+-random-bytes' \
 
 - 独立命名卷 `mote-ws-<workspace-id>`，挂载到 `/var/lib/mote`（包含 `/var/lib/mote/work`、`data`、`config`）。
 - 独立容器 `mote-ws-<workspace-id>`，`--restart unless-stopped`，限制 `--cpus`、`--memory`、`--pids-limit`，启用 `--cap-drop ALL`、`--security-opt no-new-privileges`、`--read-only` 根文件系统和 `--tmpfs /tmp:rw,noexec,nosuid,size=64m`。
-- 仅绑定回环地址的随机范围端口到容器 4096，网关通过该端口访问 worker；创建后可等待 `/readyz` 成功再发布工作区，失败时销毁 worker。
+- 仅绑定回环地址的配置范围内空闲端口到容器 4096，网关通过该端口访问 worker；创建后可等待 `/readyz` 成功再发布工作区，失败时销毁 worker。
 - `Snapshot`/`Restore` 使用禁用网络（`--network none`）的辅助容器对卷执行 `tar` 备份与恢复，拒绝备份目录外的路径和非法文件名字符。
 - 工作区删除时 `Destroy` 删除容器和卷。`MOTE_SERVE_TOKEN` 通过容器环境注入，不会出现在 API 响应或浏览器端。
 

@@ -47,7 +47,7 @@ uv pip install --python /tmp/mote-office-venv/bin/python -r examples/office/requ
 }
 ```
 
-提供 `docx`（标题、段落、要点、表格）、`pptx`（封面和内容页，含要点和备注）、`chart`（PNG 柱状/折线/饼图）和 `settlement`。生成文件写入工作区下新建的 `document-*`、`slides-*`、`chart-*` 或 `settlement-*` 目录并返回相对路径，不覆盖已有文件。文本和数值有长度与数量上限，文件名不得越出工作区。Web 会话中对返回路径调用 `publish_artifact` 后下载；TUI 直接使用本地路径。
+提供 `docx`（标题、段落、要点、表格）、`pptx`（封面和内容页，含要点和备注）、`chart`（PNG 柱状/折线/饼图）和 `settlement`。生成文件写入工作区下新建的 `document-*`、`slides-*`、`chart-*` 或 `settlement-*` 目录并返回相对路径，不覆盖已有文件。文本和数值有长度与数量上限，文件名不得越出工作区；输出文件字节数受 Mote 发布/文件配置限制。`settlement` 的输入 CSV 固定限制为 8 MiB（与分析服务及上传配置无关），大于 8 MiB 的样本请使用分析 MCP 读取后再生成其他文档。Web 会话中对返回路径调用 `publish_artifact` 后下载；TUI 直接使用本地路径。
 
 ### 20 MiB 对照验收
 

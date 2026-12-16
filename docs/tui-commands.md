@@ -26,7 +26,7 @@
 | `ask` | 默认。读工具放行；写和执行需要审批。 |
 | `auto` | 自动放行读和工作区内写；执行仍需审批。 |
 | `plan` | 只读硬边界：写和执行直接拒绝。`/plan` 和 `/review` 使用。 |
-| `yolo` | 跳过审批，但危险命令、显式 deny、protected path 仍然拦截。 |
+| `yolo` | 跳过常规审批，但危险命令、复杂 Shell/未识别解释器、显式 deny、protected path 仍拦截或要求确认；`browser eval/download` 仍要求确认，消费不可信输出后的执行/外部工具调用也重新要求审批。 |
 
 不保留别名：`auto-edit`、`read-only`、`full-auto` 会报 invalid mode。模式随会话保存。用 `mote tui --session ID` 启动会加载当前分支。显式传入 `--approval` 会更新该会话模式，已处于 plan 的会话需先用 `/plan off` 退出。计划草稿、任务清单和进入计划前的权限模式也会按会话保存，重启或切换回来后可继续查看和退出到原模式。
 
@@ -52,6 +52,9 @@
 | `/clear` | 清空当前显示 transcript，不创建新 session。 |
 | `/compact` | 压缩较早的上下文。 |
 | `/fork [title]` | 从当前 branch 创建 fork。 |
+| `/queue [prompt]` | 无参数查看待执行 follow-up 数量；有参数时忙时入队、空闲时作为普通轮次发送。 |
+| `/login` | 打开模型 provider 登录向导（DeepSeek、OpenAI、Anthropic 或兼容端点）。 |
+| `/quit`、`/exit` | 退出 TUI。 |
 
 ## 终端状态协议（OSC 7501）
 
@@ -121,7 +124,7 @@ TUI 支持 Program Status Protocol（OSC 7501，由 Rex 提出），向兼容终
 ### `@file`
 
 - `@README.md`、`@src/main.go`、`@"docs/a b.md"`。
-- 只接受 workspace 内相对路径；拒绝绝对路径、`~`、Windows drive/UNC、`..`、控制字符。
+- 只接受 workspace 内相对路径；拒绝绝对路径、`~`、Windows drive/UNC、`..`、NUL/CR/LF 等换行控制字符。
 - 单文件最多 64 KiB，总计 256 KiB，最多 20 个。
 - 二进制、目录、策略拒绝（deny/ask）或不存在文件会跳过，并在 attachment 块中提示。
 - 文件内容用 `<untrusted-data>` 包裹；`Message.Metadata` 保留 `original_prompt` 和 `mentions`。

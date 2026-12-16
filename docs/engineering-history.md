@@ -11,13 +11,17 @@
 
 详见 [TUI 命令](tui-commands.md)。下面为较早版本的对照记录。
 
+## G5 输出与清理验证（2026-12-16）
+
+- [x] 进程组取消/超时与长命令取消覆盖见 [proc 测试](../internal/proc/proc_test.go)和[终端测试](../internal/tools/coding/terminal_test.go)；浏览器取消/超时杀进程组与遗留临时目录清理见[浏览器交付测试](../internal/tools/browser/delivery_test.go)；输出显示预算（每通道 64 KiB）见[流式输出预算测试](../internal/tools/coding/stream_test.go)；`tool_output_delta` 脱敏见[引擎输出脱敏测试](../internal/core/engine/output_redaction_test.go)及 [SplitSecrets](../internal/core/engine/engine_test.go)。
+
 ## 多租户平台网关基础件（2026-12-16）
 
 - [x] 独立控制面 `platform/gateway` 与 `cmd/mote-gateway`。实现 PBKDF2 密码哈希、Bearer 与 HttpOnly `SameSite=Strict` Cookie 会话、租户成员角色（viewer/member/admin/owner）与跨账号/跨租户拒绝、按会话创建者归属、工作区会话/存储/每日提示/上传配额与用量、SSE `Last-Event-ID` 透传与 `/state` 交互归属重建、审批/问答代理、本地对象存储与短期签名直传/下载、上传确认与产物归档。Docker 运行器按工作区创建独立容器/卷、限制 CPU/内存/PID、cap-drop、只读根、tmpfs、回环端口并支持就绪等待、快照恢复与销毁。回归见[网关测试](../platform/gateway/gateway_test.go)、[运行器测试](../platform/gateway/runner_test.go) 与[对象存储测试](../platform/gateway/objects_test.go)；接口见[多租户网关](gateway.md)。真实容器端到端、出口网络策略、S3/OSS 后端、恶意文件扫描、预览和空闲调度仍为未完成平台任务。
 
 ## 办公文档生成与 20 MiB 对照（2026-12-16）
 
-- [x] G4 文档生成。`examples/office/server.py` 新增 `docx`、`pptx`、`chart` MCP 工具，支持标题/段落/要点/表格、演示页/备注和 PNG 柱状/折线/饼图，输出写入新建工作区目录并校验文件名与大小上限；`file-analysis` 技能同步工作流。[Python 回归](../examples/office/test_documents.py)覆盖生成、非法输入和 20 MiB CSV 根目录/上传目录求和一致；[Go 回归](../internal/transport/httpapi/large_file_test.go)覆盖 20 MiB 上传、发布及重启后下载摘要一致。配置与步骤见[分析示例](../examples/office/analysis.md)。
+- [x] G4 文档生成。`examples/office/server.py` 新增 `docx`、`pptx`、`chart` MCP 工具，支持标题/段落/要点/表格、演示页/备注和 PNG 柱状/折线/饼图，输出写入新建工作区目录并校验文件名、文本数量/长度和数值范围上限（输出文件字节数受 Mote 发布/文件配置约束）；`file-analysis` 技能同步工作流。[Python 回归](../examples/office/test_documents.py)覆盖生成、非法输入和 20 MiB CSV 根目录/模拟上传目录求和一致；[Go 回归](../internal/transport/httpapi/large_file_test.go)覆盖 20 MiB HTTP 上传、发布及重启后下载摘要一致。配置与步骤见[分析示例](../examples/office/analysis.md)。
 
 ## 浏览器隔离与产物交付（2026-12-16）
 
@@ -29,7 +33,7 @@
 
 ## 出口策略与污点审批（2026-12-16）
 
-- [x] Web 内容不可信边界。`web.allowed_domains`/`web.denied_domains` 对抓取、搜索和浏览器生效，在拨号、初始请求和重定向时校验并拒绝 URL 内嵌凭据；浏览器启用 allowlist 时传递 `--allowed-domains`。轮次消费不可信工具输出后，后续执行或外部工具调用需重新审批，即使处于 `auto`/`yolo`。回归见[出口策略](../internal/security/egress_test.go)、[抓取与重定向](../internal/tools/web/egress_test.go)和[引擎污点审批](../internal/core/engine/taint_test.go)。
+- [x] Web 内容不可信边界。`web.allowed_domains`/`web.denied_domains` 对抓取、搜索和浏览器生效：`web_fetch`/`web_search` 在拨号、初始请求和每次重定向时校验并拒绝 URL 内嵌凭据；`browser` 在 `open` 前校验初始 URL，配置 allowlist 时传递 `--allowed-domains`（仅配置 deny 时只校验直接 `open` 的 URL）。轮次消费不可信工具输出后，后续执行或外部工具调用需重新审批，即使处于 `auto`/`yolo`。回归见[出口策略](../internal/security/egress_test.go)、[抓取与重定向](../internal/tools/web/egress_test.go)和[引擎污点审批](../internal/core/engine/taint_test.go)。
 
 ## 会话配置隔离（2026-12-16）
 
@@ -183,14 +187,14 @@
 | 代码理解与编辑 | 缺 LSP、Tree-sitter/AST、多文件原子 Patch/Unified Diff、Git worktree/PR | 已支持文本补丁、冲突检测和 Git 工作树。LSP、AST、PR 自动化留待评估 |
 | 终端与执行 | 缺 PTY、实时 stdout/stderr 流式推送、Windows 原生沙箱 | 已支持 Unix PTY 和实时输出。Windows 原生沙箱明确不做（非目标）；Windows 原生 ConPTY 未实现、未排期 |
 | 记忆与检索 | 缺跨会话长期记忆、语义/混合索引 | 只有会话内 SQLite 历史 + 压缩摘要；`tool_search` 已支持多词匹配与授权范围内的 BM25 排序 |
-| MCP 与扩展 | 缺 Resources/Prompts/Roots/Sampling/Elicitation、`tools/list_changed`、OAuth 2.1、插件 Manifest/权限/版本 | `internal/mcp/manager.go` 只做 `ListTools` 和静态 Header；插件只有 JS/TS 文件与 `PluginInfo` |
-| 多模态与业务闭环 | 缺通用资源块；缺内置 DOCX/XLSX/PPTX/PDF 解析；缺浏览器人工接管；缺定时任务 | 工具已支持文本与图片；Go 侧无 Office 解析；浏览器在会话删除和运行时关闭时回收；无调度器 |
-| 模型与可观测性 | 缺 Gemini/Bedrock/Vertex、OTel/Prometheus、多租户/RBAC/审计导出 | Provider 只有 Anthropic/DeepSeek/OpenAI-compatible；已有单实例 Prometheus 指标，缺少 OTel；无租户/RBAC；Go SDK 已支持会话、回退和产物 |
+| MCP 与扩展 | 缺 Resources/Prompts/Roots/Sampling/Elicitation、`tools/list_changed`、OAuth 2.1、插件 Manifest/权限/版本 | 已支持远程 OAuth 2.1（发现、动态客户端注册、PKCE、资源绑定、续期与撤销）及按工作区凭据存储；工具仍只做 `ListTools` 和静态 Header；插件只有 JS/TS 文件与 `PluginInfo` |
+| 多模态与业务闭环 | 缺通用资源块；缺内置 DOCX/XLSX/PPTX/PDF 解析；缺浏览器人工接管；缺定时任务 | 工具已支持文本与图片；Go 侧无 Office 解析；浏览器在会话删除、运行时关闭、任务取消/超时和启动遗留目录清理中回收，人工接管仍缺；无调度器 |
+| 模型与可观测性 | 缺 Gemini/Bedrock/Vertex、OTel/Prometheus、多租户/RBAC/审计导出 | Provider 只有 Anthropic/DeepSeek/OpenAI-compatible；已有单实例 Prometheus 指标，缺少 OTel；`mote serve` 仍无租户/RBAC，独立 `platform/gateway` 已提供基础多租户控制面；Go SDK 已支持会话、回退和产物 |
 
 补充说明：
 
 - `examples/office/server.py` 并非只能处理 CSV：它以 CSV 为输入生成 XLSX 和 DOCX，并已补充通用 DOCX、PPTX 与 PNG 图表生成。review 说“仅有一个 CSV 示例”在“示例数量”上成立，但低估了示例能力；真正缺的是 Go 内置的 Office 文档解析/预览。
-- 多租户/工作区隔离是已声明的部署边界（README 和运行时路线图写明“一个实例、一个受信任工作区”“Sessions share a workspace”），不是隐藏缺陷。
+- `mote serve` 的多租户/工作区隔离是已声明的部署边界（README 和运行时路线图写明“一个实例、一个受信任工作区”“Sessions share a workspace”），不是隐藏缺陷；独立控制面 `platform/gateway` 提供基础多租户/RBAC/对象存储，真实容器与出口策略等仍待部署验收，见[多租户网关](gateway.md)。
 
 ## 历史审计已关闭项
 

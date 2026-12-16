@@ -40,6 +40,21 @@
 
 用 `mote acp` 为编辑器提供 ACP 服务，用 `mote rpc` 启动双向 JSON-RPC 2.0 stdio 服务。嵌入示例见 [SDK](sdk.md)。
 
+## 本地服务与宿主
+
+`mote serve` 启动内嵌 Web Terminal、HTTP/SSE/WS API 与可选文件服务，常用参数：
+
+| 参数 | 说明 |
+|---|---|
+| `--host`、`--port` | 监听地址和端口；`--port 0` 选择临时端口。默认 `127.0.0.1` 与 `4096`。 |
+| `--token` | 固定 Bearer Token；非回环地址未指定时自动生成。 |
+| `--files` | 启用认证上传、挂载注册与产物发布/下载。 |
+| `--no-web` | 关闭内嵌 Web Terminal UI，仅提供 API。 |
+| `--print-ready` | 监听成功后向 stdout 输出单行 JSON：`type=ready`、`protocol_version`、`version`、`url`、`workspace`、`pid`；仅自动生成令牌时附加 `token`，之后 stdout 静默。普通启动日志不打印令牌。 |
+| `--exit-on-stdin-close` | stdin 读到 EOF 时优雅关闭，便于宿主管理子进程。 |
+
+完整 HTTP 路由、认证与文件契约见 [Web API](web-api.md)。扩展管理使用 `mote mcp [status]`、`mote mcp login|logout SERVER`、`mote skills` 和 `mote plugins`；远程 MCP 授权见[配置说明](configuration.md#远程-mcp-oauth)。
+
 ## 审查与回退
 
 先用 `/changes` 查看当前分支的文件快照。需要撤销局部改动时，按 [TUI 操作说明](tui-commands.md#本地修改与回退)选择文件或代码块。要回到指定消息，可执行下列命令，先把两个环境变量设为实际 ID。
