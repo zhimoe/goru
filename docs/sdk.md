@@ -45,7 +45,7 @@ result = client.run(
 print(result.text, result.tool_calls, result.stop_reason, result.ok)
 ```
 
-`MoteHTTPClient` 覆盖全部 `mote serve` 接口：`capabilities`、`models`、`doctor`、`audit`、`reload`、`switch_model`、`set_mode`、`set_effort`、会话增删改查、消息/追踪/状态、队列查看/撤回/清空、`retry`、`followup`、`steer`/`cancel`、`wait_for_turn`、`changes`/`diff`/`preview_rewind`/`fork`/`rewind`/`compact`/`export_session`、子代理、上传/注册输入/产物/下载。`stream_events(session_id, last_event_id, reconnect=True)` 支持 `Last-Event-ID` 续传与指数退避；`cancel`、上传与队列接口语义与 HTTP API 一致。
+`MoteHTTPClient` 覆盖全部 `mote serve` 接口：`capabilities`、`models`、`doctor`、`audit`、`reload`、`switch_model`、`set_mode`、`set_effort`、会话增删改查、消息/追踪/状态、队列查看/编辑/撤回/清空（含 revision）、`retry`、`followup`、`steer`/`cancel`、`wait_for_turn`、`changes`/`diff`/`preview_rewind`/`fork`/`rewind`/`compact`/`export_session`、子代理、上传/注册输入/产物/下载。`stream_events(session_id, last_event_id, reconnect=True)` 支持 `Last-Event-ID` 续传与指数退避；`cancel`、上传与队列接口语义与 HTTP API 一致。
 
 ### 异步接入
 
@@ -75,7 +75,7 @@ async with AsyncMoteHTTPClient("http://127.0.0.1:4096", token) as api:
 
 ### 子进程嵌入（JSON-RPC）
 
-`MoteSubprocessClient` 启动 `mote rpc`，通过双向 JSON-RPC 2.0 交互。构造函数传入默认 `on_approval` / `on_ask` 回调；`run_turn` 还可以按会话覆盖回调，并支持 `images`、`output_schema` 与 `on_event`。`call()` 可访问任意 JSON-RPC 方法；会话、模型、队列、子代理、审计与诊断均有对应便捷方法。错误以 `MoteRPCError`（带 `rpc_code` 与 `data`）或 `MoteProcessError` 抛出。
+`MoteSubprocessClient` 启动 `mote rpc`，通过双向 JSON-RPC 2.0 交互。构造函数传入默认 `on_approval` / `on_ask` 回调；`run_turn` 还可以按会话覆盖回调，并支持 `images`、`output_schema` 与 `on_event`。`call()` 可访问任意 JSON-RPC 方法；会话、模型、队列（含 `queue_update` / `queue.list` revision）、子代理、审计与诊断均有对应便捷方法。错误以 `MoteRPCError`（带 `rpc_code` 与 `data`）或 `MoteProcessError` 抛出。
 
 ```python
 from mote_sdk import MoteSubprocessClient

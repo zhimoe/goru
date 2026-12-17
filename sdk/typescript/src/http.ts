@@ -523,7 +523,19 @@ export class MoteClient {
 
   async queue(sessionId: string): Promise<QueueState> {
     const data = await this.request<Partial<QueueState>>("GET", this.sessionPath(sessionId, "queue"));
-    return { steering: data.steering ?? [], followup: data.followup ?? [] };
+    return { revision: data.revision ?? 0, steering: data.steering ?? [], followup: data.followup ?? [] };
+  }
+
+  updateQueueItem(
+    sessionId: string,
+    itemId: string,
+    patch: { text?: string; images?: ImageAttachment[]; expectedRevision?: number },
+  ): Promise<{ item: JsonObject; revision: number }> {
+    const json: JsonObject = {};
+    if (patch.text !== undefined) json.text = patch.text;
+    if (patch.images !== undefined) json.images = patch.images;
+    if (patch.expectedRevision !== undefined) json.expected_revision = patch.expectedRevision;
+    return this.request("PATCH", this.sessionPath(sessionId, `queue/${encodeURIComponent(itemId)}`), { json });
   }
 
   async withdraw(sessionId: string, itemId: string): Promise<boolean> {

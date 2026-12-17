@@ -13,7 +13,11 @@ func (m *model) cmdContext() {
 		m.appendError(err.Error())
 		return
 	}
-	m.appendEntry(entry{kind: entryRaw, lines: contextLines(c)})
+	lines := contextLines(c)
+	if suffix := cacheUsageSuffix(m.usage); suffix != "" {
+		lines = append(lines, "Cache:"+suffix)
+	}
+	m.appendEntry(entry{kind: entryRaw, lines: lines})
 }
 
 func contextLines(c engine.ContextEstimate) []string {

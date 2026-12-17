@@ -171,8 +171,18 @@ func (p *PolicyEngine) SessionMode(id string) string {
 }
 
 func (p *PolicyEngine) EvaluateMode(mode, sessionID, toolName, riskLevel string, args map[string]any, skipDefault bool) (Decision, string) {
+	decision, reason, _ := p.EvaluateModeDetailed(mode, sessionID, toolName, riskLevel, args, skipDefault)
+	return decision, reason
+}
+
+// EvaluateModeDetailed returns the decision, human-readable reason, and the
+// deterministic policy stage/rule that produced it.
+func (p *PolicyEngine) EvaluateModeDetailed(mode, sessionID, toolName, riskLevel string, args map[string]any, skipDefault bool) (Decision, string, protocol.PermissionProvenance) {
+	provenance := func(stage, rule, detail string) protocol.PermissionProvenance {
+		return protocol.PermissionProvenance{Stage: stage, Rule: rule, Detail: detail}
+	}
 	if _, err := protocol.ParseRiskLevel(riskLevel); err != nil {
-		return DecisionDeny, "invalid tool risk"
+		return DecisionDeny, "invalid tool risk", provenance("invalid_risk", "", riskLevel)
 	}
 	if mode == "" {
 		mode = p.SessionMode(sessionID)
@@ -193,7 +203,7 @@ func (p *PolicyEngine) EvaluateMode(mode, sessionID, toolName, riskLevel string,
 	if riskLevel == protocol.RiskWrite || riskLevel == protocol.RiskExec {
 		for _, target := range extractPathArgs(args) {
 			if p.isProtectedPath(target) {
-				return DecisionDeny, "target path is protected: " + target
+				return DecisionDeny, "target path is protected: " + target, provenance("protected_path", "", target)
 			}
 		}
 	}
@@ -201,23 +211,23 @@ func (p *PolicyEngine) EvaluateMode(mode, sessionID, toolName, riskLevel string,
 	// 2. Catastrophic shell commands are denied in every mode.
 	if shell && shellCmd != "" {
 		if bad, matched := isDangerousShellCommand(shellCmd); matched {
-			return DecisionDeny, "command matches dangerous blocklist: " + bad
+			return DecisionDeny, "command matches dangerous blocklist: " + bad, provenance("dangerous_command", bad, "")
 		}
 	}
 
 	// 3. Explicit deny rules always win.
 	if rule, ok := p.matchAnyRule(p.denyRules, toolName, args); ok {
-		return DecisionDeny, "matched deny rule: " + rule
+		return DecisionDeny, "matched deny rule: " + rule, provenance("deny_rule", rule, "")
 	}
 
 	// 4. Hard read-only boundary overrides ask/allow rules for mutating/exec tools.
 	if config.IsReadOnlyMode(mode) && !IsReadOnlyAllowed(riskLevel) {
-		return DecisionDeny, "plan mode blocks mutating/exec tools"
+		return DecisionDeny, "plan mode blocks mutating/exec tools", provenance("plan_boundary", "", mode)
 	}
 
 	// 5. Explicit ask rules.
 	if rule, ok := p.matchAnyRule(p.askRules, toolName, args); ok {
-		return DecisionAsk, "matched ask rule: " + rule
+		return DecisionAsk, "matched ask rule: " + rule, provenance("ask_rule", rule, "")
 	}
 
 	// 6. Sensitive paths and credential-access commands require approval in every
@@ -225,13 +235,13 @@ func (p *PolicyEngine) EvaluateMode(mode, sessionID, toolName, riskLevel string,
 	if riskLevel == protocol.RiskWrite || riskLevel == protocol.RiskExec {
 		for _, target := range extractPathArgs(args) {
 			if sensitive, why := p.isSensitivePath(target); sensitive {
-				return DecisionAsk, "sensitive file: " + why
+				return DecisionAsk, "sensitive file: " + why, provenance("sensitive_path", "", why)
 			}
 		}
 	}
 	if shell {
 		if why, sensitive := classifyCredentialCommand(shellCmd); sensitive {
-			return DecisionAsk, "sensitive command: " + why
+			return DecisionAsk, "sensitive command: " + why, provenance("sensitive_command", "", why)
 		}
 	}
 
@@ -240,7 +250,7 @@ func (p *PolicyEngine) EvaluateMode(mode, sessionID, toolName, riskLevel string,
 	// matching its permissive shell contract.
 	if shell && mode != "yolo" && !p.hasSessionGrant(sessionID, toolName, args) {
 		if why, destructive := classifyDestructiveCommand(shellCmd); destructive {
-			return DecisionAsk, "destructive command: " + why
+			return DecisionAsk, "destructive command: " + why, provenance("destructive_command", "", why)
 		}
 	}
 
@@ -248,29 +258,29 @@ func (p *PolicyEngine) EvaluateMode(mode, sessionID, toolName, riskLevel string,
 	if toolName == "browser" && !p.hasSessionGrant(sessionID, toolName, args) {
 		switch args["action"] {
 		case "eval":
-			return DecisionAsk, "JavaScript can access browser data and network"
+			return DecisionAsk, "JavaScript can access browser data and network", provenance("browser_guard", "", "eval")
 		case "download":
-			return DecisionAsk, "browser downloads write files from untrusted origins"
+			return DecisionAsk, "browser downloads write files from untrusted origins", provenance("browser_guard", "", "download")
 		}
 	}
 
 	// 9. Explicit allow rules.
 	if rule, ok := p.matchAnyRule(p.allowRules, toolName, args); ok {
-		return DecisionAllow, "matched allow rule: " + rule
+		return DecisionAllow, "matched allow rule: " + rule, provenance("allow_rule", rule, "")
 	}
 
 	// 10. Mode-based evaluation.
 	switch mode {
 	case "yolo":
-		return DecisionAllow, "yolo mode"
+		return DecisionAllow, "yolo mode", provenance("mode_default", "", "yolo")
 	case "plan":
 		if IsReadOnlyAllowed(riskLevel) {
-			return DecisionAllow, "plan mode allows read tools"
+			return DecisionAllow, "plan mode allows read tools", provenance("mode_default", "", "plan")
 		}
-		return DecisionDeny, "plan mode blocks mutating/exec tools"
+		return DecisionDeny, "plan mode blocks mutating/exec tools", provenance("plan_boundary", "", "plan")
 	default: // "auto"
 		if IsReadOnlyAllowed(riskLevel) {
-			return DecisionAllow, "auto mode"
+			return DecisionAllow, "auto mode", provenance("mode_default", "", "auto")
 		}
 		if riskLevel == protocol.RiskWrite {
 			return p.evaluateAutoWrite(sessionID, toolName, args)
@@ -279,28 +289,28 @@ func (p *PolicyEngine) EvaluateMode(mode, sessionID, toolName, riskLevel string,
 	}
 }
 
-func (p *PolicyEngine) evaluateAutoWrite(sessionID, toolName string, args map[string]any) (Decision, string) {
+func (p *PolicyEngine) evaluateAutoWrite(sessionID, toolName string, args map[string]any) (Decision, string, protocol.PermissionProvenance) {
 	if p.hasSessionGrant(sessionID, toolName, args) {
-		return DecisionAllow, "session grant"
+		return DecisionAllow, "session grant", protocol.PermissionProvenance{Stage: "session_grant"}
 	}
 	targets := extractPathArgs(args)
 	for _, target := range targets {
 		if p.isInsideWorkspace(target) || isNewSystemTempFile(p.workspace, target) {
 			continue
 		}
-		return DecisionAsk, "write target outside workspace: " + target
+		return DecisionAsk, "write target outside workspace: " + target, protocol.PermissionProvenance{Stage: "auto_write", Detail: target}
 	}
-	return DecisionAllow, "auto mode allows workspace writes"
+	return DecisionAllow, "auto mode allows workspace writes", protocol.PermissionProvenance{Stage: "mode_default", Detail: "auto"}
 }
 
-func (p *PolicyEngine) evaluateAutoExec(sessionID, toolName string, args map[string]any, skipDefault bool) (Decision, string) {
+func (p *PolicyEngine) evaluateAutoExec(sessionID, toolName string, args map[string]any, skipDefault bool) (Decision, string, protocol.PermissionProvenance) {
 	if p.hasSessionGrant(sessionID, toolName, args) {
-		return DecisionAllow, "session grant"
+		return DecisionAllow, "session grant", protocol.PermissionProvenance{Stage: "session_grant"}
 	}
 	if skipDefault {
-		return DecisionAllow, "tool confirmation disabled"
+		return DecisionAllow, "tool confirmation disabled", protocol.PermissionProvenance{Stage: "tool_confirmation_disabled"}
 	}
-	return DecisionAllow, "auto mode allows " + toolName
+	return DecisionAllow, "auto mode allows " + toolName, protocol.PermissionProvenance{Stage: "mode_default", Detail: "auto"}
 }
 
 func resolveCanonicalPath(workspace, target string) string {

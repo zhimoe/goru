@@ -13,7 +13,7 @@
 
 输入 `/` 查看补全，`/help` 浏览分组和快捷键。用 `/help coding` 查看一组命令，或用 `/help init` 查看单个命令的用法。可选分组为 `sessions`、`coding`、`models`、`extensions`、`system` 和 `shortcuts`。有自定义或插件命令时也可查看 `/help custom`。
 
-`/context` 估算下一轮加入新问题之前的输入量，按指令、工具定义、对话和工具结果分列。估算使用当前分支压缩后的历史和会话启用的工具，沿用自动压缩的字节估算法。窗口来自模型配置，未知时不显示百分比。图片、中文和临时工具会使实际用量与估算有差异。查看累计用量用 `/status`，压缩历史用 `/compact`。
+`/context` 估算下一轮加入新问题之前的输入量，按指令、工具定义、对话和工具结果分列。估算使用当前分支压缩后的历史和会话启用的工具，采用按字符类别加权的 Unicode 估算（ASCII 约 4 字符 1 token，CJK 等非 ASCII 按 rune 计权，图片按张固定预算且不计 base64 字符），并用 Provider 返回的实际输入 token 做有界校准；估算只用于阈值与展示，不替代真实 usage 计费。窗口来自模型配置，未知时不显示百分比。图片、中文和临时工具仍可能使实际用量与估算有差异。查看累计用量、缓存命中与成本用 `/status`，压缩历史用 `/compact`。
 
 1. 运行 `/init` 预览工作区根目录 `AGENTS.md` 的差异。Mote 在本地检查常见目录、指令文件、Go、Rust、Python 项目标记和 package.json 脚本名，不调用模型或执行项目脚本。
 2. 核对建议的命令，使用 `/init apply` 确认写入，或 `/init cancel` 丢弃。已有文件保留标记区外的内容，后续只更新 `<!-- mote:init -->` 与 `<!-- /mote:init -->` 之间的区块。请将长期保留的手写规则放在区块外。
@@ -33,11 +33,13 @@
 
 `mote -p --session ID --approval plan "检查改动"` 对已有会话只覆盖本轮，下一轮恢复保存的模式。已保存的 plan 不能通过单轮参数放宽。新建会话以启动模式为初始值。
 
+审批弹窗显示结构化策略来源（Policy stage，如 `sensitive_path`、`ask_rule`、`destructive_command` 与命中规则）、原因与 diff / 参数；`v` 切换全屏查看长 diff 或长命令，`PgUp`/`PgDn` 滚动，`y` / `a` / `n` / `f` 键位与语义保持不变。
+
 ## 会话与工作区
 
 | 命令 | 说明 |
 |---|---|
-| `/status` | 工作区、git 分支、session、provider/model、mode、sandbox、trust、tools、usage。 |
+| `/status` | 工作区、git 分支、session、provider/model、mode、sandbox、trust、tools、usage 与缓存命中（有缓存 token 时）。 |
 | `/session` | 当前 session 的 ID、标题、时间、消息数、usage。 |
 | `/name <title>` | 重命名当前 session。 |
 | `/new` | 新建 session；不删除旧 session。 |
@@ -53,9 +55,20 @@
 | `/clear` | 清空当前显示 transcript，不创建新 session。 |
 | `/compact` | 压缩较早的上下文。 |
 | `/fork [title]` | 从当前 branch 创建 fork。 |
-| `/queue [prompt]` | 无参数查看待执行 follow-up 数量；有参数时忙时入队、空闲时作为普通轮次发送。 |
+| `/queue [prompt]` | 无参数打开队列 picker（revision、kind、文本/图片预览、入队时间与 ID），可编辑、撤回或清空；有参数时忙时作为 follow-up 入队、空闲时作为普通轮次发送。编辑使用 Enter 保存、Esc 取消并保留队列。 |
+| `/transcript` | 打开冻结的只读 transcript 阅读态：PgUp/PgDn/↑/↓ 滚动，`[` / `]` 跳转用户消息，`/` 搜索并跳转，`c` 复制当前可见内容，Esc / q 退出；不影响后台流式事件。 |
+| `/settings` | 集中查看与修改模型、推理强度、审批模式、思考显示、工具输出折叠、主题、输入历史开关 / 清空；显示作用范围与生效时间。`s` 保存，Esc 取消且不写入任何设置。 |
 | `/login` | 打开模型 provider 登录向导（DeepSeek、OpenAI、Anthropic 或兼容端点）。 |
 | `/quit`、`/exit` | 退出 TUI。 |
+
+队列项由所有入口共用：会话型 follow-up 只在当前轮次成功结束时自动消费，轮次失败或取消后保留队列但不自动运行，可在 `/queue` 中编辑、撤回或清空。HTTP `queue_mode=enqueue` 接受的是持久化排队轮次，语义见 [Web API](web-api.md#排队重试与重连)。
+
+## 输入历史、外部编辑器与阅读态
+
+- **持久输入历史**：已接受的输入按 workspace 哈希保存在数据目录 `history/<sha256>.jsonl`（文件 0600、目录 0700，默认最多 10,000 条且 2 MiB）。历史可能包含敏感 prompt，按本地文件管理，不写入日志、审计或 trace；明显匹配凭据前缀的行会被跳过。可在 `/settings` 关闭历史写入或清空历史。
+- **`Ctrl+R` 历史搜索**：增量反向搜索，保留当前草稿；`Ctrl+R` / ↑ 选择更旧匹配，↓ 选择较新匹配，Enter 填入输入框，Esc 恢复原草稿。`Ctrl+P` / `Ctrl+N` 与上下键行为不变。
+- **`Ctrl+G` 外部编辑器**：使用 `$VISUAL`，否则 `$EDITOR`（支持带参数命令与引号）；将草稿写入数据目录下的临时文件并直接启动编辑器（不经过 shell）。返回后替换草稿；编辑器非零退出或失败时保留原草稿并清理临时文件。未配置时显示明确提示。
+- **`/settings` 与用户偏好**：主题、工具输出折叠与历史开关写入数据目录 `ui.json`（0600，原子写）；模型、推理强度与审批模式复用现有会话设置。`MOTE_THEME` 环境变量存在时覆盖主题偏好并在面板中标明。
 
 ## 终端状态协议（OSC 7501）
 

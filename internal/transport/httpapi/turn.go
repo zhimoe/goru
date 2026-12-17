@@ -86,7 +86,25 @@ func (s *Server) startLocked(ctx context.Context, broker *sessionBroker, job sto
 		s.publishQueueLocked(broker, sid)
 		return protocol.TurnTrace{SessionID: sid, TurnID: job.Run.TurnID}, 202, nil
 	}
-	if broker.ActiveTurnLocked() != "" {
+	activeTurn := broker.ActiveTurnLocked()
+	runtimeTurn, runtimeBusy, _ := s.rt.ActiveTurnInfo(sid)
+	if runtimeBusy && runtimeTurn != job.Run.TurnID && activeTurn == "" {
+		activeTurn = runtimeTurn
+	}
+	if activeTurn != "" && job.AllowQueue && !recovering {
+		defer broker.Unlock()
+		if s.lifetime.Err() != nil {
+			return protocol.TurnTrace{}, 503, errors.New("server is shutting down")
+		}
+		job.Run = protocol.TurnRun{TurnID: uuid.New().String(), SessionID: sid, Status: protocol.TurnRunQueued, CreatedAt: time.Now().UTC()}
+		if err := s.persistJob(ctx, job); err != nil {
+			return protocol.TurnTrace{}, 500, errors.New("could not persist queued turn")
+		}
+		s.logTurn(job, "turn queued")
+		s.publishQueueLocked(broker, sid)
+		return protocol.TurnTrace{SessionID: sid, TurnID: job.Run.TurnID}, 202, nil
+	}
+	if activeTurn != "" {
 		broker.Unlock()
 		return protocol.TurnTrace{}, http.StatusConflict, fmt.Errorf("session %s is currently running a turn", sid)
 	}
@@ -111,6 +129,13 @@ func (s *Server) startLocked(ctx context.Context, broker *sessionBroker, job sto
 		s.turns.Done()
 	}
 	broker.SetTurnLocked(turnID, cancel)
+	if !s.rt.ClaimTurn(sid, turnID) {
+		release()
+		broker.ClearTurnLocked()
+		broker.Unlock()
+		return protocol.TurnTrace{}, http.StatusConflict, fmt.Errorf("session %s is currently running a turn", sid)
+	}
+	s.rt.AttachTurnCancel(sid, turnID, cancel)
 	runRecord := protocol.TurnRun{TurnID: turnID, SessionID: sid, Status: protocol.TurnRunRunning, CreatedAt: time.Now().UTC()}
 	title := []rune(prompt)
 	_, persistErr := s.rt.EnsureSession(ctx, sid, string(title[:min(len(title), 60)]), "", "")
@@ -124,6 +149,7 @@ func (s *Server) startLocked(ctx context.Context, broker *sessionBroker, job sto
 	}
 	if err := persistErr; err != nil {
 		defer release()
+		s.rt.FinishTurn(sid, turnID)
 		broker.ClearTurnLocked()
 		broker.Unlock()
 		if errors.Is(err, store.ErrJobBusy) {
@@ -261,6 +287,7 @@ func (s *Server) startLocked(ctx context.Context, broker *sessionBroker, job sto
 		}
 		broker.Lock()
 		broker.ClearTurnLocked()
+		s.rt.FinishTurn(sid, turnID)
 		broker.PublishLocked(done)
 		if saveErr == nil && s.lifetime.Err() == nil {
 			s.advanceLocked(broker, sid, err == nil && runCtx.Err() == nil)
@@ -272,6 +299,7 @@ func (s *Server) startLocked(ctx context.Context, broker *sessionBroker, job sto
 
 	run := func() (protocol.TurnTrace, error) {
 		defer release()
+		defer s.rt.FinishTurn(sid, turnID)
 		select {
 		case s.workers <- struct{}{}:
 			defer func() { <-s.workers }()

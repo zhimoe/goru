@@ -44,9 +44,8 @@ type palette struct {
 	colorsOn bool
 }
 
-func loadPalette() palette {
-	light := strings.EqualFold(strings.TrimSpace(os.Getenv("MOTE_THEME")), "light")
-	p := palette{name: "dark", colorsOn: colorsEnabled()}
+func paletteFor(light, colorsOn bool) palette {
+	p := palette{name: "dark", colorsOn: colorsOn}
 	if light {
 		p.name = "light"
 		p.accent = "#4285F4"
@@ -74,12 +73,10 @@ func loadPalette() palette {
 		p.codeType = "#008855"
 		p.codeComment = "#80868B"
 	} else {
-		// Dark keeps background empty: the terminal background shows through.
 		p.accent = "#8AB4F8"
 		p.text = "#E8EAED"
 		p.muted = "#9AA0A6"
 		p.dim = "#80868B"
-		p.background = ""
 		p.surface = "#282A2E"
 		p.selectedBg = "#303A50"
 		p.border = "#3C4043"
@@ -101,6 +98,11 @@ func loadPalette() palette {
 		p.codeComment = "#80868B"
 	}
 	return p
+}
+
+func loadPalette() palette {
+	light := strings.EqualFold(strings.TrimSpace(os.Getenv("MOTE_THEME")), "light")
+	return paletteFor(light, colorsEnabled())
 }
 
 func colorsEnabled() bool {
@@ -138,34 +140,56 @@ func selectedStyle() lipgloss.Style {
 }
 
 var (
-	brandStyle   = fgBold(theme.accent)
-	textStyle    = fg(theme.text)
-	mutedStyle   = fg(theme.muted)
-	dimStyle     = fg(theme.dim)
-	borderStyle  = fg(theme.border)
+	brandStyle       lipgloss.Style
+	textStyle        lipgloss.Style
+	mutedStyle       lipgloss.Style
+	dimStyle         lipgloss.Style
+	borderStyle      lipgloss.Style
+	successStyle     lipgloss.Style
+	errorStyle       lipgloss.Style
+	warningStyle     lipgloss.Style
+	infoStyle        lipgloss.Style
+	toolStyle        lipgloss.Style
+	taskStyle        lipgloss.Style
+	thoughtStyle     lipgloss.Style
+	userPrefixStyle  lipgloss.Style
+	userTextStyle    lipgloss.Style
+	bannerRuleStyle  lipgloss.Style
+	diffAddStyle     lipgloss.Style
+	diffDelStyle     lipgloss.Style
+	panelStyle       lipgloss.Style
+	selectedRowStyle lipgloss.Style
+)
+
+func resetStyles() {
+	brandStyle = fgBold(theme.accent)
+	textStyle = fg(theme.text)
+	mutedStyle = fg(theme.muted)
+	dimStyle = fg(theme.dim)
+	borderStyle = fg(theme.border)
 	successStyle = fg(theme.success)
-	errorStyle   = fgBold(theme.error)
+	errorStyle = fgBold(theme.error)
 	warningStyle = fg(theme.warning)
-	infoStyle    = fg(theme.info)
-	toolStyle    = fg(theme.tool)
-	taskStyle    = fg(theme.task)
+	infoStyle = fg(theme.info)
+	toolStyle = fg(theme.tool)
+	taskStyle = fg(theme.task)
 	thoughtStyle = fg(theme.thought)
-
-	// User turns use Agy's flat prompt row: a bold accent ❯ with no bubble.
 	userPrefixStyle = fgBold(theme.accent)
-	userTextStyle   = fg(theme.text)
-
+	userTextStyle = fg(theme.text)
 	bannerRuleStyle = borderStyle
-
 	diffAddStyle = fgBg(theme.success, theme.diffAddBg)
 	diffDelStyle = fgBg(theme.error, theme.diffDelBg)
-
-	panelStyle = func() lipgloss.Style {
-		s := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(1, 2)
-		if theme.colorsOn {
-			s = s.BorderForeground(lipgloss.Color(theme.border))
-		}
-		return s
-	}()
+	panelStyle = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(1, 2)
+	if theme.colorsOn {
+		panelStyle = panelStyle.BorderForeground(lipgloss.Color(theme.border))
+	}
 	selectedRowStyle = selectedStyle()
-)
+}
+
+func init() { resetStyles() }
+
+// applyThemeName switches the active palette immediately (dark or light).
+func applyThemeName(name string) {
+	theme = paletteFor(strings.EqualFold(strings.TrimSpace(name), "light"), colorsEnabled())
+	resetStyles()
+}

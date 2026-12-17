@@ -88,11 +88,26 @@ func (m *model) cmdStatus() {
 		fmt.Sprintf("tools       %d active, %d deferred", d.ActiveTools, d.DeferredTools),
 		fmt.Sprintf("messages    %d", len(msgs)),
 		fmt.Sprintf("turns       %d", turns),
-		fmt.Sprintf("usage       in=%d out=%d cost=$%.4f", usage.InputTokens, usage.OutputTokens, usage.CostUSD),
+		fmt.Sprintf("usage       in=%d out=%d cost=$%.4f%s", usage.InputTokens, usage.OutputTokens, usage.CostUSD, cacheUsageSuffix(usage)),
 		fmt.Sprintf("context     ~%d tokens", m.contextTokens),
 		fmt.Sprintf("version     %s", version.Version),
 	}
 	m.appendEntry(entry{kind: entryRaw, lines: lines})
+}
+
+func cacheUsageSuffix(u protocol.Usage) string {
+	if u.CacheReadTokens == 0 && u.CacheWriteTokens == 0 {
+		return ""
+	}
+	total := u.InputTokens
+	if total <= 0 {
+		total = u.CacheReadTokens + u.CacheWriteTokens
+	}
+	hit := 0.0
+	if total > 0 {
+		hit = float64(u.CacheReadTokens) * 100 / float64(total)
+	}
+	return fmt.Sprintf(" cache_read=%d cache_write=%d hit=%.0f%%", u.CacheReadTokens, u.CacheWriteTokens, hit)
 }
 
 func (m *model) cmdSession() {
@@ -112,7 +127,7 @@ func (m *model) cmdSession() {
 		fmt.Sprintf("updated     %s", sess.UpdatedAt.Local().Format("2006-01-02 15:04")),
 		fmt.Sprintf("messages    %d", len(msgs)),
 		fmt.Sprintf("turns       %d", turns),
-		fmt.Sprintf("usage       in=%d out=%d cost=$%.4f", usage.InputTokens, usage.OutputTokens, usage.CostUSD),
+		fmt.Sprintf("usage       in=%d out=%d cost=$%.4f%s", usage.InputTokens, usage.OutputTokens, usage.CostUSD, cacheUsageSuffix(usage)),
 	}
 	m.appendEntry(entry{kind: entryRaw, lines: lines})
 }

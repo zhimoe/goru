@@ -98,15 +98,17 @@ func (f *FuncTool) SkipConfirmation() bool { return f.SkipConfirm }
 
 // Registry manages active and deferred tools with thread-safe lookup and dynamic activation.
 type Registry struct {
-	mu       sync.RWMutex
-	active   map[string]Tool
-	deferred map[string]Tool
+	mu         sync.RWMutex
+	active     map[string]Tool
+	deferred   map[string]Tool
+	extensions map[string]bool
 }
 
 func NewRegistry() *Registry {
 	return &Registry{
-		active:   make(map[string]Tool),
-		deferred: make(map[string]Tool),
+		active:     make(map[string]Tool),
+		deferred:   make(map[string]Tool),
+		extensions: make(map[string]bool),
 	}
 }
 
@@ -219,9 +221,11 @@ func (r *Registry) ReplaceCatalog(old, next []*FuncTool, deferred func(string) b
 	for name, t := range owned {
 		if r.active[name] == t {
 			delete(r.active, name)
+			delete(r.extensions, name)
 		}
 		if r.deferred[name] == t {
 			delete(r.deferred, name)
+			delete(r.extensions, name)
 		}
 	}
 	for _, tool := range next {
@@ -230,6 +234,7 @@ func (r *Registry) ReplaceCatalog(old, next []*FuncTool, deferred func(string) b
 			dst = r.deferred
 		}
 		dst[tool.Name()] = tool
+		r.extensions[tool.Name()] = true
 	}
 	return nil
 }
@@ -249,20 +254,34 @@ func (r *Registry) Specs() []protocol.ToolSpec { return r.SpecsFor(context.Backg
 func (r *Registry) SpecsFor(ctx context.Context) []protocol.ToolSpec {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	out := make([]protocol.ToolSpec, 0, len(r.active))
-	visible := make([]Tool, 0, len(r.active))
-	for _, t := range r.active {
-		visible = append(visible, t)
+	// Stable ordering keeps the built-in tool schema prefix byte-identical
+	// across turns; extension and newly activated deferred tools are appended
+	// as sorted suffixes so activation never reshuffles the prefix.
+	var builtins, extensions, activated []Tool
+	for name, t := range r.active {
+		if r.extensions[name] {
+			extensions = append(extensions, t)
+		} else {
+			builtins = append(builtins, t)
+		}
 	}
 	if v := current(ctx); v != nil {
 		v.mu.RLock()
 		for name := range v.activated {
 			if t := r.deferred[name]; t != nil {
-				visible = append(visible, t)
+				activated = append(activated, t)
 			}
 		}
 		v.mu.RUnlock()
 	}
+	sortTools := func(items []Tool) {
+		slices.SortFunc(items, func(a, b Tool) int { return cmp.Compare(a.Name(), b.Name()) })
+	}
+	sortTools(builtins)
+	sortTools(extensions)
+	sortTools(activated)
+	visible := append(append(builtins, extensions...), activated...)
+	out := make([]protocol.ToolSpec, 0, len(visible))
 	for _, t := range visible {
 		if !Allowed(ctx, t.Name()) {
 			continue
@@ -273,9 +292,47 @@ func (r *Registry) SpecsFor(ctx context.Context) []protocol.ToolSpec {
 			Parameters:  t.Parameters(),
 		})
 	}
-	slices.SortFunc(out, func(a, b protocol.ToolSpec) int {
-		return cmp.Compare(a.Name, b.Name)
-	})
+	return out
+}
+
+// BuiltinSpecCount returns how many leading specs in SpecsFor are active
+// built-in tools. It is used for prompt-prefix digests and diagnostics.
+func (r *Registry) BuiltinSpecCount() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	n := 0
+	for name := range r.active {
+		if !r.extensions[name] {
+			n++
+		}
+	}
+	return n
+}
+
+// StableSpecsFor returns active built-in and extension tools without any
+// per-turn activated deferred tools. Its serialized form is the stable tool
+// prefix used for cache diagnostics.
+func (r *Registry) StableSpecsFor(ctx context.Context) []protocol.ToolSpec {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var builtins, extensions []Tool
+	for name, t := range r.active {
+		if r.extensions[name] {
+			extensions = append(extensions, t)
+		} else {
+			builtins = append(builtins, t)
+		}
+	}
+	slices.SortFunc(builtins, func(a, b Tool) int { return cmp.Compare(a.Name(), b.Name()) })
+	slices.SortFunc(extensions, func(a, b Tool) int { return cmp.Compare(a.Name(), b.Name()) })
+	visible := append(builtins, extensions...)
+	out := make([]protocol.ToolSpec, 0, len(visible))
+	for _, t := range visible {
+		if !Allowed(ctx, t.Name()) {
+			continue
+		}
+		out = append(out, protocol.ToolSpec{Name: t.Name(), Description: t.Description(), Parameters: t.Parameters()})
+	}
 	return out
 }
 
@@ -360,7 +417,15 @@ const maxInlineOutputBytes = 30 * 1024
 
 // SpillOutput writes oversized tool output (>30KB) to disk and returns a head/tail preview.
 func SpillOutput(dataDir, sessionID, content string) (string, string) {
-	if len(content) <= maxInlineOutputBytes {
+	return SpillOutputLimit(dataDir, sessionID, content, maxInlineOutputBytes)
+}
+
+// SpillOutputLimit is SpillOutput with an explicit byte cap.
+func SpillOutputLimit(dataDir, sessionID, content string, limit int) (string, string) {
+	if limit <= 0 {
+		limit = maxInlineOutputBytes
+	}
+	if len(content) <= limit {
 		return content, ""
 	}
 	var spillPath string
@@ -382,8 +447,11 @@ func SpillOutput(dataDir, sessionID, content string) (string, string) {
 			}
 		}
 	}
-	i, j := 12000, len(content)-8000
-	for i > 0 && !utf8.RuneStart(content[i]) {
+	i := min(12000, max(1, limit/2))
+	tailBytes := min(8000, max(0, limit-i-64))
+	i = min(i, len(content))
+	j := max(i, len(content)-tailBytes)
+	for i > 0 && i < len(content) && !utf8.RuneStart(content[i]) {
 		i--
 	}
 	for j < len(content) && !utf8.RuneStart(content[j]) {

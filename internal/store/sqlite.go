@@ -96,11 +96,13 @@ CREATE TABLE IF NOT EXISTS turn_runs (
 CREATE INDEX IF NOT EXISTS idx_turn_runs_session ON turn_runs(session_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS session_events(session_id TEXT NOT NULL,seq INTEGER NOT NULL,event BLOB NOT NULL,PRIMARY KEY(session_id,seq));
-CREATE TABLE IF NOT EXISTS queued_steers(id TEXT PRIMARY KEY,session_id TEXT NOT NULL,instruction TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS queued_steers(id TEXT PRIMARY KEY,session_id TEXT NOT NULL,instruction TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS idx_steer_session ON queued_steers(session_id);
-CREATE TABLE IF NOT EXISTS queued_followups(id TEXT PRIMARY KEY,session_id TEXT NOT NULL,prompt TEXT NOT NULL,images_json TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS queued_followups(id TEXT PRIMARY KEY,session_id TEXT NOT NULL,prompt TEXT NOT NULL,images_json TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS idx_followup_session ON queued_followups(session_id);
 CREATE TABLE IF NOT EXISTS queued_metadata(id TEXT PRIMARY KEY REFERENCES queued_followups(id) ON DELETE CASCADE, schema_text TEXT NOT NULL, request_id TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS queue_revisions(session_id TEXT PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS context_replacements(session_id TEXT NOT NULL, message_id TEXT NOT NULL, reason TEXT NOT NULL, replacement TEXT NOT NULL, original_bytes INTEGER NOT NULL DEFAULT 0, spill_path TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, PRIMARY KEY(session_id, message_id));
 CREATE TRIGGER IF NOT EXISTS cancel_queued_run AFTER DELETE ON queued_followups
 BEGIN
  UPDATE turn_runs SET status='finished',stop_reason='cancelled',finished_at=CAST(unixepoch('subsec')*1000000000 AS INTEGER)
@@ -200,7 +202,28 @@ func NewSQLite(dbPath string) (*SQLiteStore, error) {
 	if err := migrateSessionSettings(db); err != nil {
 		return nil, errors.Join(fmt.Errorf("migrate session settings: %w", err), db.Close())
 	}
+	if err := migrateQueue(db); err != nil {
+		return nil, errors.Join(fmt.Errorf("migrate queue: %w", err), db.Close())
+	}
 	return &SQLiteStore{db: db}, nil
+}
+
+func migrateQueue(db *sql.DB) error {
+	for _, col := range []struct{ table, name, def string }{
+		{"queued_steers", "created_at", "TEXT NOT NULL DEFAULT ''"},
+		{"queued_followups", "created_at", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		var exists bool
+		if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('" + col.table + "') WHERE name='" + col.name + "')").Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			if _, err := db.Exec("ALTER TABLE " + col.table + " ADD COLUMN " + col.name + " " + col.def); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func migrateSessionSettings(db *sql.DB) error {
@@ -477,6 +500,8 @@ func (s *SQLiteStore) DeleteSession(ctx context.Context, id string) (err error) 
 		`DELETE FROM artifacts WHERE session_id = ?`,
 		`DELETE FROM queued_steers WHERE session_id = ?`,
 		`DELETE FROM queued_followups WHERE session_id = ?`,
+		`DELETE FROM queue_revisions WHERE session_id = ?`,
+		`DELETE FROM context_replacements WHERE session_id = ?`,
 		`DELETE FROM turn_jobs WHERE session_id = ?`, `DELETE FROM request_keys WHERE session_id = ?`, `DELETE FROM session_events WHERE session_id = ?`,
 		`DELETE FROM turn_runs WHERE session_id = ?`,
 		`DELETE FROM sessions WHERE id = ?`,
@@ -549,8 +574,14 @@ func (s *SQLiteStore) AppendMessage(ctx context.Context, msg protocol.Message) (
 		return err
 	}
 	if msg.Kind == "steer" {
-		if _, err = tx.ExecContext(ctx, "DELETE FROM queued_steers WHERE session_id=? AND id=?", msg.SessionID, msg.ID); err != nil {
-			return err
+		res, delErr := tx.ExecContext(ctx, "DELETE FROM queued_steers WHERE session_id=? AND id=?", msg.SessionID, msg.ID)
+		if delErr != nil {
+			return delErr
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			if err = bumpQueueRevisionTx(ctx, tx, msg.SessionID); err != nil {
+				return err
+			}
 		}
 	}
 	_, err = tx.ExecContext(ctx,

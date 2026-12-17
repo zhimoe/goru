@@ -28,9 +28,10 @@ curl -fsS -H "$auth" "$api/sessions/$sid/state"
 | `POST /api/v1/approvals/{id}` | 使用审批 ID，提交 `{"approved":true,"always_allow":false}`。 |
 | `POST /api/v1/asks/{id}` | 使用提问 ID，提交 `{"answer":"答复内容"}`。 |
 | `POST /api/v1/sessions/{id}/prompt` | `wait: false` 返回 `202` 和 `trace.turn_id`。引擎工作与 HTTP 请求或 WebSocket 连接的结束解耦。运行记录写入成功后才接受任务，可以用现有 `/cancel` 取消。 |
-| `GET /api/v1/sessions/{id}/queue` | 返回 steering 和 followup。排队轮次的 item.id 即 trace.turn_id。 |
-| `DELETE /api/v1/sessions/{id}/queue/{itemID}` | 撤回待执行项，返回 removed。已开始的轮次使用 /cancel。 |
-| `POST /api/v1/sessions/{id}/queue/clear` | 清空待执行项。撤回的排队轮次记为 finished，stop_reason 为 cancelled。 |
+| `GET /api/v1/sessions/{id}/queue` | 返回 `revision`、steering 和 followup；每项带 `created_at`。排队轮次的 item.id 即 trace.turn_id。 |
+| `PATCH /api/v1/sessions/{id}/queue/{itemID}` | 编辑排队项的 `text` / `images`（steer 仅文本）；可携带 `expected_revision`，与当前 revision 不一致返回 409。成功返回更新项和 `revision`，并发布 `queue_update`。 |
+| `DELETE /api/v1/sessions/{id}/queue/{itemID}` | 撤回待执行项，返回 removed 并递增 revision。已开始的轮次使用 /cancel。 |
+| `POST /api/v1/sessions/{id}/queue/clear` | 清空待执行项并递增 revision。撤回的排队轮次记为 finished，stop_reason 为 cancelled。 |
 | `POST /api/v1/sessions/{id}/runs/{turnID}/retry` | SQLite 租约过期并归档后可显式重试，需新 Idempotency-Key。返回 202 和新的 trace.turn_id。 |
 | `GET /api/v1/sessions/{id}/runs/{turnID}` | 查询接受时间、运行状态和已记录的终止原因。正常关闭时取消活动轮次并等待写入终态。默认 SQLite 在进程重启后仍可查询。上一实例中未记录终态的轮次显示 `interrupted`，后续可以由用户发起新轮次。 |
 | `GET /api/v1/sessions/{id}/state` | 返回 `busy`、`active_turn_id`、`last_seq`、待审批、待回答，以及最新运行记录和已持久化的轮次摘要。 |
@@ -45,7 +46,7 @@ HTTP 会话列表最多返回 100 条并包含子代理会话；JSON-RPC `sessio
 
 ## 排队、重试与重连
 
-HTTP prompt 的 queue_mode 默认 reject，忙时返回 409。传 `{"prompt":"整理结论","queue_mode":"enqueue","wait":false}` 时，空闲立即启动，忙时返回 202 并保存 queued 轮次。按入队顺序执行，出队时采用当时的模型和权限设置。取消当前轮次不会取消后续显式排队项。queue_mode 为 steer 时只接受文本，不支持 wait=true、图片、Schema 和幂等键，语义同 /steer。旧版 /followup 仍在上一轮成功后消费。内嵌 Web 显式发送 enqueue。旧 WebSocket 客户端省略模式时保留忙时插话行为。
+HTTP prompt 的 queue_mode 默认 reject，忙时返回 409。传 `{"prompt":"整理结论","queue_mode":"enqueue","wait":false}` 时，空闲立即启动，忙时返回 202 并保存 queued 轮次。按入队顺序执行，出队时采用当时的模型和权限设置。取消当前轮次不会取消后续显式排队项。queue_mode 为 steer 时只接受文本，不支持 wait=true、图片、Schema 和幂等键：空闲时启动轮次（返回 202，与 `POST /steer` 一致），运行时在下一安全步骤边界注入（返回 200 与 `outcome=steered`），取消中返回 409。旧版 /followup 仍在上一轮成功后消费（会话型 follow-up 队列在失败/取消后保留但不自动运行）。所有队列变更递增会话 `revision` 并由 `queue_update` 事件携带完整 `revision` / `steering` / `followup`。内嵌 Web 显式发送 enqueue。旧 WebSocket 客户端省略模式时保留忙时插话行为。
 
 中断重试会在当前会话新开一轮，使用原始提示词、图片和 Schema。请先核对已经生效的写操作。原轮次保留 interrupted，已领取的轮次不会自动重放。租约未过期、缺少原始请求或使用内存存储时返回 409。已中断请求在会话删除前保留于 SQLite，按敏感数据管理。
 
@@ -73,7 +74,7 @@ prompt、turn.run 和 session/prompt 可带 output_schema，Go SDK 提供 RunStr
 | `POST /api/v1/sessions/{id}/rewind/preview` | 以 `{"message_id":"..."}` 预检回退，不写文件。 |
 | `GET /api/v1/sessions/{id}/export?format=markdown\|json` | 导出经脱敏的会话内容。 |
 | `POST /api/v1/sessions/{id}/followup` | 旧版 follow-up 入队；新客户端优先使用 prompt 的 `queue_mode` 或队列接口。 |
-| `GET /api/v1/sessions/{id}/queue`、`DELETE .../queue/{itemID}`、`POST .../queue/clear` | 查看、撤回或清空待执行排队项。 |
+| `GET /api/v1/sessions/{id}/queue`、`PATCH .../queue/{itemID}`、`DELETE .../queue/{itemID}`、`POST .../queue/clear` | 查看、编辑、撤回或清空待执行排队项；GET 与 `queue_update` 携带 revision。 |
 | `GET /api/v1/sessions/{id}/agents`、`GET .../agents/{agentID}`、`POST .../agents/{agentID}/steer`、`POST .../agents/{agentID}/stop` | 列出子代理、读取报告、纠正或停止子代理。 |
 
 ## 文件与月结报告

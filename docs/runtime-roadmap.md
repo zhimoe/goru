@@ -4,11 +4,11 @@
 
 ## 本地 CLI 与 TUI
 
-- [ ] **P1 S04 交互设置**。增加 `/settings`，验证作用范围、生效时间和取消行为。
+- [ ] **P1 S04 交互设置**（并入 [Harness 演进计划](plans/2026-12-17-harness-evolution.md) M2）。增加 `/settings`，验证作用范围、生效时间和取消行为。
 - [x] **C07a ACP 图片能力协商**。`initialize` 声明 `promptCapabilities.image=true`；`session/prompt` 解析 `image` 内容块并传给运行时，校验 MIME、base64、最多 4 张和 20 MiB 上限，拒绝不支持的块且不泄露数据（[ACP 回归](../internal/transport/acp/images_test.go)）。
 - [x] **C07c 大会话搜索性能**。TUI `/search` 改走 `Store.SearchBranch`：SQLite 使用 `search_text` 预计算列 + FTS5 trigram 索引（≥3 字符词项）和短词 `instr` 回退，只扫描活动分支；旧库启动时回填并重建索引。回归见[分支搜索测试](../internal/store/search_branch_test.go)与[大会话测试/基准](../internal/store/search_perf_test.go)（2000 条、约 4 MiB 会话稀有词约 6.8 ms、短词约 12.4 ms）。
 - [ ] **C07b Windows 原生控制台粘贴与取消**。已实现多行粘贴的剪贴板前缀检测（含 CRLF 的额外 LF 处理）和信号形式 `Ctrl+C` 转取消键，回归见 [TUI 粘贴与取消测试](../internal/transport/tui/paste_test.go)；仍需在真实 Windows CMD/conhost 手工复测粘贴与取消（清单见 [TUI 命令](tui-commands.md#windowscmd)）。
-- [ ] 批量委派。基于[单任务工作树审查](agents.md)，验证并发上限、部分失败、同文件冲突和逐项确认。不得自动覆盖父目录未提交的内容。
+- [ ] 批量委派（并入 [Harness 演进计划](plans/2026-12-17-harness-evolution.md) M8）。基于[单任务工作树审查](agents.md)，验证并发上限、部分失败、同文件冲突和逐项确认。不得自动覆盖父目录未提交的内容。
 
 ## 单工作区服务
 
@@ -33,6 +33,21 @@
 - [ ] P2 插件管理。定义清单、稳定 ID、版本与权限，验证本地安装、启停与旧插件兼容性（重载失败保留旧版已交付并有回归）。
 - [ ] P2 SDK。对照 Go、Python、HTTP 和 RPC 的逐轮配置、审批、诊断、事件与错误，补齐跨客户端契约测试。
 - [ ] P2 运维。验证审计导出、跨实例指标和故障定位，整理容量测试与恢复手册。
+
+## Harness 演进
+
+编号与[调研记录](research/2026-12-17-agent-harness-research.md)和 [Harness 演进计划](plans/2026-12-17-harness-evolution.md)一致。P0 先补齐提交 / 队列契约、TUI 可控性与上下文韧性；P1 再扩展流式工具、Hook 生命周期、协议面、TUI 控制器与多代理协作；P2 按需立项。
+
+- [x] **P0 M1** 统一提交 / 队列契约与可编辑队列。`Runtime.SubmitInput` 集中忙碌判定、插话 / 排队 / 拒绝与幂等冲突；队列支持编辑、撤回、清空与 revision；取消流式轮次保留部分文本、审批 provenance 已交付。回归见[提交与队列](../internal/core/runtime/submit_queue_test.go)、[HTTP 队列](../internal/transport/httpapi/queue_update_test.go)与[引擎恢复](../internal/core/engine/harness_p0_test.go)；HTTP 持久队列 / RPC 仍沿用原 job / broker 调度适配。
+- [x] **P0 M2** TUI 最小交互集。持久输入历史、`Ctrl+R` 历史搜索、`Ctrl+G` 外部编辑器、`/transcript` 阅读态、`/settings`（含 S04）与审批全屏 / 结构化原因已交付，见 [TUI P0 回归](../internal/transport/tui/harness_p0_test.go)。
+- [x] **P0 M3** 上下文阶梯、Token 估算、恢复状态与 Prompt 缓存前缀。显式 transition 记录、max output 续写、压缩熔断、Unicode / 图片估算与校准、工具结果预算与持久化替换记录、结构化摘要与 checkpoint 重注、稳定 System / 工具前缀与缓存观测已交付，见[引擎 P0 回归](../internal/core/engine/harness_p0_test.go)与[工具排序测试](../internal/tools/registry_order_test.go)。
+- [ ] **P1 M4** 流式工具执行与工具级中断 / 并发。实验开关下提前执行只读并发安全工具，保持审批与顺序不变量；补充 `ConcurrencySafe(args)`、`InterruptBehavior` 与失败隔离。
+- [ ] **P1 M5** Hook 生命周期契约与审批 provenance。10 个版本化事件、失败策略、上下文注入、配置代际快照、异步观察与逐次审计。
+- [ ] **P1 M6** 协议、会话面一致性与 ACP 补齐。共享 `SessionService` / 事件投影、协议 fixtures、启用保留事件、ACP fork / 命令广播 / 上下文用量与子代理审批转发。
+- [ ] **P1 M7** TUI 控制器分层与键位表。无 Bubble Tea 依赖的 reducer、键位注册表与模态优先级；M7a 未随 P0 完成，留待 P1。
+- [ ] **P1 M8** 子代理指挥中心与批量委派。统一工作台、`spawn_agent` 批量形式、worktree 元数据跨重启与可选停滞提醒；不自动合并。
+- [ ] **P2 M9** Planner / Executor 双角色模型（按需立项）。
+- [ ] **P2 M10** 显式记忆（按需立项）。先做显式写入、两级作用域、严格预算与可审阅 / 删除，不做自动抽取。
 
 ## 明确不做（非目标）
 

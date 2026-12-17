@@ -18,6 +18,7 @@ import (
 func newTestModel(t *testing.T, envKey string) (*model, *runtime.Runtime) {
 	t.Helper()
 	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
+	t.Setenv("MOTE_DATA_DIR", t.TempDir())
 	if envKey == "" {
 		t.Setenv("DEEPSEEK_API_KEY", "")
 	} else {

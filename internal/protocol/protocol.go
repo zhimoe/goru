@@ -212,21 +212,30 @@ type ToolTrace struct {
 	Error      string         `json:"error,omitempty"`
 }
 
+// TurnTransition records one explicit continue/retry/recovery decision inside a turn.
+type TurnTransition struct {
+	Step   int    `json:"step"`
+	Reason string `json:"reason"`
+	Detail string `json:"detail,omitempty"`
+}
+
 // TurnTrace captures end-to-end observability for a single agent turn.
 type TurnTrace struct {
-	TurnID     string      `json:"turn_id"`
-	SessionID  string      `json:"session_id"`
-	Provider   string      `json:"provider"`
-	Model      string      `json:"model"`
-	UserInput  string      `json:"user_input"`
-	Steps      int         `json:"steps"`
-	Usage      Usage       `json:"usage"`
-	Tools      []ToolTrace `json:"tools,omitempty"`
-	StopReason StopReason  `json:"stop_reason"`
-	Error      string      `json:"error,omitempty"`
-	StartedAt  time.Time   `json:"started_at"`
-	FinishedAt time.Time   `json:"finished_at"`
-	DurationMS int64       `json:"duration_ms"`
+	TurnID       string           `json:"turn_id"`
+	SessionID    string           `json:"session_id"`
+	Provider     string           `json:"provider"`
+	Model        string           `json:"model"`
+	UserInput    string           `json:"user_input"`
+	Steps        int              `json:"steps"`
+	Usage        Usage            `json:"usage"`
+	Tools        []ToolTrace      `json:"tools,omitempty"`
+	Transitions  []TurnTransition `json:"transitions,omitempty"`
+	PrefixDigest string           `json:"prefix_digest,omitempty"`
+	StopReason   StopReason       `json:"stop_reason"`
+	Error        string           `json:"error,omitempty"`
+	StartedAt    time.Time        `json:"started_at"`
+	FinishedAt   time.Time        `json:"finished_at"`
+	DurationMS   int64            `json:"duration_ms"`
 }
 
 // TurnRun identifies a turn accepted by the HTTP runtime across connections.
@@ -283,17 +292,25 @@ type ApprovalDecision struct {
 	Reason      string `json:"reason,omitempty"`
 }
 
+// PermissionProvenance explains which deterministic policy stage produced a decision.
+type PermissionProvenance struct {
+	Stage  string `json:"stage"`
+	Rule   string `json:"rule,omitempty"`
+	Detail string `json:"detail,omitempty"`
+}
+
 // ApprovalRequest describes an action awaiting human-in-the-loop approval.
 type ApprovalRequest struct {
-	ID        string         `json:"id"`
-	SessionID string         `json:"session_id"`
-	TurnID    string         `json:"turn_id,omitempty"`
-	ToolName  string         `json:"tool_name"`
-	RiskLevel string         `json:"risk_level"`
-	Summary   string         `json:"summary"`
-	Reason    string         `json:"reason,omitempty"`
-	Diff      string         `json:"diff,omitempty"`
-	Args      map[string]any `json:"args,omitempty"`
+	ID         string               `json:"id"`
+	SessionID  string               `json:"session_id"`
+	TurnID     string               `json:"turn_id,omitempty"`
+	ToolName   string               `json:"tool_name"`
+	RiskLevel  string               `json:"risk_level"`
+	Summary    string               `json:"summary"`
+	Reason     string               `json:"reason,omitempty"`
+	Provenance PermissionProvenance `json:"provenance,omitzero"`
+	Diff       string               `json:"diff,omitempty"`
+	Args       map[string]any       `json:"args,omitempty"`
 }
 
 // ApprovalHook abstracts human-in-the-loop approval across CLI TUI, Web UI, ACP, and Python SDK.
@@ -445,4 +462,5 @@ type QueuedPrompt struct {
 	Kind      string            `json:"kind"` // "steer" | "followup"
 	Text      string            `json:"text"`
 	Images    []ImageAttachment `json:"images,omitempty"`
+	CreatedAt time.Time         `json:"created_at,omitzero"`
 }

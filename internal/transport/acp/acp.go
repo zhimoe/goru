@@ -238,6 +238,7 @@ func (s *Server) handle(ctx context.Context, req rpcFrame) {
 	case "session/cancel":
 		sid := cmp.Or(str("sessionId"), str("session_id"))
 		s.rt.Engine.Cancel(sid)
+		_, _ = s.rt.CancelTurn(ctx, sid, "")
 		reply(map[string]any{"ok": true}, nil)
 
 	case "session/prompt":
@@ -260,6 +261,8 @@ func (s *Server) handle(ctx context.Context, req rpcFrame) {
 					"kind":       aReq.RiskLevel,
 					"rawInput":   aReq.Args,
 					"diff":       aReq.Diff,
+					"reason":     aReq.Reason,
+					"provenance": aReq.Provenance,
 				},
 				"options": []map[string]string{
 					{"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"},
@@ -283,11 +286,28 @@ func (s *Server) handle(ctx context.Context, req rpcFrame) {
 			}
 		})
 
-		trace, err := s.rt.RunTurn(ctx, engine.TurnInput{
+		outputSchema := engine.SchemaText(p["output_schema"])
+		decision, subErr := s.rt.SubmitInput(ctx, runtime.SubmitInput{
 			SessionID:    sid,
+			Text:         promptText,
+			Images:       images,
+			OutputSchema: outputSchema,
+			Mode:         runtime.SubmitStartOrReject,
+		})
+		if subErr != nil {
+			reply(nil, fmt.Errorf("turn rejected: %s", cmp.Or(decision.Reason, subErr.Error())))
+			return
+		}
+		defer s.rt.FinishTurn(sid, decision.TurnID)
+		turnCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		s.rt.AttachTurnCancel(sid, decision.TurnID, cancel)
+		trace, err := s.rt.RunTurn(turnCtx, engine.TurnInput{
+			SessionID:    sid,
+			TurnID:       decision.TurnID,
 			Prompt:       promptText,
 			Images:       images,
-			OutputSchema: engine.SchemaText(p["output_schema"]),
+			OutputSchema: outputSchema,
 			ApprovalHook: approvalHook,
 		}, func(ev protocol.Event) {
 			switch ev.Type {

@@ -401,9 +401,32 @@ class MoteHTTPClient:
     def queue(self, session_id: str) -> dict[str, Any]:
         data = self._request("GET", _session_path(session_id, "queue"))
         return {
+            "revision": data.get("revision") or 0,
             "steering": data.get("steering") or [],
             "followup": data.get("followup") or [],
         }
+
+    def update_queue_item(
+        self,
+        session_id: str,
+        item_id: str,
+        *,
+        text: str | None = None,
+        images: list[dict[str, Any]] | None = None,
+        expected_revision: int | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {}
+        if text is not None:
+            body["text"] = text
+        if images is not None:
+            body["images"] = images
+        if expected_revision is not None:
+            body["expected_revision"] = expected_revision
+        return self._request(
+            "PATCH",
+            _session_path(session_id, "queue/" + quote(item_id, safe="")),
+            body,
+        )
 
     def withdraw(self, session_id: str, item_id: str) -> bool:
         path = _session_path(session_id, "queue/" + quote(item_id, safe=""))
@@ -911,9 +934,28 @@ class MoteSubprocessClient:
     def queue_list(self, session_id: str) -> dict[str, Any]:
         res = self.call("queue.list", {"session_id": session_id})
         return {
+            "revision": res.get("revision") or 0,
             "steering": res.get("steering") or [],
             "followup": res.get("followup") or [],
         }
+
+    def queue_update(
+        self,
+        session_id: str,
+        item_id: str,
+        *,
+        text: str | None = None,
+        images: list[dict[str, Any]] | None = None,
+        expected_revision: int | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"session_id": session_id, "id": item_id}
+        if text is not None:
+            params["text"] = text
+        if images is not None:
+            params["images"] = images
+        if expected_revision is not None:
+            params["expected_revision"] = expected_revision
+        return self.call("queue.update", params)
 
     def queue_remove(self, session_id: str, item_id: str) -> bool:
         return bool(

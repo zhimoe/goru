@@ -87,7 +87,7 @@ func (m *model) handleAskKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if key == "ctrl+c" {
 		m.cancelAsk("Cancelled active turn")
 		if m.busy {
-			m.rt.Engine.Cancel(m.sessionID)
+			m.rt.CancelTurn(m.ctx, m.sessionID, "")
 		}
 		return m, nil
 	}

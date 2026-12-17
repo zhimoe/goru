@@ -142,7 +142,8 @@ func (r *Runtime) ApplyInstructions(ctx context.Context, sid string, d *Instruct
 		return err
 	}
 	if r.Trusted {
-		r.Engine.SetSystemPrompt(r.buildSystemPrompt())
+		stable, dynamic := r.buildSystemPromptParts()
+		r.Engine.SetSystemPromptParts(stable, dynamic)
 	}
 	return nil
 }

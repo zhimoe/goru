@@ -24,6 +24,8 @@
 - [Slash 命令与 Help 改进计划](plans/2026-12-15-slash-plan.md)说明终端帮助、启动方式和拟新增的交互入口。
 - [云端实施方案](plans/2026-12-15-cloud-agent.md)区分现有服务与独立平台控制面。
 - [工程验收与历史评审](engineering-history.md)保留已关闭问题、回归证据和能力对照。
+- [Codex / Claude Code / Agy 调研](research/2026-12-17-agent-harness-research.md)对照功能清单、TUI 交互与 Harness 设计，给出 Mote 演进工作包。
+- [Harness 演进与 TUI 可控性计划](plans/2026-12-17-harness-evolution.md)把调研的 M1–M10 工作包落成 P0/P1/P2 实施顺序、接口设计与验收。
 - [CLI 里程碑](plans/2026-12-12-cli-tui-parity.md)与[桌面宿主提案](plans/2026-12-13-desktop-host-api.md)记录当时的设计背景。跨工具测评已迁至独立仓库 `agent-eval`。
 
 ## 维护与验证
@@ -32,7 +34,7 @@
 
 ```sh
 python3 -B -m unittest discover -s scripts
-for doc in README.md docs/*.md docs/plans/*.md; do
+for doc in README.md docs/*.md docs/plans/*.md docs/research/*.md; do
   python3 scripts/verify-refs.py "$doc" || exit 1
 done
 go test ./internal/protocol

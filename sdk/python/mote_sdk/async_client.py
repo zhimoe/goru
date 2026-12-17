@@ -559,9 +559,32 @@ class AsyncMoteHTTPClient:
     async def queue(self, session_id: str) -> dict:
         data = await self._request("GET", _session(session_id, "queue"))
         return {
+            "revision": data.get("revision") or 0,
             "steering": data.get("steering") or [],
             "followup": data.get("followup") or [],
         }
+
+    async def update_queue_item(
+        self,
+        session_id: str,
+        item_id: str,
+        *,
+        text: str | None = None,
+        images: list[dict] | None = None,
+        expected_revision: int | None = None,
+    ) -> dict:
+        body: dict[str, Any] = {}
+        if text is not None:
+            body["text"] = text
+        if images is not None:
+            body["images"] = images
+        if expected_revision is not None:
+            body["expected_revision"] = expected_revision
+        return await self._request(
+            "PATCH",
+            _session(session_id, "queue/" + quote(item_id, safe="")),
+            json_body=body,
+        )
 
     async def withdraw(self, session_id: str, item_id: str) -> bool:
         path = _session(session_id, "queue/" + quote(item_id, safe=""))

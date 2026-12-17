@@ -415,8 +415,35 @@ func (s *Server) handleRequest(ctx context.Context, req jsonRPCMessage) {
 
 	case "queue.list":
 		sid := str("session_id")
-		steering, followUp, err := s.rt.ListQueue(ctx, sid)
-		reply(map[string]any{"steering": steering, "followup": followUp}, err)
+		state, err := s.rt.QueueState(ctx, sid)
+		if err != nil {
+			reply(nil, err)
+			return
+		}
+		reply(map[string]any{"revision": state.Revision, "steering": state.Steering, "followup": state.FollowUp}, nil)
+
+	case "queue.update":
+		sid := str("session_id")
+		var patch runtime.QueuePatch
+		if _, ok := p["text"]; ok {
+			text := str("text")
+			patch.Text = &text
+		}
+		if _, ok := p["images"]; ok {
+			images, err := rpcImages(p["images"])
+			if err != nil {
+				reply(nil, err)
+				return
+			}
+			patch.Images = &images
+		}
+		item, err := s.rt.UpdateQueued(ctx, sid, str("id"), patch, int64Param("expected_revision"))
+		if err != nil {
+			reply(nil, err)
+			return
+		}
+		s.publishEvent(sid, protocol.Event{SessionID: sid, Type: protocol.EventQueueUpdate, Payload: s.rt.QueueUpdatePayload(ctx, sid)})
+		reply(map[string]any{"item": item, "revision": s.rt.QueueRevision(ctx, sid)}, nil)
 
 	case "queue.remove":
 		sid := str("session_id")

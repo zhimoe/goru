@@ -141,14 +141,21 @@ type SandboxConfig struct {
 
 // AgentConfig configures loop limits and compaction.
 type AgentConfig struct {
-	MaxTurns          int     `json:"max_turns,omitzero"`
-	TurnTimeoutSec    int     `json:"turn_timeout_sec,omitzero"`
-	MaxCostUSD        float64 `json:"max_cost_usd,omitzero"`
-	CompactThreshold  int     `json:"compact_threshold,omitzero"`
-	SystemPromptFile  string  `json:"system_prompt_file,omitempty"`
-	MaxParallelAgents int     `json:"max_parallel_agents,omitzero"`
-	MaxSubagentDepth  int     `json:"max_subagent_depth,omitzero"`
-	MaxParallelTools  int     `json:"max_parallel_tools,omitzero"`
+	MaxTurns               int     `json:"max_turns,omitzero"`
+	TurnTimeoutSec         int     `json:"turn_timeout_sec,omitzero"`
+	MaxCostUSD             float64 `json:"max_cost_usd,omitzero"`
+	CompactThreshold       int     `json:"compact_threshold,omitzero"`
+	CompactMaxTokens       int     `json:"compact_max_tokens,omitzero"`
+	CompactInputChars      int     `json:"compact_input_chars,omitzero"`
+	CompactMaxFailures     int     `json:"compact_max_failures,omitzero"`
+	MaxOutputContinuations int     `json:"max_output_continuations,omitzero"`
+	MaxOutputTokensBoost   int     `json:"max_output_tokens_boost,omitzero"`
+	MaxToolOutputBytes     int     `json:"max_tool_output_bytes,omitzero"`
+	ToolResultBudgetTokens int     `json:"tool_result_budget_tokens,omitzero"`
+	SystemPromptFile       string  `json:"system_prompt_file,omitempty"`
+	MaxParallelAgents      int     `json:"max_parallel_agents,omitzero"`
+	MaxSubagentDepth       int     `json:"max_subagent_depth,omitzero"`
+	MaxParallelTools       int     `json:"max_parallel_tools,omitzero"`
 }
 
 // WebToolsConfig configures web_fetch, web_search, and agent-browser.
@@ -303,12 +310,17 @@ func Default() Config {
 		SessionDB:       filepath.Join(dataDir, "mote.db"),
 		Profiles:        profiles,
 		Agent: AgentConfig{
-			MaxTurns:          50,
-			TurnTimeoutSec:    600,
-			CompactThreshold:  100000,
-			MaxSubagentDepth:  2,
-			MaxParallelAgents: 4,
-			MaxParallelTools:  4,
+			MaxTurns:               50,
+			TurnTimeoutSec:         600,
+			CompactThreshold:       100000,
+			CompactMaxTokens:       2048,
+			CompactInputChars:      48000,
+			CompactMaxFailures:     3,
+			MaxOutputContinuations: 2,
+			MaxToolOutputBytes:     30720,
+			MaxSubagentDepth:       2,
+			MaxParallelAgents:      4,
+			MaxParallelTools:       4,
 		},
 		Permissions: PermissionsConfig{
 			Mode: "auto",
@@ -581,6 +593,15 @@ func (c *Config) Validate() error {
 	}
 	if c.Agent.TurnTimeoutSec < 0 {
 		return fmt.Errorf("invalid agent.turn_timeout_sec %d: must be >= 0", c.Agent.TurnTimeoutSec)
+	}
+	if c.Agent.CompactMaxTokens < 0 || c.Agent.CompactInputChars < 0 || c.Agent.CompactMaxFailures < 0 {
+		return errors.New("agent compaction budgets must be >= 0")
+	}
+	if c.Agent.MaxOutputContinuations < 0 || c.Agent.MaxOutputTokensBoost < 0 {
+		return errors.New("agent max_output_* settings must be >= 0")
+	}
+	if c.Agent.MaxToolOutputBytes < 0 || c.Agent.ToolResultBudgetTokens < 0 {
+		return errors.New("agent tool output budgets must be >= 0")
 	}
 	if c.Agent.MaxSubagentDepth < 0 {
 		return fmt.Errorf("invalid agent.max_subagent_depth %d: must be >= 0", c.Agent.MaxSubagentDepth)

@@ -90,7 +90,7 @@ func (e *Engine) ExecuteToolGate(
 	if state != nil {
 		mode = state.Mode
 	}
-	decision, reason := e.policy.EvaluateMode(mode, sessionID, tc.Name, tool.RiskLevel(), tc.Arguments, ok && cp.SkipConfirmation())
+	decision, reason, provenance := e.policy.EvaluateModeDetailed(mode, sessionID, tc.Name, tool.RiskLevel(), tc.Arguments, ok && cp.SkipConfirmation())
 	if decision == security.DecisionAllow && state.Tainted() && !e.policy.HasSessionGrant(sessionID, tc.Name, tc.Arguments) {
 		egress := false
 		if et, ok := tool.(tools.EgressTool); ok {
@@ -99,11 +99,19 @@ func (e *Engine) ExecuteToolGate(
 		if tool.RiskLevel() == protocol.RiskExec || egress {
 			decision = security.DecisionAsk
 			reason = "session consumed untrusted content; approval required for execution or external actions"
+			provenance = protocol.PermissionProvenance{Stage: "taint_reapproval", Detail: "consumed untrusted content"}
 		}
+	}
+	provDetails := map[string]any{"provenance_stage": provenance.Stage}
+	if provenance.Rule != "" {
+		provDetails["provenance_rule"] = provenance.Rule
+	}
+	if provenance.Detail != "" {
+		provDetails["provenance_detail"] = provenance.Detail
 	}
 	switch decision {
 	case security.DecisionDeny:
-		e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "deny", tool.RiskLevel(), reason, tc.Arguments)
+		e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "deny", tool.RiskLevel(), reason, tc.Arguments, provDetails)
 		tTrace.Status = "denied"
 		tTrace.Error = reason
 		tTrace.DurationMS = time.Since(start).Milliseconds()
@@ -115,15 +123,16 @@ func (e *Engine) ExecuteToolGate(
 			diffStr = dp.PreviewDiff(tc.Arguments)
 		}
 		req := protocol.ApprovalRequest{
-			ID:        uuid.New().String(),
-			SessionID: sessionID,
-			TurnID:    turnID,
-			ToolName:  tc.Name,
-			RiskLevel: tool.RiskLevel(),
-			Summary:   fmt.Sprintf("Allow %s (%s)?", tc.Name, tool.RiskLevel()),
-			Reason:    reason,
-			Diff:      diffStr,
-			Args:      tc.Arguments,
+			ID:         uuid.New().String(),
+			SessionID:  sessionID,
+			TurnID:     turnID,
+			ToolName:   tc.Name,
+			RiskLevel:  tool.RiskLevel(),
+			Summary:    fmt.Sprintf("Allow %s (%s)?", tc.Name, tool.RiskLevel()),
+			Reason:     reason,
+			Provenance: provenance,
+			Diff:       diffStr,
+			Args:       tc.Arguments,
 		}
 		if send != nil {
 			send(protocol.EventApprovalRequired, map[string]any{
@@ -132,8 +141,13 @@ func (e *Engine) ExecuteToolGate(
 				"risk_level":  req.RiskLevel,
 				"summary":     req.Summary,
 				"reason":      req.Reason,
-				"diff":        req.Diff,
-				"args":        req.Args,
+				"provenance": map[string]any{
+					"stage":  provenance.Stage,
+					"rule":   provenance.Rule,
+					"detail": provenance.Detail,
+				},
+				"diff": req.Diff,
+				"args": req.Args,
 			})
 		}
 		if approvalHook == nil {
@@ -141,7 +155,7 @@ func (e *Engine) ExecuteToolGate(
 			if reason != "" {
 				detail = fmt.Sprintf("approval required (%s) but no interactive approval handler is attached; run interactively, switch to auto/yolo, or configure a permission rule", reason)
 			}
-			e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "deny", tool.RiskLevel(), detail, tc.Arguments)
+			e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "deny", tool.RiskLevel(), detail, tc.Arguments, provDetails)
 			tTrace.Status = "denied"
 			tTrace.Error = detail
 			tTrace.DurationMS = time.Since(start).Milliseconds()
@@ -160,7 +174,7 @@ func (e *Engine) ExecuteToolGate(
 			if err != nil {
 				r = err.Error()
 			}
-			e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "prompt_deny", tool.RiskLevel(), r, tc.Arguments)
+			e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "prompt_deny", tool.RiskLevel(), r, tc.Arguments, provDetails)
 			tTrace.Status = "denied"
 			tTrace.Error = r
 			tTrace.DurationMS = time.Since(start).Milliseconds()
@@ -169,10 +183,10 @@ func (e *Engine) ExecuteToolGate(
 		if dec.AlwaysAllow {
 			e.policy.GrantSession(sessionID, tc.Name, tc.Arguments)
 		}
-		e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "prompt_allow", tool.RiskLevel(), cmp.Or(dec.Reason, "approved by user"), tc.Arguments)
+		e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "prompt_allow", tool.RiskLevel(), cmp.Or(dec.Reason, "approved by user"), tc.Arguments, provDetails)
 
 	case security.DecisionAllow:
-		e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "allow", tool.RiskLevel(), reason, tc.Arguments)
+		e.recordAudit(ctx, sessionID, turnID, "permission", tc.Name, "allow", tool.RiskLevel(), reason, tc.Arguments, provDetails)
 	}
 
 	if send != nil {
@@ -252,7 +266,7 @@ func (e *Engine) ExecuteToolGate(
 			e.recordAudit(ctx, sessionID, turnID, "redaction", tc.Name, "redacted", tool.RiskLevel(), "scrubbed secret from tool output", nil)
 		}
 	}
-	res.Content, res.SpillPath = tools.SpillOutput(e.cfg.DataDir, sessionID, res.Content)
+	res.Content, res.SpillPath = tools.SpillOutputLimit(e.cfg.DataDir, sessionID, res.Content, cmp.Or(e.cfg.Agent.MaxToolOutputBytes, 30720))
 	if res.Tainted && !res.IsError {
 		res.Content = security.FrameUntrusted(tc.Name, res.Content)
 		state.MarkTainted()
@@ -329,7 +343,7 @@ func (e *Engine) executeToolBatch(
 	return results, traces
 }
 
-func (e *Engine) recordAudit(ctx context.Context, sessionID, turnID, category, action, outcome, risk, reason string, args map[string]any) {
+func (e *Engine) recordAudit(ctx context.Context, sessionID, turnID, category, action, outcome, risk, reason string, args map[string]any, extra ...map[string]any) {
 	if e.auditor == nil {
 		return
 	}
@@ -339,6 +353,11 @@ func (e *Engine) recordAudit(ctx context.Context, sessionID, turnID, category, a
 	}
 	if len(args) > 0 {
 		details["argument_count"] = len(args)
+	}
+	for _, m := range extra {
+		for k, v := range m {
+			details[k] = v
+		}
 	}
 	if err := e.auditor.Record(ctx, protocol.AuditEvent{
 		SessionID: sessionID,

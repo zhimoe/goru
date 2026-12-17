@@ -25,6 +25,10 @@ type MemoryStore struct {
 	artifacts map[string][]artifactData
 	audits    []protocol.AuditEvent
 	followUps map[string][]protocol.QueuedPrompt
+	steers    map[string][]protocol.QueuedPrompt
+	revisions map[string]int64
+
+	replacements map[string]map[string]ContextReplacement
 }
 
 func NewMemory() *MemoryStore {
@@ -38,6 +42,8 @@ func NewMemory() *MemoryStore {
 		traces:    make(map[string][]protocol.TurnTrace),
 		events:    make(map[string][]protocol.Event), runs: make(map[string][]protocol.TurnRun),
 		followUps: make(map[string][]protocol.QueuedPrompt),
+		steers:    make(map[string][]protocol.QueuedPrompt),
+		revisions: make(map[string]int64),
 	}
 }
 
@@ -149,6 +155,9 @@ func (m *MemoryStore) DeleteSession(_ context.Context, id string) error {
 	delete(m.events, id)
 	delete(m.artifacts, id)
 	delete(m.followUps, id)
+	delete(m.steers, id)
+	delete(m.revisions, id)
+	delete(m.replacements, id)
 	referenced := map[string]bool{}
 	for _, snaps := range m.snapshots {
 		for _, sn := range snaps {
@@ -171,6 +180,13 @@ func (m *MemoryStore) DeleteSession(_ context.Context, id string) error {
 func (m *MemoryStore) AppendMessage(_ context.Context, msg protocol.Message) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if msg.Kind == "steer" {
+		list := m.steers[msg.SessionID]
+		if idx := slices.IndexFunc(list, func(item protocol.QueuedPrompt) bool { return item.ID == msg.ID }); idx >= 0 {
+			m.steers[msg.SessionID] = slices.Delete(list, idx, idx+1)
+			m.revisions[msg.SessionID]++
+		}
+	}
 	m.messages[msg.ID] = msg
 	m.sessMsgs[msg.SessionID] = append(m.sessMsgs[msg.SessionID], msg.ID)
 	if s, ok := m.sessions[msg.SessionID]; ok {
@@ -411,6 +427,71 @@ func (m *MemoryStore) ListAudit(_ context.Context, sessionID string, limit int) 
 	return out, nil
 }
 
+func (m *MemoryStore) QueueRevision(_ context.Context, sid string) (int64, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.revisions[sid], nil
+}
+
+func (m *MemoryStore) QueueSteer(_ context.Context, sid, id, text string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.sessions[sid]; !ok {
+		return ErrNotFound
+	}
+	item := protocol.QueuedPrompt{ID: id, SessionID: sid, Kind: "steer", Text: text, CreatedAt: time.Now().UTC()}
+	m.steers[sid] = append(m.steers[sid], item)
+	m.revisions[sid]++
+	return nil
+}
+
+func (m *MemoryStore) PendingSteers(_ context.Context, sid string) ([]protocol.Message, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]protocol.Message, 0, len(m.steers[sid]))
+	for _, item := range m.steers[sid] {
+		out = append(out, protocol.Message{ID: item.ID, SessionID: sid, Role: protocol.RoleUser, Kind: "steer", Content: item.Text, CreatedAt: item.CreatedAt})
+	}
+	return out, nil
+}
+
+func (m *MemoryStore) UpdateSteer(_ context.Context, sid, id, text string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	list := m.steers[sid]
+	idx := slices.IndexFunc(list, func(p protocol.QueuedPrompt) bool { return p.ID == id })
+	if idx < 0 {
+		return false, nil
+	}
+	list[idx].Text = text
+	m.steers[sid] = list
+	m.revisions[sid]++
+	return true, nil
+}
+
+func (m *MemoryStore) RemoveSteer(_ context.Context, sid, id string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	list := m.steers[sid]
+	idx := slices.IndexFunc(list, func(p protocol.QueuedPrompt) bool { return p.ID == id })
+	if idx < 0 {
+		return false, nil
+	}
+	m.steers[sid] = slices.Delete(list, idx, idx+1)
+	m.revisions[sid]++
+	return true, nil
+}
+
+func (m *MemoryStore) ClearSteers(_ context.Context, sid string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.steers[sid]) > 0 {
+		delete(m.steers, sid)
+		m.revisions[sid]++
+	}
+	return nil
+}
+
 func (m *MemoryStore) EnqueueFollowUp(_ context.Context, item protocol.QueuedPrompt) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -418,8 +499,12 @@ func (m *MemoryStore) EnqueueFollowUp(_ context.Context, item protocol.QueuedPro
 		return ErrNotFound
 	}
 	item.Kind = "followup"
+	if item.CreatedAt.IsZero() {
+		item.CreatedAt = time.Now().UTC()
+	}
 	item.Images = slices.Clone(item.Images)
 	m.followUps[item.SessionID] = append(m.followUps[item.SessionID], item)
+	m.revisions[item.SessionID]++
 	return nil
 }
 
@@ -438,7 +523,23 @@ func (m *MemoryStore) PopFollowUp(_ context.Context, sid string) (protocol.Queue
 	}
 	item := list[0]
 	m.followUps[sid] = list[1:]
+	m.revisions[sid]++
 	return item, true, nil
+}
+
+func (m *MemoryStore) UpdateFollowUp(_ context.Context, sid, id, text string, images []protocol.ImageAttachment) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	list := m.followUps[sid]
+	idx := slices.IndexFunc(list, func(p protocol.QueuedPrompt) bool { return p.ID == id })
+	if idx < 0 {
+		return false, nil
+	}
+	list[idx].Text = text
+	list[idx].Images = slices.Clone(images)
+	m.followUps[sid] = list
+	m.revisions[sid]++
+	return true, nil
 }
 
 func (m *MemoryStore) RemoveFollowUp(_ context.Context, sid, id string) (bool, error) {
@@ -451,14 +552,18 @@ func (m *MemoryStore) RemoveFollowUp(_ context.Context, sid, id string) (bool, e
 	}
 	m.cancelWaiting(sid, id)
 	m.followUps[sid] = slices.Delete(list, idx, idx+1)
+	m.revisions[sid]++
 	return true, nil
 }
 
 func (m *MemoryStore) ClearFollowUps(_ context.Context, sid string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.cancelWaiting(sid, "")
-	delete(m.followUps, sid)
+	if len(m.followUps[sid]) > 0 {
+		m.cancelWaiting(sid, "")
+		delete(m.followUps, sid)
+		m.revisions[sid]++
+	}
 	return nil
 }
 
@@ -488,6 +593,7 @@ func (m *MemoryStore) SaveQueuedJob(j Job) error {
 			return ErrJobBusy
 		}
 		m.followUps[sid] = slices.Delete(list, 0, 1)
+		m.revisions[sid]++
 		for i, prev := range m.runs[sid] {
 			if prev.TurnID == r.TurnID {
 				r.CreatedAt = prev.CreatedAt
@@ -496,7 +602,12 @@ func (m *MemoryStore) SaveQueuedJob(j Job) error {
 			}
 		}
 	} else {
-		m.followUps[sid] = append(m.followUps[sid], protocol.QueuedPrompt{ID: r.TurnID, SessionID: sid, Kind: "followup", Text: j.Prompt, Images: slices.Clone(j.Images), Schema: j.Schema, RequestID: j.RequestID})
+		created := r.CreatedAt
+		if created.IsZero() {
+			created = time.Now().UTC()
+		}
+		m.followUps[sid] = append(m.followUps[sid], protocol.QueuedPrompt{ID: r.TurnID, SessionID: sid, Kind: "followup", Text: j.Prompt, Images: slices.Clone(j.Images), Schema: j.Schema, RequestID: j.RequestID, CreatedAt: created})
+		m.revisions[sid]++
 	}
 	m.runs[sid] = append(m.runs[sid], r)
 	return nil

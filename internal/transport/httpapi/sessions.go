@@ -10,6 +10,7 @@ import (
 	"uuid"
 
 	"github.com/zhimoe/mote/internal/core/engine"
+	"github.com/zhimoe/mote/internal/core/runtime"
 	"github.com/zhimoe/mote/internal/protocol"
 	"github.com/zhimoe/mote/internal/store"
 )
@@ -205,17 +206,52 @@ func (s *Server) handleSteer(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) steer(w http.ResponseWriter, r *http.Request, text string) {
 	sid := r.PathValue("id")
-	item, err := s.rt.QueueSteer(r.Context(), sid, text)
+	decision, err := s.rt.SubmitInput(r.Context(), runtime.SubmitInput{
+		SessionID: sid,
+		Text:      text,
+		Mode:      runtime.SubmitStartOrSteer,
+	})
 	if err != nil {
-		writeJSON(w, 409, map[string]string{"error": "could not queue steer"})
+		status := http.StatusBadRequest
+		if errors.Is(err, runtime.ErrStaleTurn) || errors.Is(err, runtime.ErrTurnCancelling) || errors.Is(err, engine.ErrSessionBusy) {
+			status = http.StatusConflict
+		}
+		writeJSON(w, status, map[string]string{"error": decision.Reason})
 		return
+	}
+	if decision.Outcome == "started" {
+		trace, status, startErr := s.startTurn(r.Context(), store.Job{
+			RequestID: r.Header.Get("X-Request-ID"),
+			Run:       protocol.TurnRun{SessionID: sid, TurnID: decision.TurnID},
+			Prompt:    text,
+		}, false)
+		if startErr != nil {
+			s.rt.FinishTurn(sid, decision.TurnID)
+			writeJSON(w, status, map[string]any{"error": startErr.Error()})
+			return
+		}
+		writeJSON(w, status, map[string]any{"ok": true, "outcome": "started", "session_id": sid, "trace": trace})
+		return
+	}
+	var item *protocol.QueuedPrompt
+	if steering, followUp, qErr := s.rt.ListQueue(r.Context(), sid); qErr == nil {
+		for i := range steering {
+			if steering[i].ID == decision.QueueID {
+				item = &steering[i]
+			}
+		}
+		for i := range followUp {
+			if followUp[i].ID == decision.QueueID {
+				item = &followUp[i]
+			}
+		}
 	}
 	s.brokerFor(sid).publish(protocol.Event{
 		SessionID: sid,
 		Type:      protocol.EventQueueUpdate,
 		Payload:   s.rt.QueueUpdatePayload(r.Context(), sid),
 	})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "item": item})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "outcome": decision.Outcome, "item": item})
 }
 
 func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
@@ -225,10 +261,17 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) cancelTurn(sid string) bool {
+	ok := false
 	if broker := s.bus.Get(sid); broker != nil && broker.Cancel() {
-		return true
+		ok = true
 	}
-	return s.rt.Engine.Cancel(sid)
+	if s.rt.Engine.Cancel(sid) {
+		ok = true
+	}
+	if cancelled, _ := s.rt.CancelTurn(context.Background(), sid, ""); cancelled {
+		ok = true
+	}
+	return ok
 }
 
 func (s *Server) handleCompact(w http.ResponseWriter, r *http.Request) {

@@ -125,6 +125,15 @@ type model struct {
 	history      []string
 	historyIdx   int
 	historyDraft string
+	historyPath  string
+	prefs        uiPrefs
+
+	historySearch      *historySearchState
+	transcript         *transcriptState
+	settings           *settingsState
+	editingQueueID     string
+	editingQueueKind   string
+	approvalFullscreen bool
 
 	login            *loginWizard
 	picker           *pickerState
@@ -280,6 +289,17 @@ func newModel(ctx context.Context, rt *runtime.Runtime, sessionID string) *model
 		clipboardText: readClipboardText,
 		now:           time.Now,
 	}
+	if rt != nil {
+		m.prefs = loadUIPrefs(rt.Config.DataDir)
+		if strings.TrimSpace(os.Getenv("MOTE_THEME")) == "" && m.prefs.Theme != "" {
+			applyThemeName(m.prefs.Theme)
+		}
+		if !m.prefs.HistoryDisabled {
+			m.historyPath = historyFilePath(rt.Config.DataDir, rt.Config.Workspace)
+			m.history = loadHistoryFile(m.historyPath)
+			m.historyIdx = len(m.history)
+		}
+	}
 	m.layout()
 	m.refreshViewport(true)
 	return m
@@ -363,7 +383,7 @@ func (m *model) menuItems() (menuKind, []menuItem) {
 }
 
 func (m *model) computeMenu() (menuKind, []menuItem) {
-	if m.login != nil || m.picker != nil || m.pendingApproval != nil || m.pendingAsk != nil || m.autoClosed {
+	if m.login != nil || m.picker != nil || m.pendingApproval != nil || m.pendingAsk != nil || m.autoClosed || m.historySearch != nil || m.settings != nil || m.transcript != nil {
 		return menuNone, nil
 	}
 	value := m.input.Value()
@@ -713,6 +733,7 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.pendingApproval = nil
 		m.approvalScroll = 0
 		m.approvalFeedbacking = false
+		m.approvalFullscreen = false
 		m.input.Placeholder = defaultInputPlaceholder
 		m.busy = false
 		m.phase = ""
@@ -777,6 +798,9 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.layout()
 		m.refreshViewport(false)
 		return m, m.showToast(fmt.Sprintf("Attached image (%d KiB) · /paste clear removes it", len(msg.img.Data)*3/4/1024), false)
+
+	case editorFinishedMsg:
+		return m.handleEditorFinished(msg)
 	}
 
 	if m.login != nil {
@@ -784,6 +808,15 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	if m.picker != nil {
 		return m.updatePicker(msg)
+	}
+	if m.settings != nil {
+		return m.handleSettings(msg)
+	}
+	if m.transcript != nil {
+		return m.handleTranscript(msg)
+	}
+	if m.historySearch != nil {
+		return m.handleHistorySearch(msg)
 	}
 
 	switch msg := msg.(type) {
@@ -863,10 +896,11 @@ func (m *model) handleEvent(ev protocol.Event) tea.Cmd {
 		}
 		m.noteToolActivity(name)
 		m.entries = append(m.entries, entry{
-			kind:    entryTool,
-			title:   cmp.Or(name, "tool"),
-			detail:  summarizeToolArgs(name, args),
-			running: true,
+			kind:     entryTool,
+			title:    cmp.Or(name, "tool"),
+			detail:   summarizeToolArgs(name, args),
+			running:  true,
+			expanded: m.prefs.ExpandToolOutput,
 		})
 		if callID != "" {
 			m.toolEntries[callID] = len(m.entries) - 1
@@ -902,6 +936,7 @@ func (m *model) handleEvent(ev protocol.Event) tea.Cmd {
 		e.title = cmp.Or(name, e.title)
 		e.running = false
 		e.isError = isErr
+		e.expanded = e.expanded || m.prefs.ExpandToolOutput
 		e.text = content
 		if e.detail == "" {
 			e.detail = summarizeToolResult(content)
@@ -920,6 +955,15 @@ func (m *model) handleEvent(ev protocol.Event) tea.Cmd {
 		}
 		if out, ok := ev.Payload["output_tokens"].(int); ok {
 			m.usage.OutputTokens += out
+		}
+		if cacheRead, ok := ev.Payload["cache_read_tokens"].(int); ok {
+			m.usage.CacheReadTokens += cacheRead
+		}
+		if cacheWrite, ok := ev.Payload["cache_write_tokens"].(int); ok {
+			m.usage.CacheWriteTokens += cacheWrite
+		}
+		if reasoning, ok := ev.Payload["reasoning_tokens"].(int); ok {
+			m.usage.ReasoningTokens += reasoning
 		}
 		if cost, ok := ev.Payload["cost_usd"].(float64); ok {
 			m.usage.CostUSD += cost
@@ -943,6 +987,8 @@ func (m *model) handleEvent(ev protocol.Event) tea.Cmd {
 		if items, ok := ev.Payload["items"].([]protocol.PlanItem); ok {
 			m.handlePlanUpdate(items)
 		}
+	case protocol.EventQueueUpdate:
+		m.syncQueuedCount()
 	}
 	return waitEvent(m.ctx, m.evCh)
 }
@@ -964,6 +1010,20 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	if key != "ctrl+c" {
 		m.quitArmedAt = time.Time{}
+	}
+	if m.editingQueueID != "" {
+		switch key {
+		case "esc", "ctrl+c":
+			m.cancelQueueEdit()
+			return m, nil
+		case "enter":
+			if m.nativePasteOn && m.pastedEnter(now) {
+				m.nativePaste.skipLF = true
+				m.input.InsertString("\n")
+				return m, nil
+			}
+			return m, m.saveQueueEdit()
+		}
 	}
 
 	if m.shellCancel != nil {
@@ -990,6 +1050,7 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				m.input.Placeholder = defaultInputPlaceholder
 				m.approvalFeedbacking = false
 				m.approvalScroll = 0
+				m.approvalFullscreen = false
 				m.pendingApproval.reply <- protocol.ApprovalDecision{Approved: false, Reason: reason}
 				m.pendingApproval = nil
 				m.nextPrompt()
@@ -1005,6 +1066,7 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		switch strings.ToLower(key) {
 		case "y":
 			m.approvalScroll = 0
+			m.approvalFullscreen = false
 			m.pendingApproval.reply <- protocol.ApprovalDecision{Approved: true}
 			m.pendingApproval = nil
 			m.nextPrompt()
@@ -1012,6 +1074,7 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.appendNotice("Approved tool execution")
 		case "a":
 			m.approvalScroll = 0
+			m.approvalFullscreen = false
 			m.pendingApproval.reply <- protocol.ApprovalDecision{Approved: true, AlwaysAllow: true}
 			m.pendingApproval = nil
 			m.nextPrompt()
@@ -1019,6 +1082,7 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.appendNotice("Approved (identical arguments this session)")
 		case "n", "esc":
 			m.approvalScroll = 0
+			m.approvalFullscreen = false
 			m.pendingApproval.reply <- protocol.ApprovalDecision{Approved: false, Reason: "denied in TUI"}
 			m.pendingApproval = nil
 			m.nextPrompt()
@@ -1037,6 +1101,9 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.approvalScroll = max(0, m.approvalScroll-10)
 		case "pgdown":
 			m.approvalScroll += 10
+		case "v":
+			m.approvalFullscreen = !m.approvalFullscreen
+			m.layout()
 		}
 		return m, nil
 	}
@@ -1047,7 +1114,7 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch key {
 	case "ctrl+c":
 		if m.busy {
-			m.rt.Engine.Cancel(m.sessionID)
+			m.rt.CancelTurn(m.ctx, m.sessionID, "")
 			return m, m.showToast("Cancelled active turn", true)
 		}
 		cleared := false
@@ -1069,7 +1136,7 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, m.showToast(msg, true)
 	case "esc":
 		if m.busy {
-			m.rt.Engine.Cancel(m.sessionID)
+			m.rt.CancelTurn(m.ctx, m.sessionID, "")
 			return m, m.showToast("Cancelled active turn", true)
 		}
 		if _, items := m.menuItems(); len(items) > 0 {
@@ -1087,6 +1154,11 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	case "alt+v":
 		return m, m.pasteImage()
+	case "ctrl+r":
+		m.openHistorySearch()
+		return m, nil
+	case "ctrl+g":
+		return m, m.openExternalEditor()
 	case "ctrl+o":
 		return m, m.toggleLatestCollapse()
 	case "ctrl+t":
@@ -1231,7 +1303,14 @@ func (m *model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				return m, cmd
 			}
 			if text != "" {
-				m.rt.Engine.Steer(m.sessionID, text)
+				decision, err := m.rt.SubmitInput(m.ctx, runtime.SubmitInput{
+					SessionID: m.sessionID,
+					Text:      text,
+					Mode:      runtime.SubmitStartOrSteer,
+				})
+				if err != nil {
+					return m, m.showToast("Steer rejected: "+cmp.Or(decision.Reason, err.Error()), true)
+				}
 				return m, m.showToast("Queued steer: "+text, false)
 			}
 			return m, nil
@@ -1293,6 +1372,13 @@ func (m *model) rememberInput(text string) {
 	}
 	if n := len(m.history); n == 0 || m.history[n-1] != text {
 		m.history = append(m.history, text)
+		if len(m.history) > historyMaxEntries {
+			m.history = m.history[len(m.history)-historyMaxEntries:]
+		}
+		if !m.prefs.HistoryDisabled && m.historyPath != "" {
+			saveHistoryEntry(m.historyPath, text)
+			trimHistoryFile(m.historyPath)
+		}
 	}
 	m.historyIdx = len(m.history)
 	m.historyDraft = ""
@@ -1417,6 +1503,19 @@ func (m *model) startTurn(prompt string) tea.Cmd {
 }
 
 func (m *model) startTurnWithOptions(prompt string, opts turnOptions) tea.Cmd {
+	decision, subErr := m.rt.SubmitInput(m.ctx, runtime.SubmitInput{
+		SessionID: m.sessionID,
+		Text:      prompt,
+		Images:    opts.Images,
+		Mode:      runtime.SubmitStartOrReject,
+	})
+	if subErr != nil {
+		m.busy = false
+		m.phase = ""
+		m.appendError("Cannot start turn: " + cmp.Or(decision.Reason, subErr.Error()))
+		return nil
+	}
+	turnID := decision.TurnID
 	m.busy = true
 	m.phase = "Thinking"
 	m.phaseDetail = ""
@@ -1435,6 +1534,17 @@ func (m *model) startTurnWithOptions(prompt string, opts turnOptions) tea.Cmd {
 		}
 	}
 	go func() {
+		turnCtx, cancel := context.WithCancel(m.ctx)
+		defer cancel()
+		m.rt.AttachTurnCancel(m.sessionID, turnID, cancel)
+		released := false
+		release := func() {
+			if !released {
+				released = true
+				m.rt.FinishTurn(m.sessionID, turnID)
+			}
+		}
+		defer release()
 		approvalHook := protocol.ApprovalHookFunc(func(ctx context.Context, req protocol.ApprovalRequest) (protocol.ApprovalDecision, error) {
 			ch := make(chan protocol.ApprovalDecision, 1)
 			post(approvalPromptMsg{req: req, reply: ch})
@@ -1455,8 +1565,9 @@ func (m *model) startTurnWithOptions(prompt string, opts turnOptions) tea.Cmd {
 				return ans, nil
 			}
 		})
-		trace, err := m.rt.RunTurn(m.ctx, engine.TurnInput{
+		trace, err := m.rt.RunTurn(turnCtx, engine.TurnInput{
 			SessionID:      m.sessionID,
+			TurnID:         turnID,
 			Prompt:         prompt,
 			Images:         opts.Images,
 			ReadOnly:       opts.ReadOnly,
@@ -1469,6 +1580,7 @@ func (m *model) startTurnWithOptions(prompt string, opts turnOptions) tea.Cmd {
 		}, func(ev protocol.Event) {
 			post(eventMsg(ev))
 		})
+		release()
 		post(turnDoneMsg{trace: trace, err: err})
 	}()
 	return m.tick()
@@ -1483,6 +1595,7 @@ func (m *model) nextPrompt() {
 		m.pendingApproval = &v
 		m.approvalScroll = 0
 		m.approvalFeedbacking = false
+		m.approvalFullscreen = false
 	case askPromptMsg:
 		m.pendingAsk = &v
 		m.askUI = newAskUIState(v)
@@ -1871,14 +1984,17 @@ func (m *model) handleSlash(line string) (quit bool) {
 		m.cmdPaste(arg)
 	case "/queue":
 		if arg == "" {
-			m.syncQueuedCount()
-			m.appendNotice(fmt.Sprintf("Queued follow-ups: %d (usage: /queue <prompt> or Tab while busy)", m.queuedFollowUps))
+			m.openQueuePicker()
 		} else if m.busy {
 			m.queueFollowUp(arg, m.draftImages)
 		} else {
 			m.addUserMessage(arg)
 			m.nextCmd = m.startTurn(arg)
 		}
+	case "/transcript":
+		m.cmdTranscript()
+	case "/settings":
+		m.openSettings()
 	case "/login":
 		if m.busy || m.asyncOp != "" || m.shellCancel != nil || m.pendingApproval != nil || m.pendingAsk != nil {
 			m.appendError("Finish or cancel the current operation before logging in")
@@ -2101,10 +2217,32 @@ func (m *model) View() tea.View {
 		applyViewColors(&v)
 		return v
 	}
+	if m.settings != nil {
+		v := tea.NewView(m.settingsView(m.width, m.height))
+		v.AltScreen = true
+		v.WindowTitle = "mote · settings"
+		v.MouseMode = tea.MouseModeNone
+		applyViewColors(&v)
+		return v
+	}
+	if m.transcript != nil {
+		lines := m.transcriptView(width, m.height)
+		for i := range lines {
+			lines[i] = fitLine(lines[i], width)
+		}
+		v := tea.NewView(strings.Join(lines, "\n"))
+		v.AltScreen = true
+		v.WindowTitle = "mote · transcript"
+		v.MouseMode = tea.MouseModeNone
+		applyViewColors(&v)
+		return v
+	}
 
 	var body []string
-	modalActive := m.pendingApproval != nil || m.askUI != nil
-	if m.pendingApproval != nil {
+	modalActive := m.pendingApproval != nil || m.askUI != nil || m.historySearch != nil
+	if m.historySearch != nil {
+		body = m.historySearchView(width, m.bodyHeight())
+	} else if m.pendingApproval != nil {
 		body = m.approvalModal(width)
 	} else if m.askUI != nil {
 		body = m.askModal(width)
@@ -2155,7 +2293,7 @@ func (m *model) View() tea.View {
 		v.MouseMode = tea.MouseModeCellMotion
 	}
 	applyViewColors(&v)
-	showCursor := !modalActive || m.approvalFeedbacking || (m.askUI != nil && m.askUI.otherMode)
+	showCursor := (!modalActive || m.approvalFeedbacking || (m.askUI != nil && m.askUI.otherMode)) && m.historySearch == nil
 	if showCursor {
 		row := m.bodyHeight() + len(menuLines) + 1 + len(stepLines) + m.imageRows() + cursorY
 		v.Cursor = tea.NewCursor(min(cursorX, width-1), min(row, m.height-1))
@@ -2189,7 +2327,7 @@ func (m *model) baseStatusLine(width int) string {
 		if m.approvalFeedbacking {
 			return fitLine("  "+brandStyle.Render("? ")+textStyle.Render("Type denial feedback below")+mutedStyle.Render(" · Enter send · Esc back"), width)
 		}
-		return fitLine("  "+errorStyle.Render("Approval required")+mutedStyle.Render(" · y allow · a always · n/Esc deny · f feedback · ↑/↓ scroll"), width)
+		return fitLine("  "+errorStyle.Render("Approval required")+mutedStyle.Render(" · y allow · a always · n/Esc deny · f feedback · v full · ↑/↓ scroll"), width)
 	}
 	if m.askUI != nil {
 		q := truncateCells(oneLine(m.askUI.current().Question), max(10, width-32))
@@ -2435,15 +2573,22 @@ func (m *model) approvalModal(width int) []string {
 	}
 	detail = sanitizeOutput(detail)
 	panelWidth := min(max(40, width-4), 92)
+	if m.approvalFullscreen {
+		panelWidth = max(20, width-2)
+	}
 	if panelWidth+2 > width-1 {
 		panelWidth = max(10, width-3)
 	}
 	inner := max(10, panelWidth-8)
 	rawLines := strings.Split(detail, "\n")
-	if len(rawLines) > 200 {
-		rawLines = append(rawLines[:200], "… (truncated at 200 lines)")
+	if len(rawLines) > 400 {
+		rawLines = append(rawLines[:400], "… (truncated at 400 lines)")
 	}
-	maxVisible := max(6, m.bodyHeight()-10)
+	visibleBudget := m.bodyHeight() - 10
+	if m.approvalFullscreen {
+		visibleBudget = m.bodyHeight() - 8
+	}
+	maxVisible := max(6, visibleBudget)
 	maxScroll := max(0, len(rawLines)-maxVisible)
 	offset := min(max(0, m.approvalScroll), maxScroll)
 	m.approvalScroll = offset
@@ -2465,11 +2610,29 @@ func (m *model) approvalModal(width int) []string {
 
 	headerText := cmp.Or(req.Summary, "Approval required · "+req.ToolName+" ("+req.RiskLevel+")")
 	header := strings.Join(wrapCells(headerText, inner), "\n")
-	var reasonLine string
+	var reasonParts []string
 	if req.Reason != "" {
-		reasonLine = "\n" + mutedStyle.Render(strings.Join(wrapCells("Reason: "+req.Reason, inner), "\n"))
+		reasonParts = append(reasonParts, "Reason: "+req.Reason)
 	}
-	actions := strings.Join(wrapCells("[y] Allow once   [a] Always (same args)   [n] Deny   [f] Deny with feedback", inner), "\n")
+	if req.Provenance.Stage != "" {
+		prov := "Policy stage: " + req.Provenance.Stage
+		if req.Provenance.Rule != "" {
+			prov += " · rule: " + req.Provenance.Rule
+		}
+		if req.Provenance.Detail != "" {
+			prov += " · " + req.Provenance.Detail
+		}
+		reasonParts = append(reasonParts, prov)
+	}
+	var reasonLine string
+	if len(reasonParts) > 0 {
+		reasonLine = "\n" + mutedStyle.Render(strings.Join(wrapCells(strings.Join(reasonParts, "\n"), inner), "\n"))
+	}
+	fullKey := "[v] Fullscreen"
+	if m.approvalFullscreen {
+		fullKey = "[v] Exit fullscreen"
+	}
+	actions := strings.Join(wrapCells("[y] Allow once   [a] Always (same args)   [n] Deny   [f] Deny with feedback   "+fullKey, inner), "\n")
 	content := errorStyle.Render(header) + reasonLine + "\n\n" +
 		detailBlock + "\n\n" +
 		textStyle.Render(actions)

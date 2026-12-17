@@ -70,9 +70,12 @@ func (s *SQLiteStore) Enqueue(ctx context.Context, j Job) (err error) {
 		if e != nil {
 			return e
 		}
-		res, err = tx.ExecContext(ctx, "INSERT INTO queued_followups(id,session_id,prompt,images_json) VALUES(?,?,?,?)", r.TurnID, r.SessionID, j.Prompt, string(images))
+		res, err = tx.ExecContext(ctx, "INSERT INTO queued_followups(id,session_id,prompt,images_json,created_at) VALUES(?,?,?,?,?)", r.TurnID, r.SessionID, j.Prompt, string(images), queueTime(r.CreatedAt))
 		if err == nil {
 			_, err = tx.ExecContext(ctx, "INSERT INTO queued_metadata VALUES(?,?,?)", r.TurnID, j.Schema, j.RequestID)
+		}
+		if err == nil {
+			err = bumpQueueRevisionTx(ctx, tx, r.SessionID)
 		}
 	} else {
 		res, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO turn_jobs(session_id,turn_id,payload) VALUES(?,?,?)", r.SessionID, r.TurnID, data)
@@ -119,6 +122,9 @@ func (s *SQLiteStore) Enqueue(ctx context.Context, j Job) (err error) {
 			return e
 		} else if n == 0 {
 			return ErrJobBusy
+		}
+		if err = bumpQueueRevisionTx(ctx, tx, r.SessionID); err != nil {
+			return err
 		}
 	}
 	return tx.Commit()
@@ -224,6 +230,7 @@ func (s *SQLiteStore) RecoverJobs(ctx context.Context) (result []Job, err error)
 type SteerQueue interface {
 	QueueSteer(context.Context, string, string, string) error
 	PendingSteers(context.Context, string) ([]protocol.Message, error)
+	UpdateSteer(context.Context, string, string, string) (bool, error)
 	RemoveSteer(context.Context, string, string) (bool, error)
 	ClearSteers(context.Context, string) error
 }
@@ -233,22 +240,85 @@ type FollowUpQueue interface {
 	EnqueueFollowUp(context.Context, protocol.QueuedPrompt) error
 	ListFollowUps(context.Context, string) ([]protocol.QueuedPrompt, error)
 	PopFollowUp(context.Context, string) (protocol.QueuedPrompt, bool, error)
+	UpdateFollowUp(context.Context, string, string, string, []protocol.ImageAttachment) (bool, error)
 	RemoveFollowUp(context.Context, string, string) (bool, error)
 	ClearFollowUps(context.Context, string) error
+}
+
+// QueueRevisionStore tracks a per-session monotonic revision for queue mutations.
+type QueueRevisionStore interface {
+	QueueRevision(context.Context, string) (int64, error)
+}
+
+// ErrQueueConflict reports an optimistic concurrency mismatch on a queue mutation.
+var ErrQueueConflict = errors.New("queue revision conflict")
+
+func queueTime(t time.Time) string {
+	if t.IsZero() {
+		t = time.Now().UTC()
+	}
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
+func parseQueueTime(raw string) time.Time {
+	if raw == "" {
+		return time.Time{}
+	}
+	t, _ := time.Parse(time.RFC3339Nano, raw)
+	return t
+}
+
+func bumpQueueRevisionTx(ctx context.Context, tx *sql.Tx, sid string) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO queue_revisions(session_id,revision) VALUES(?,1)
+ ON CONFLICT(session_id) DO UPDATE SET revision=revision+1`, sid)
+	return err
+}
+
+func (s *SQLiteStore) bumpQueueRevision(ctx context.Context, sid string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO queue_revisions(session_id,revision) VALUES(?,1)
+ ON CONFLICT(session_id) DO UPDATE SET revision=revision+1`, sid)
+	return err
+}
+
+func (s *SQLiteStore) QueueRevision(ctx context.Context, sid string) (int64, error) {
+	if err := s.checkOwner(ctx, sid); err != nil {
+		return 0, err
+	}
+	var rev int64
+	err := s.db.QueryRowContext(ctx, "SELECT revision FROM queue_revisions WHERE session_id=?", sid).Scan(&rev)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return rev, err
 }
 
 func (s *SQLiteStore) QueueSteer(ctx context.Context, sid, id, text string) error {
 	if _, err := s.GetSession(ctx, sid); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, "INSERT INTO queued_steers(id,session_id,instruction) VALUES(?,?,?)", id, sid, text)
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if e := tx.Rollback(); e != nil && !errors.Is(e, sql.ErrTxDone) {
+			err = errors.Join(err, e)
+		}
+	}()
+	if _, err = tx.ExecContext(ctx, "INSERT INTO queued_steers(id,session_id,instruction,created_at) VALUES(?,?,?,?)", id, sid, text, queueTime(time.Time{})); err != nil {
+		return err
+	}
+	if err = bumpQueueRevisionTx(ctx, tx, sid); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
+
 func (s *SQLiteStore) PendingSteers(ctx context.Context, sid string) (result []protocol.Message, err error) {
 	if err := s.checkOwner(ctx, sid); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, "SELECT id,instruction FROM queued_steers WHERE session_id=? ORDER BY rowid", sid)
+	rows, err := s.db.QueryContext(ctx, "SELECT id,instruction,created_at FROM queued_steers WHERE session_id=? ORDER BY rowid", sid)
 	if err != nil {
 		return nil, err
 	}
@@ -260,12 +330,32 @@ func (s *SQLiteStore) PendingSteers(ctx context.Context, sid string) (result []p
 	var list []protocol.Message
 	for rows.Next() {
 		var msg protocol.Message
-		if err := rows.Scan(&msg.ID, &msg.Content); err != nil {
+		var created string
+		if err := rows.Scan(&msg.ID, &msg.Content, &created); err != nil {
 			return nil, err
 		}
+		msg.CreatedAt = parseQueueTime(created)
+		msg.Role = protocol.RoleUser
+		msg.Kind = "steer"
+		msg.SessionID = sid
 		list = append(list, msg)
 	}
 	return list, rows.Err()
+}
+
+func (s *SQLiteStore) UpdateSteer(ctx context.Context, sid, id, text string) (bool, error) {
+	if err := s.checkOwner(ctx, sid); err != nil {
+		return false, err
+	}
+	res, err := s.db.ExecContext(ctx, "UPDATE queued_steers SET instruction=? WHERE session_id=? AND id=?", text, sid, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n == 0 {
+		return false, err
+	}
+	return true, s.bumpQueueRevision(ctx, sid)
 }
 
 func (s *SQLiteStore) RemoveSteer(ctx context.Context, sid, id string) (bool, error) {
@@ -277,15 +367,24 @@ func (s *SQLiteStore) RemoveSteer(ctx context.Context, sid, id string) (bool, er
 		return false, err
 	}
 	n, err := res.RowsAffected()
-	return n > 0, err
+	if err != nil || n == 0 {
+		return false, err
+	}
+	return true, s.bumpQueueRevision(ctx, sid)
 }
 
 func (s *SQLiteStore) ClearSteers(ctx context.Context, sid string) error {
 	if err := s.checkOwner(ctx, sid); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, "DELETE FROM queued_steers WHERE session_id=?", sid)
-	return err
+	res, err := s.db.ExecContext(ctx, "DELETE FROM queued_steers WHERE session_id=?", sid)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		return s.bumpQueueRevision(ctx, sid)
+	}
+	return nil
 }
 
 func (s *SQLiteStore) EnqueueFollowUp(ctx context.Context, item protocol.QueuedPrompt) error {
@@ -300,15 +399,29 @@ func (s *SQLiteStore) EnqueueFollowUp(ctx context.Context, item protocol.QueuedP
 		}
 		imgJSON = string(b)
 	}
-	_, err := s.db.ExecContext(ctx, "INSERT INTO queued_followups(id,session_id,prompt,images_json) VALUES(?,?,?,?)", item.ID, item.SessionID, item.Text, imgJSON)
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if e := tx.Rollback(); e != nil && !errors.Is(e, sql.ErrTxDone) {
+			err = errors.Join(err, e)
+		}
+	}()
+	if _, err = tx.ExecContext(ctx, "INSERT INTO queued_followups(id,session_id,prompt,images_json,created_at) VALUES(?,?,?,?,?)", item.ID, item.SessionID, item.Text, imgJSON, queueTime(item.CreatedAt)); err != nil {
+		return err
+	}
+	if err = bumpQueueRevisionTx(ctx, tx, item.SessionID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *SQLiteStore) ListFollowUps(ctx context.Context, sid string) (out []protocol.QueuedPrompt, err error) {
 	if err := s.checkOwner(ctx, sid); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, "SELECT q.id,q.prompt,q.images_json,coalesce(s.schema_text,''),coalesce(s.request_id,'') FROM queued_followups q LEFT JOIN queued_metadata s ON q.id=s.id WHERE q.session_id=? ORDER BY q.rowid", sid)
+	rows, err := s.db.QueryContext(ctx, "SELECT q.id,q.prompt,q.images_json,q.created_at,coalesce(s.schema_text,''),coalesce(s.request_id,'') FROM queued_followups q LEFT JOIN queued_metadata s ON q.id=s.id WHERE q.session_id=? ORDER BY q.rowid", sid)
 	if err != nil {
 		return nil, err
 	}
@@ -319,12 +432,13 @@ func (s *SQLiteStore) ListFollowUps(ctx context.Context, sid string) (out []prot
 	}()
 	for rows.Next() {
 		var item protocol.QueuedPrompt
-		var imgJSON string
-		if err := rows.Scan(&item.ID, &item.Text, &imgJSON, &item.Schema, &item.RequestID); err != nil {
+		var imgJSON, created string
+		if err := rows.Scan(&item.ID, &item.Text, &imgJSON, &created, &item.Schema, &item.RequestID); err != nil {
 			return nil, err
 		}
 		item.SessionID = sid
 		item.Kind = "followup"
+		item.CreatedAt = parseQueueTime(created)
 		if imgJSON != "" {
 			if err := json.Unmarshal([]byte(imgJSON), &item.Images); err != nil {
 				return nil, err
@@ -348,8 +462,8 @@ func (s *SQLiteStore) PopFollowUp(ctx context.Context, sid string) (item protoco
 			err = errors.Join(err, e)
 		}
 	}()
-	var imgJSON string
-	err = tx.QueryRowContext(ctx, "SELECT id,prompt,images_json FROM queued_followups WHERE rowid=(SELECT min(rowid) FROM queued_followups WHERE session_id=?) AND NOT EXISTS(SELECT 1 FROM turn_runs WHERE turn_id=queued_followups.id AND status='queued')", sid).Scan(&item.ID, &item.Text, &imgJSON)
+	var imgJSON, created string
+	err = tx.QueryRowContext(ctx, "SELECT id,prompt,images_json,created_at FROM queued_followups WHERE rowid=(SELECT min(rowid) FROM queued_followups WHERE session_id=?) AND NOT EXISTS(SELECT 1 FROM turn_runs WHERE turn_id=queued_followups.id AND status='queued')", sid).Scan(&item.ID, &item.Text, &imgJSON, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return protocol.QueuedPrompt{}, false, nil
 	}
@@ -359,17 +473,44 @@ func (s *SQLiteStore) PopFollowUp(ctx context.Context, sid string) (item protoco
 	if _, err := tx.ExecContext(ctx, "DELETE FROM queued_followups WHERE session_id=? AND id=?", sid, item.ID); err != nil {
 		return protocol.QueuedPrompt{}, false, err
 	}
+	if err := bumpQueueRevisionTx(ctx, tx, sid); err != nil {
+		return protocol.QueuedPrompt{}, false, err
+	}
 	if err := tx.Commit(); err != nil {
 		return protocol.QueuedPrompt{}, false, err
 	}
 	item.SessionID = sid
 	item.Kind = "followup"
+	item.CreatedAt = parseQueueTime(created)
 	if imgJSON != "" {
 		if err := json.Unmarshal([]byte(imgJSON), &item.Images); err != nil {
 			return protocol.QueuedPrompt{}, false, err
 		}
 	}
 	return item, true, nil
+}
+
+func (s *SQLiteStore) UpdateFollowUp(ctx context.Context, sid, id, text string, images []protocol.ImageAttachment) (bool, error) {
+	if err := s.checkOwner(ctx, sid); err != nil {
+		return false, err
+	}
+	var imgJSON string
+	if len(images) > 0 {
+		b, err := json.Marshal(images)
+		if err != nil {
+			return false, err
+		}
+		imgJSON = string(b)
+	}
+	res, err := s.db.ExecContext(ctx, "UPDATE queued_followups SET prompt=?,images_json=? WHERE session_id=? AND id=?", text, imgJSON, sid, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n == 0 {
+		return false, err
+	}
+	return true, s.bumpQueueRevision(ctx, sid)
 }
 
 func (s *SQLiteStore) RemoveFollowUp(ctx context.Context, sid, id string) (bool, error) {
@@ -381,15 +522,24 @@ func (s *SQLiteStore) RemoveFollowUp(ctx context.Context, sid, id string) (bool,
 		return false, err
 	}
 	n, err := res.RowsAffected()
-	return n > 0, err
+	if err != nil || n == 0 {
+		return false, err
+	}
+	return true, s.bumpQueueRevision(ctx, sid)
 }
 
 func (s *SQLiteStore) ClearFollowUps(ctx context.Context, sid string) error {
 	if err := s.checkOwner(ctx, sid); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, "DELETE FROM queued_followups WHERE session_id=?", sid)
-	return err
+	res, err := s.db.ExecContext(ctx, "DELETE FROM queued_followups WHERE session_id=?", sid)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		return s.bumpQueueRevision(ctx, sid)
+	}
+	return nil
 }
 
 // WaitingSessions finds accepted HTTP work stranded between completion and promotion.

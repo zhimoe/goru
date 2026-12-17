@@ -65,6 +65,7 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 	}
 	prov, provName, model := choice.Provider, choice.Name, choice.Model
 	sysPrompt := e.systemPrompt
+	sysDynamic := e.systemDynamic
 	e.mu.RUnlock()
 
 	if in.ExpectedProvider != "" && provName != in.ExpectedProvider {
@@ -91,6 +92,7 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 	}
 	if in.ToolWorkspace != "" {
 		sysPrompt = strings.ReplaceAll(sysPrompt, e.cfg.Workspace, in.ToolWorkspace)
+		sysDynamic = strings.ReplaceAll(sysDynamic, e.cfg.Workspace, in.ToolWorkspace)
 	}
 	timeoutSec := cmp.Or(e.cfg.Agent.TurnTimeoutSec, 600)
 	turnCtx, cancel := context.WithTimeout(tools.WithScope(ctx, sessID, in.AllowedTools), time.Duration(timeoutSec)*time.Second)
@@ -115,6 +117,16 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 	if turnID == "" {
 		turnID = uuid.New().String()
 	}
+	e.activeMu.Lock()
+	e.turnIDs[sessID] = turnID
+	e.activeMu.Unlock()
+	defer func() {
+		e.activeMu.Lock()
+		if e.turnIDs[sessID] == turnID {
+			delete(e.turnIDs, sessID)
+		}
+		e.activeMu.Unlock()
+	}()
 	started := time.Now().UTC()
 	trace := protocol.TurnTrace{
 		TurnID:    turnID,
@@ -217,23 +229,64 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 	}
 	headID := userMsg.ID
 
+	var dynamicParts []string
+	if sysDynamic != "" {
+		dynamicParts = append(dynamicParts, sysDynamic)
+	}
 	if in.SystemExtra != "" {
-		sysPrompt = sysPrompt + "\n\n" + in.SystemExtra
+		dynamicParts = append(dynamicParts, in.SystemExtra)
 	}
 	if block := runtimePromptBlock(state.Mode, e.cfg.Sandbox.Mode, in.ReadOnly); block != "" {
-		sysPrompt = sysPrompt + "\n\n" + block
+		dynamicParts = append(dynamicParts, block)
 	}
-
 	if schema != nil {
-		sysPrompt += "\nReturn only valid JSON matching this schema in the final answer:\n" + in.OutputSchema
+		dynamicParts = append(dynamicParts, "Return only valid JSON matching this schema in the final answer:\n"+in.OutputSchema)
+	}
+	if len(dynamicParts) > 0 {
+		if sysPrompt != "" {
+			sysPrompt += "\n\n"
+		}
+		sysPrompt += strings.Join(dynamicParts, "\n\n")
+	}
+	stablePrompt := e.systemPrompt
+	if in.ToolWorkspace != "" {
+		stablePrompt = strings.ReplaceAll(stablePrompt, e.cfg.Workspace, in.ToolWorkspace)
 	}
 	validOutput := schema == nil
 	var correction []protocol.Message
 	var toolCorrection []protocol.Message
+	var continuation []protocol.Message
 	invalidToolRetries := 0
 	maxTurns := cmp.Or(in.MaxTurns, e.cfg.Agent.MaxTurns, 50)
 	var recent [][32]byte
 	var previousInput int
+	tokenScale := 1.0
+	continuations := 0
+	boostApplied := false
+	requestMaxTokensBoost := 0
+	maxContinuations := e.cfg.Agent.MaxOutputContinuations
+	maxCompactFailures := cmp.Or(e.cfg.Agent.CompactMaxFailures, 3)
+
+	recordTransition := func(step int, reason, detail string, notify bool) {
+		trace.Transitions = append(trace.Transitions, protocol.TurnTransition{Step: step, Reason: reason, Detail: detail})
+		if notify {
+			msg := detail
+			if msg == "" {
+				msg = reason
+			}
+			send(protocol.EventNotice, map[string]any{"kind": "transition", "reason": reason, "message": msg})
+		}
+	}
+	// Prefix digest covers the stable system prompt and stable tool schema
+	// prefix (without per-turn activated deferred tools).
+	{
+		stableSpecs := e.turnRegistry(turnCtx).StableSpecsFor(turnCtx)
+		h := sha256.New()
+		h.Write([]byte(stablePrompt))
+		h.Write([]byte{0})
+		h.Write([]byte(protocol.MarshalJSONString(stableSpecs)))
+		trace.PrefixDigest = fmt.Sprintf("%x", h.Sum(nil))
+	}
 
 	retriedOverflow := false
 	for step := 1; step <= maxTurns; step++ {
@@ -277,20 +330,30 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 		if err != nil {
 			return e.finishTurn(turnCtx, trace, send, err)
 		}
+		history = e.pruneToolResults(turnCtx, sess.ID, history)
 
 		// Auto-compaction if estimated tokens exceed threshold.
 		specs := e.turnRegistry(turnCtx).SpecsFor(turnCtx)
-		estimate := estimateTokens(history) + (len(sysPrompt)+len(protocol.MarshalJSONString(specs)))/4
-		if e.cfg.Agent.CompactThreshold > 0 && max(estimate, previousInput) > e.cfg.Agent.CompactThreshold {
-			newHead, err := e.compact(turnCtx, sess.ID, send)
-			if err != nil {
-				return e.finishTurn(turnCtx, trace, send, err)
-			}
-			if newHead != "" && newHead != headID {
-				headID = newHead
-				history, err = e.buildContextMessages(turnCtx, sess.ID, headID)
-				if err != nil {
-					return e.finishTurn(turnCtx, trace, send, err)
+		estimate := estimateTokens(history) + estimateTextTokens(sysPrompt) + estimateTextTokens(protocol.MarshalJSONString(specs))
+		calibrated := int(float64(estimate) * tokenScale)
+		if e.cfg.Agent.CompactThreshold > 0 && max(calibrated, previousInput) > e.cfg.Agent.CompactThreshold {
+			newHead, cErr := e.compact(turnCtx, sess.ID, send, "auto")
+			if cErr != nil {
+				recordTransition(step, "compact_failed", cErr.Error(), true)
+				if e.compactFailureCount(sess.ID) >= maxCompactFailures {
+					recordTransition(step, "compact_limit_reached", cErr.Error(), true)
+					return e.finishTurn(turnCtx, trace, send, fmt.Errorf("context compaction failed %d times: %w", maxCompactFailures, cErr))
+				}
+			} else {
+				previousInput = 0
+				tokenScale = 1.0
+				if newHead != "" && newHead != headID {
+					headID = newHead
+					history, err = e.buildContextMessages(turnCtx, sess.ID, headID)
+					if err != nil {
+						return e.finishTurn(turnCtx, trace, send, err)
+					}
+					history = e.pruneToolResults(turnCtx, sess.ID, history)
 				}
 			}
 		}
@@ -304,11 +367,14 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 			msgs = append(msgs, correction...)
 		} else if len(toolCorrection) > 0 {
 			msgs = append(msgs, toolCorrection...)
+		} else if len(continuation) > 0 {
+			msgs = append(msgs, continuation...)
 		}
 		req := llm.Request{
 			OutputSchema: in.OutputSchema,
 			Model:        model,
 			System:       sysPrompt,
+			SystemStable: stablePrompt,
 			Messages:     msgs,
 			Tools:        specs,
 		}
@@ -316,13 +382,14 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 			req.Tools = nil
 		}
 		if hasProfile {
-			req.MaxTokens = prof.MaxTokens
+			req.MaxTokens = prof.MaxTokens + requestMaxTokensBoost
 			req.Temperature = prof.Temperature
 			req.ReasoningEffort = prof.ReasoningEffort
 			req.ThinkingBudget = prof.ThinkingBudget
 		}
 
 		text, thinking := e.redactor.Stream(), e.redactor.Stream()
+		var partialText, partialThinking strings.Builder
 		emitText := func(kind protocol.EventType, chunk string) {
 			if chunk != "" {
 				send(kind, protocol.TextPayload(chunk))
@@ -330,25 +397,58 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 		}
 		requestStart := time.Now()
 		resp, err := state.budget.stream(turnCtx, prov, req, func(d llm.Delta) {
-			emitText(protocol.EventThinkingDelta, thinking.Push(d.Thinking))
+			tChunk := thinking.Push(d.Thinking)
+			if tChunk != "" {
+				partialThinking.WriteString(tChunk)
+			}
+			emitText(protocol.EventThinkingDelta, tChunk)
 			if schema == nil {
-				emitText(protocol.EventTextDelta, text.Push(d.Text))
+				chunk := text.Push(d.Text)
+				if chunk != "" {
+					partialText.WriteString(chunk)
+				}
+				emitText(protocol.EventTextDelta, chunk)
 			}
 		})
 		if in.ObserveRequest != nil && !errors.Is(err, errCostLimit) {
 			in.ObserveRequest(provName, model, time.Since(requestStart), resp.Usage)
 		}
-		emitText(protocol.EventThinkingDelta, thinking.Flush())
-		emitText(protocol.EventTextDelta, text.Flush())
+		if chunk := thinking.Flush(); chunk != "" {
+			partialThinking.WriteString(chunk)
+			emitText(protocol.EventThinkingDelta, chunk)
+		}
+		if chunk := text.Flush(); chunk != "" {
+			partialText.WriteString(chunk)
+			emitText(protocol.EventTextDelta, chunk)
+		}
 		if errors.Is(err, errCostLimit) {
 			trace.StopReason = "cost_limit"
 			break
 		}
 		if err != nil {
 			trace.Usage.Add(resp.Usage)
+			// Cancellation preserves any text/thinking streamed before the
+			// interrupt as an assistant message so the transcript and branch
+			// remain truthful and paired.
+			if turnCtx.Err() != nil && (partialText.Len() > 0 || partialThinking.Len() > 0) {
+				partial := protocol.Message{
+					ID:        uuid.New().String(),
+					ParentID:  headID,
+					SessionID: sess.ID,
+					Role:      protocol.RoleAssistant,
+					Content:   partialText.String(),
+					Thinking:  partialThinking.String(),
+					CreatedAt: time.Now().UTC(),
+				}
+				persistCtx, stopPersist := context.WithTimeout(context.WithoutCancel(turnCtx), 5*time.Second)
+				_ = e.store.AppendMessage(persistCtx, partial)
+				stopPersist()
+				headID = partial.ID
+			}
 			// Recover from malformed/truncated streamed tool arguments without killing the turn.
-			if toolErr, ok := errors.AsType[*llm.InvalidToolArgsError](err); ok && invalidToolRetries < 2 && !state.Exhausted() {
+			if toolErr, ok := errors.AsType[*llm.InvalidToolArgsError](err); ok && invalidToolRetries < 2 && !state.Exhausted() && turnCtx.Err() == nil {
 				invalidToolRetries++
+				recordTransition(step, "invalid_tool_args_retry", toolErr.Error(), true)
 				toolCorrection = []protocol.Message{{
 					Role:    protocol.RoleUser,
 					Content: fmt.Sprintf("Your previous tool call failed JSON argument decoding (%s). Re-issue the tool call with a valid JSON object for arguments, or respond directly if you are done.", toolErr.Error()),
@@ -359,18 +459,48 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 			// On context overflow, attempt emergency compaction once and retry step.
 			if apiErr, ok := errors.AsType[*llm.APIError](err); ok && !retriedOverflow && apiErr.Kind == llm.ErrKindContextOverflow {
 				retriedOverflow = true
-				if newHead, cErr := e.compact(turnCtx, sess.ID, send); cErr == nil && newHead != "" && newHead != headID {
-					headID = newHead
-					previousInput = 0
-					step--
-					continue
+				newHead, cErr := e.compact(turnCtx, sess.ID, send, "overflow")
+				if cErr == nil {
+					recordTransition(step, "overflow_compact_retry", "compacted after context overflow", true)
+					if newHead != "" && newHead != headID {
+						headID = newHead
+						previousInput = 0
+						tokenScale = 1.0
+						step--
+						continue
+					}
+				} else {
+					recordTransition(step, "compact_failed", cErr.Error(), true)
+					if e.compactFailureCount(sess.ID) >= maxCompactFailures {
+						recordTransition(step, "compact_limit_reached", cErr.Error(), true)
+						return e.finishTurn(turnCtx, trace, send, fmt.Errorf("context compaction failed %d times: %w", maxCompactFailures, cErr))
+					}
 				}
 			}
 			return e.finishTurn(turnCtx, trace, send, err)
 		}
 		toolCorrection = nil
+		continuation = nil
 
 		previousInput = resp.Usage.InputTokens
+		if resp.Usage.InputTokens > 0 && estimate > 0 {
+			observed := float64(resp.Usage.InputTokens) / float64(estimate)
+			if observed < 0.5 {
+				observed = 0.5
+			} else if observed > 2 {
+				observed = 2
+			}
+			if tokenScale == 1.0 {
+				tokenScale = observed
+			} else {
+				tokenScale = 0.5*tokenScale + 0.5*observed
+			}
+			if tokenScale < 0.5 {
+				tokenScale = 0.5
+			} else if tokenScale > 2 {
+				tokenScale = 2
+			}
+		}
 		trace.Usage.Add(resp.Usage)
 		send(protocol.EventUsage, protocol.UsagePayload(resp.Usage, trace.Usage.CostUSD))
 
@@ -406,7 +536,28 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 			if sess.AgentProfile != "" && strings.TrimSpace(resp.Text) == "" {
 				return e.finishTurn(turnCtx, trace, send, errors.New("subagent returned an empty report"))
 			}
-			trace.StopReason, err = protocol.ParseStopReason(cmp.Or(resp.StopReason, "end_turn"))
+			rawStop := cmp.Or(resp.StopReason, "end_turn")
+			truncated := rawStop == "length" || rawStop == "max_tokens"
+			if truncated && schema == nil && continuations < maxContinuations && !state.Exhausted() {
+				reason := "max_output_continuation"
+				if !boostApplied && e.cfg.Agent.MaxOutputTokensBoost > 0 && hasProfile && prof.MaxTokens > 0 {
+					boostApplied = true
+					requestMaxTokensBoost = e.cfg.Agent.MaxOutputTokensBoost
+					if requestMaxTokensBoost > 32768 {
+						requestMaxTokensBoost = 32768
+					}
+					reason = "max_output_limit_upgrade"
+				}
+				continuations++
+				recordTransition(step, reason, fmt.Sprintf("output truncated (%s); continuation %d/%d", rawStop, continuations, maxContinuations), true)
+				continuation = []protocol.Message{{
+					Role:    protocol.RoleUser,
+					Content: "Your previous reply was cut off by the output token limit. Continue exactly where you stopped, without repeating text that was already provided.",
+				}}
+				step--
+				continue
+			}
+			trace.StopReason, err = protocol.ParseStopReason(rawStop)
 			if err != nil {
 				trace.StopReason = "other"
 			}
@@ -466,6 +617,7 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 			send(protocol.EventNotice, map[string]any{"message": "Stopped turn due to repeated tool calls without progress"})
 			break
 		}
+		recordTransition(step, "next_turn", "tool batch completed", false)
 	}
 	if trace.StopReason == "" {
 		trace.StopReason = "max_turns"
@@ -539,13 +691,20 @@ func (e *Engine) finishTurn(ctx context.Context, trace protocol.TurnTrace, send 
 		}
 	}
 	if send != nil {
-		send(protocol.EventDone, map[string]any{
+		donePayload := map[string]any{
 			"stop_reason":     string(trace.StopReason),
 			"steps":           trace.Steps,
 			"duration_ms":     trace.DurationMS,
 			"usage":           trace.Usage,
 			"trace_persisted": persisted,
-		})
+		}
+		if len(trace.Transitions) > 0 {
+			donePayload["transitions"] = trace.Transitions
+		}
+		if trace.PrefixDigest != "" {
+			donePayload["prefix_digest"] = trace.PrefixDigest
+		}
+		send(protocol.EventDone, donePayload)
 	}
 	return trace, err
 }

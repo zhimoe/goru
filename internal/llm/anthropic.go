@@ -28,7 +28,7 @@ type antRequest struct {
 	CacheControl map[string]string `json:"cache_control,omitempty"`
 	Thinking     map[string]any    `json:"thinking,omitempty"`
 	Model        string            `json:"model"`
-	System       string            `json:"system,omitempty"`
+	System       any               `json:"system,omitempty"`
 	Messages     []antMessage      `json:"messages"`
 	Tools        []antTool         `json:"tools,omitempty"`
 	MaxTokens    int               `json:"max_tokens"`
@@ -185,6 +185,17 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req Request, onDelta fun
 		MaxTokens:   maxTokens,
 		Temperature: req.Temperature,
 		Stream:      true,
+	}
+	if stable := req.SystemStable; stable != "" && stable != req.System && strings.HasPrefix(req.System, stable) {
+		blocks := []map[string]any{{
+			"type":          "text",
+			"text":          stable,
+			"cache_control": map[string]string{"type": "ephemeral"},
+		}}
+		if dynamic := strings.TrimPrefix(req.System, stable); strings.TrimSpace(dynamic) != "" {
+			blocks = append(blocks, map[string]any{"type": "text", "text": dynamic})
+		}
+		payload.System = blocks
 	}
 	payload.CacheControl = map[string]string{"type": "ephemeral"}
 	if req.ThinkingBudget > 0 {

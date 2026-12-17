@@ -59,13 +59,15 @@ type Hooks interface {
 // Engine is the transport-neutral Agent orchestrator shared by CLI TUI, headless,
 // HTTP+SSE/WS server, Web Terminal UI, JSON-RPC stdio, ACP, and Go/Python SDKs.
 type Engine struct {
-	sessions     map[string]ModelChoice
-	mu           sync.RWMutex
-	cfg          config.Config
-	provider     llm.Provider
-	providerName string
-	model        string
-	systemPrompt string
+	sessions         map[string]ModelChoice
+	mu               sync.RWMutex
+	cfg              config.Config
+	provider         llm.Provider
+	providerName     string
+	model            string
+	systemPrompt     string
+	systemDynamic    string
+	checkpointSource func(context.Context, string) string
 
 	store    store.Store
 	registry *tools.Registry
@@ -77,8 +79,12 @@ type Engine struct {
 	seq        atomic.Int64
 	activeMu   sync.Mutex
 	cancels    map[string]context.CancelFunc
+	turnIDs    map[string]string
 	steerQueue map[string][]protocol.QueuedPrompt
 	fileMu     sync.Mutex
+
+	compactMu       sync.Mutex
+	compactFailures map[string]int
 }
 
 // Dependencies bundles the subsystems wired into Engine.
@@ -98,19 +104,21 @@ type Dependencies struct {
 
 func New(deps Dependencies) *Engine {
 	return &Engine{
-		cfg:          deps.Config,
-		provider:     deps.Provider,
-		providerName: deps.ProviderName,
-		model:        deps.Model,
-		systemPrompt: deps.SystemPrompt,
-		store:        deps.Store,
-		registry:     deps.Registry,
-		policy:       deps.Policy,
-		redactor:     deps.Redactor,
-		auditor:      deps.Auditor,
-		plugins:      deps.Plugins,
-		cancels:      make(map[string]context.CancelFunc),
-		steerQueue:   make(map[string][]protocol.QueuedPrompt),
+		cfg:             deps.Config,
+		provider:        deps.Provider,
+		providerName:    deps.ProviderName,
+		model:           deps.Model,
+		systemPrompt:    deps.SystemPrompt,
+		store:           deps.Store,
+		registry:        deps.Registry,
+		policy:          deps.Policy,
+		redactor:        deps.Redactor,
+		auditor:         deps.Auditor,
+		plugins:         deps.Plugins,
+		cancels:         make(map[string]context.CancelFunc),
+		turnIDs:         make(map[string]string),
+		steerQueue:      make(map[string][]protocol.QueuedPrompt),
+		compactFailures: make(map[string]int),
 	}
 }
 
@@ -126,6 +134,26 @@ func (e *Engine) SetSystemPrompt(prompt string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.systemPrompt = prompt
+	e.systemDynamic = ""
+}
+
+// SetSystemPromptParts separates the byte-stable prompt prefix from dynamic
+// per-reload context. Both are concatenated with a blank line for providers
+// without block-level caching; providers that support breakpoints can cache
+// the stable prefix independently.
+func (e *Engine) SetSystemPromptParts(stable, dynamic string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.systemPrompt = stable
+	e.systemDynamic = dynamic
+}
+
+// SetCheckpointSource supplies deterministic runtime context (recent files,
+// background jobs, subagents) appended to compaction checkpoints.
+func (e *Engine) SetCheckpointSource(fn func(context.Context, string) string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.checkpointSource = fn
 }
 
 // SetProfile updates the provider profile used to build the next request.
@@ -164,6 +192,7 @@ func (e *Engine) QueueSteerItem(ctx context.Context, sessionID, instruction stri
 		SessionID: sessionID,
 		Kind:      "steer",
 		Text:      instruction,
+		CreatedAt: time.Now().UTC(),
 	}
 	if q, ok := e.store.(store.SteerQueue); ok {
 		if err := q.QueueSteer(ctx, sessionID, item.ID, instruction); err != nil {
@@ -185,7 +214,7 @@ func (e *Engine) PendingSteers(ctx context.Context, sessionID string) ([]protoco
 		}
 		out := make([]protocol.QueuedPrompt, 0, len(msgs))
 		for _, m := range msgs {
-			out = append(out, protocol.QueuedPrompt{ID: m.ID, SessionID: sessionID, Kind: "steer", Text: m.Content})
+			out = append(out, protocol.QueuedPrompt{ID: m.ID, SessionID: sessionID, Kind: "steer", Text: m.Content, CreatedAt: m.CreatedAt})
 		}
 		return out, nil
 	}
@@ -245,6 +274,13 @@ func (e *Engine) Running(sessionID string) bool {
 	defer e.activeMu.Unlock()
 	cancel, ok := e.cancels[sessionID]
 	return ok && cancel != nil
+}
+
+// ActiveTurnID returns the turn ID currently running for sessionID, if known.
+func (e *Engine) ActiveTurnID(sessionID string) string {
+	e.activeMu.Lock()
+	defer e.activeMu.Unlock()
+	return e.turnIDs[sessionID]
 }
 
 // EnsureSession fetches an existing session or creates a new one.

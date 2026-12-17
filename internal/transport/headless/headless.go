@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"uuid"
 
 	"github.com/zhimoe/mote/internal/config"
 	"github.com/zhimoe/mote/internal/core/engine"
@@ -188,8 +189,26 @@ func Run(ctx context.Context, rt *runtime.Runtime, opts Options) (protocol.TurnT
 		}
 	}
 
-	trace, err := rt.RunTurn(ctx, engine.TurnInput{
-		OutputSchema: schema, SessionID: opts.SessionID, ApprovalMode: opts.ApprovalMode,
+	sid := strings.TrimSpace(opts.SessionID)
+	if sid == "" {
+		sid = uuid.New().String()
+	}
+	decision, subErr := rt.SubmitInput(ctx, runtime.SubmitInput{
+		SessionID:    sid,
+		Text:         opts.Prompt,
+		Images:       opts.Images,
+		OutputSchema: schema,
+		Mode:         runtime.SubmitStartOrReject,
+	})
+	if subErr != nil {
+		return protocol.TurnTrace{}, fmt.Errorf("turn rejected: %s", cmp.Or(decision.Reason, subErr.Error()))
+	}
+	defer rt.FinishTurn(sid, decision.TurnID)
+	turnCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	rt.AttachTurnCancel(sid, decision.TurnID, cancel)
+	trace, err := rt.RunTurn(turnCtx, engine.TurnInput{
+		OutputSchema: schema, SessionID: sid, TurnID: decision.TurnID, ApprovalMode: opts.ApprovalMode,
 		Prompt:         opts.Prompt,
 		Images:         opts.Images,
 		ExpandMentions: true,

@@ -31,6 +31,7 @@ func (s *Server) hostRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("POST /api/v1/sessions/{id}/followup", s.auth(s.handleFollowUp))
 	mux.HandleFunc("GET /api/v1/sessions/{id}/queue", s.auth(s.handleListQueue))
+	mux.HandleFunc("PATCH /api/v1/sessions/{id}/queue/{itemID}", s.auth(s.handleUpdateQueueItem))
 	mux.HandleFunc("DELETE /api/v1/sessions/{id}/queue/{itemID}", s.auth(s.handleRemoveQueueItem))
 	mux.HandleFunc("POST /api/v1/sessions/{id}/queue/clear", s.auth(s.handleClearQueue))
 
@@ -244,7 +245,7 @@ func (s *Server) handleFollowUp(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListQueue(w http.ResponseWriter, r *http.Request) {
 	sid := r.PathValue("id")
-	steering, followUp, err := s.rt.ListQueue(r.Context(), sid)
+	state, err := s.rt.QueueState(r.Context(), sid)
 	if err != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(err, store.ErrNotFound) {
@@ -253,7 +254,40 @@ func (s *Server) handleListQueue(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"steering": steering, "followup": followUp})
+	writeJSON(w, http.StatusOK, map[string]any{"revision": state.Revision, "steering": state.Steering, "followup": state.FollowUp})
+}
+
+func (s *Server) handleUpdateQueueItem(w http.ResponseWriter, r *http.Request) {
+	sid := r.PathValue("id")
+	var body struct {
+		Text             *string                     `json:"text"`
+		Images           *[]protocol.ImageAttachment `json:"images"`
+		ExpectedRevision int64                       `json:"expected_revision"`
+	}
+	if err := json.UnmarshalRead(r.Body, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if body.Text == nil && body.Images == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "text or images is required"})
+		return
+	}
+	item, err := s.rt.UpdateQueued(r.Context(), sid, r.PathValue("itemID"), runtime.QueuePatch{Text: body.Text, Images: body.Images}, body.ExpectedRevision)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, store.ErrQueueConflict) {
+			status = http.StatusConflict
+		} else if errors.Is(err, store.ErrNotFound) {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
+		return
+	}
+	broker := s.brokerFor(sid)
+	broker.Lock()
+	s.publishQueueLocked(broker, sid)
+	broker.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"item": item, "revision": s.rt.QueueRevision(r.Context(), sid)})
 }
 
 func (s *Server) handleRemoveQueueItem(w http.ResponseWriter, r *http.Request) {

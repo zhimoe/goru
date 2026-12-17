@@ -573,7 +573,19 @@ export class MoteRpcClient {
 
   async listQueue(sessionId: string): Promise<QueueState> {
     const data = await this.call<Partial<QueueState>>("queue.list", { session_id: sessionId });
-    return { steering: data.steering ?? [], followup: data.followup ?? [] };
+    return { revision: data.revision ?? 0, steering: data.steering ?? [], followup: data.followup ?? [] };
+  }
+
+  updateQueued(
+    sessionId: string,
+    itemId: string,
+    patch: { text?: string; images?: ImageAttachment[]; expectedRevision?: number },
+  ): Promise<{ item: JsonObject; revision: number }> {
+    const params: JsonObject = { session_id: sessionId, id: itemId };
+    if (patch.text !== undefined) params.text = patch.text;
+    if (patch.images !== undefined) params.images = patch.images;
+    if (patch.expectedRevision !== undefined) params.expected_revision = patch.expectedRevision;
+    return this.call("queue.update", params);
   }
 
   removeQueued(sessionId: string, itemId: string): Promise<boolean> {

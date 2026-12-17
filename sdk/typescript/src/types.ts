@@ -330,6 +330,7 @@ export interface QueuedPrompt {
   kind: "steer" | "followup" | (string & {});
   text: string;
   images?: ImageAttachment[];
+  created_at?: string;
 }
 
 export interface SearchHit {
@@ -577,6 +578,7 @@ export interface MessageHistory {
 }
 
 export interface QueueState {
+  revision?: number;
   steering: QueuedPrompt[];
   followup: QueuedPrompt[];
 }

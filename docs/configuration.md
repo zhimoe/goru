@@ -49,6 +49,8 @@ SQLite 会话按工作区绝对路径查询。无法确定归属的旧审计记�
 
 事件文本、追踪参数、审计详情和溢出到磁盘的工具输出会尽力脱敏。文本流和思考流分别缓冲可能的凭据片段。待判定的凭据超过 16 KiB 时，该次模型响应的对应通道停止输出。原始会话历史、上传和发布的文件仍可能包含敏感数据。将密钥、配置和数据库放在工作区外。
 
+TUI 输入历史保存在数据目录 `history/<workspace-sha256>.jsonl`（0600，目录 0700，默认最多 10,000 条且 2 MiB），只记录已接受提交的输入并跳过明显凭据前缀，但可能包含其他敏感 prompt；可在 `/settings` 关闭或清空。TUI 用户偏好（主题、工具输出展开、历史开关）保存在数据目录 `ui.json`（0600）。外部编辑器临时草稿写入数据目录 `tmp/`（0600）并在结束后删除。上下文裁剪记录保存在 SQLite `context_replacements`，fork 时按新消息 ID 复制；原始工具输出消息与溢出文件保持不变。
+
 ## 部署边界
 
 - 一个服务实例对应一个受信任工作区；所有会话共享工作目录、SQLite 和默认配置。审批模式、模型、推理强度、禁用工具、计划草稿和子代理授权范围按会话持久化，互不串用。凭据缺失时历史会话仍可打开，新轮次返回明确的缺少密钥错误。
@@ -68,7 +70,10 @@ SQLite 会话按工作区绝对路径查询。无法确定归属的旧审计记�
 - `agent.max_parallel_agents` 为每个根轮次的活跃子代理上限，默认和零值均为 4。同步、后台和嵌套代理都占用名额，达到上限时立即返回工具错误。独立根轮次互不占用。
 - `agent.max_cost_usd` 为零时不限制费用。正值时，同一任务树一次只允许一个模型请求（含自动压缩），按返回的用量估算扣费后放行下一次。单次请求可能超额。同步用量已计入父 trace，后台用量查各自的 trace。汇总时不要重复累加同步子任务。
 
-- 所有内置 profile 默认 `max_tokens=32768`（此前为 8192），避免 high 思考级别下推理内容耗尽输出预算而提前结束；需要更长回复时可在 profile 中继续调大。沙箱子进程环境白名单保留 `GOPATH`/`GOCACHE`/`GOMODCACHE`/`GOROOT`/`GOTMPDIR` 以及 `RUSTUP_HOME`/`CARGO_HOME`/`RUSTUP_TOOLCHAIN`，便于 Go/Rust 工具链在 workspace-write 下工作。临时文件应写入工作区内，系统 `/tmp` 在 macOS 沙箱下不可写。
+- 所有内置 profile 默认 `max_tokens=32768`（此前为 8192），避免 high 思考级别下推理内容耗尽输出预算而提前结束；需要更长回复时可在 profile 中继续调大。
+- 循环恢复与压缩：`agent.max_output_continuations`（默认 2，0 关闭）控制输出被 `length` / `max_tokens` 截断后的续写次数；`agent.max_output_tokens_boost`（默认 0）在首次截断时尝试提升本轮 `max_tokens`。压缩使用结构化摘要模板，`agent.compact_max_tokens`（默认 2048）、`agent.compact_input_chars`（默认 48000）与 `agent.compact_max_failures`（默认 3）分别控制摘要输出预算、输入字符预算和连续失败熔断；摘要失败不会写入本地截断回退，达到阈值返回明确错误。每次恢复 / 重试写入 trace 的 `transitions`，`done` 事件同时携带。
+- 工具结果与缓存前缀：`agent.max_tool_output_bytes`（默认 30720）控制单次工具输出内联上限（超出落盘并返回头尾预览）；`agent.tool_result_budget_tokens`（默认 0，自动取 `compact_threshold` 一半）在组装模型请求前把最旧的只读 / 搜索 / shell 结果替换为带消息 ID 与 `spill_path` 的占位符，替换记录随分支持久化。System 提示拆为稳定前缀与动态块（模式 / 沙箱、项目指令、技能摘要、Schema 等），内置工具稳定排序在前，插件 / MCP 与按需激活的 deferred 工具稳定排序在后；Anthropic 在稳定前缀末尾放置块级缓存断点，其他 Provider 依赖确定性序列化。`/status` 与 `/context` 在有缓存 token 时显示缓存命中率。
+- 沙箱子进程环境白名单保留 `GOPATH`/`GOCACHE`/`GOMODCACHE`/`GOROOT`/`GOTMPDIR` 以及 `RUSTUP_HOME`/`CARGO_HOME`/`RUSTUP_TOOLCHAIN`，便于 Go/Rust 工具链在 workspace-write 下工作。临时文件应写入工作区内，系统 `/tmp` 在 macOS 沙箱下不可写。
 
 ## 执行环境与验收
 

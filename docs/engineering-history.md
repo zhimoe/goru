@@ -2,6 +2,13 @@
 
 这里保留原工程清单的编号、验证范围和测试入口。不同日期的结论以当时的版本为准。后续任务见[开发路线图](runtime-roadmap.md)。
 
+## Harness P0 交付（2026-12-17）
+
+- [x] **M1 提交 / 队列契约与可编辑队列**。`Runtime.SubmitInput` 集中空闲启动、忙时 steer / queue / reject、取消中、过期 turn、幂等冲突与 `queue_update` 事件；TUI、headless、ACP 与 HTTP `/steer`、`/prompt queue_mode=steer` 接入统一入口，HTTP 持久 queued turn 与 RPC 仍保留原 job / broker 调度但共享 Runtime 活跃状态与 busy 判定。队列项新增 `created_at`、会话 `revision`、`PATCH /queue/{itemID}` 与 RPC `queue.update`，支持编辑 / 撤回 / 清空且 SQLite 重启后保留；TUI `/queue` 提供 picker（编辑、撤回、清空、revision 与入队时间）。取消流式轮次保留已输出 assistant 文本并补齐合成 `tool_result`；审批事件、审计与 TUI 展示结构化 provenance（阶段、规则、详情）。回归见[运行时提交与队列](../internal/core/runtime/submit_queue_test.go)、[HTTP 队列与 steer](../internal/transport/httpapi/queue_update_test.go)、[引擎恢复与配对](../internal/core/engine/harness_p0_test.go)、[策略 provenance](../internal/security/policy_provenance_test.go)。
+- [x] **M2 TUI 最小交互集**。新增持久输入历史（按 workspace 哈希保存到数据目录 `history/*.jsonl`，0600，10,000 条 / 2 MiB，跳过明显凭据前缀）、`Ctrl+R` 增量搜索、`Ctrl+G` 外部编辑器（`$VISUAL` / `$EDITOR` 不经过 shell，取消或失败保留草稿）、`/transcript` 冻结阅读态（滚动、用户消息跳转、搜索、复制）、`/settings`（模型 / 推理强度 / 审批模式 / 思考显示 / 工具输出 / 主题 / 历史开关与清空，`s` 保存、Esc 取消零副作用，偏好写入 `ui.json`）以及审批弹窗 `v` 全屏与 provenance 展示。回归见 [TUI P0 测试](../internal/transport/tui/harness_p0_test.go)。
+- [x] **M3 上下文阶梯、估算与缓存前缀**。`TurnTrace.Transitions` 与 `done` 事件记录显式恢复原因；输出截断支持有界续写与可选 `max_tokens` 提升；压缩改为结构化模板、可配置输出 / 输入预算与连续失败熔断，失败不再静默写入本地截断摘要；token 估算改为按字符类别加权、图片按张固定预算并用实际 `input_tokens` 做有界校准。工具结果支持配置内联上限、聚合预算替换占位符并把替换记录持久化（fork 按新消息 ID 复制、resume 一致）；压缩 checkpoint 重注模式 / 计划 / 最近文件 / 后台任务 / 子代理；System 拆分稳定前缀与动态块，内置工具前缀稳定排序、deferred / 扩展工具作为后缀追加，Anthropic 在稳定前缀末尾放置块级缓存断点；trace 记录 `prefix_digest`，`/status` 与 `/context` 展示缓存命中率。回归见[引擎 P0 测试](../internal/core/engine/harness_p0_test.go)与[工具排序测试](../internal/tools/registry_order_test.go)。
+- 行为变化：自动压缩摘要失败不再回退到本地截断摘要，达到 `compact_max_failures` 后返回明确错误；HTTP `queue_mode=steer` / `POST /steer` 在空闲时启动轮次而非保存一条孤立 steer；`/queue` 无参数改为打开 picker；`/context` 不再使用字节 / 4 估算。P1（M4 流式工具、M5 Hook 生命周期、M6 共享 SessionService / ACP 补齐、M7 控制器重构与键位表、M8 批量委派）与 P2 尚未实施；M7a 控制器提取未随 P0 完成，后续在 P1 单独进行。
+
 ## C07 交互与平台（2026-12-16）
 
 - [x] ACP 图片能力协商。`initialize` 声明 `promptCapabilities.image=true`，`session/prompt` 解析 `text` 与 `image` 内容块（`mimeType`/`mime_type`）并传入 `RunTurn`；校验 `image/*`、base64、最多 4 张与解码后 20 MiB 总上限，拒绝 audio/resource 等未知块；错误信息不回显 base64。[ACP 回归](../internal/transport/acp/images_test.go)。

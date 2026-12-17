@@ -7,6 +7,7 @@ import (
 	"uuid"
 
 	"github.com/zhimoe/mote/internal/protocol"
+	"github.com/zhimoe/mote/internal/store"
 )
 
 // Fork creates a new session branched from sessionID at atMsgID (or current head if empty).
@@ -49,6 +50,7 @@ func (e *Engine) Fork(ctx context.Context, sessionID, atMsgID, title string) (pr
 		}
 	}
 	var parentID string
+	idMap := make(map[string]string, len(msgs))
 	for _, m := range msgs {
 		nm := m
 		nm.ID = uuid.New().String()
@@ -57,7 +59,11 @@ func (e *Engine) Fork(ctx context.Context, sessionID, atMsgID, title string) (pr
 		if err := e.store.AppendMessage(ctx, nm); err != nil {
 			return protocol.Session{}, err
 		}
+		idMap[m.ID] = nm.ID
 		parentID = nm.ID
+	}
+	if rs, ok := e.store.(store.ContextReplacementStore); ok && len(idMap) > 0 {
+		_ = rs.CopyContextReplacements(ctx, sessionID, forked.ID, idMap)
 	}
 	forked.HeadEventID = parentID
 	e.mu.RLock()
