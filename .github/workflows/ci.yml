@@ -105,7 +105,18 @@ jobs:
       - name: Run Python SDK tests
         run: |
           go build -o "${RUNNER_TEMP}/mote" ./cmd/mote
+          python3 -m pip install 'httpx>=0.27,<1'
           MOTE_TEST_BIN="${RUNNER_TEMP}/mote" PYTHONPATH=sdk/python python3 -m unittest discover -s sdk/python/tests -v
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: sdk/typescript/package-lock.json
+      - name: Run TypeScript SDK tests
+        run: |
+          cd sdk/typescript
+          npm ci --no-audit --no-fund
+          MOTE_TEST_BIN="${RUNNER_TEMP}/mote" npm test
 
   office:
     runs-on: ubuntu-latest

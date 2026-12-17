@@ -7,7 +7,7 @@
 | 层 | 位置 | 职责 |
 |---|---|---|
 | 入口 | cmd/mote、cmd/mote-server、internal/cli、internal/transport | TUI、headless、ACP、JSON-RPC、HTTP、SSE、同源 WebSocket 和嵌入式 Web Terminal |
-| 嵌入 | pkg/mote、sdk/python | Go SDK、Python 同步与异步 HTTP 客户端、子进程 RPC 客户端 |
+| 嵌入 | pkg/mote、sdk/python、sdk/typescript | Go SDK；Python 同步/异步 HTTP、子进程 RPC 与网关客户端；TypeScript HTTP/SSE、JSON-RPC 与网关客户端 |
 | 组装 | internal/core/runtime | 解析配置、装配工具和扩展、管理模型与子 Agent |
 | 执行 | internal/core/engine、internal/llm | 多步调用、策略判断、审批、上下文、追踪与回退 |
 | 能力 | internal/tools、internal/mcp、internal/plugins、internal/skills | 本地工具、远程工具、MoeJS 扩展、按需技能 |
@@ -21,6 +21,24 @@
 ```
 
 [Web 接口与部署说明](web-api.md#会话与轮次)列出了查询、取消及重连契约。异步请求使用 wait=false。重启后可查已保存的状态，未写入终态的任务显示 interrupted。实时 `audit` 事件目前由 JSON-RPC 推送；HTTP/Web 通过 `GET /api/v1/audit` 查询审计记录。
+
+## 分层与依赖规则
+
+依赖只向下流动，并由 [架构导入测试](../internal/architecture/dependencies_test.go) 在 `go test ./...` 中守护。新增包或依赖需要显式更新策略，而不是绕过边界。
+
+| 层级 | 包 | 允许依赖与约束 |
+|---|---|---|
+| Provider | `internal/llm` | 仅 `internal/config`、`internal/protocol`。不认识引擎、工具、存储或任何传输面。 |
+| 协议与配置 | `internal/protocol`、`internal/config` | 叶子包，不导入其他内部包。 |
+| 执行引擎 | `internal/core/engine` | `config`、`llm`、`protocol`、`security`、`store`、`tools`、`workspace`（及 `plugins` 契约）；不得导入 `core/runtime`、具体工具子包、transport 或 CLI。 |
+| 组装运行时 | `internal/core/runtime` | 负责装配引擎、工具、MCP、插件与技能；不得导入 `internal/transport`、`internal/cli`、`cmd` 或 `platform`。 |
+| 能力叶子 | `internal/tools`、`internal/tools/*`、`internal/mcp`、`internal/plugins`、`internal/skills` | 只依赖更低层库；`internal/tools/*` 不得导入 `internal/core`、`internal/transport`、`internal/cli`、`internal/mcp`、`internal/plugins`、`platform`、`pkg` 或 `cmd`。 |
+| 传输面 | `internal/transport/{tui,headless,acp,rpc,httpapi}` | 每个入口有显式允许列表；传输互为平级，不得互相导入，也不得导入 `internal/cli`。TUI 通过运行时与共享库访问能力，不再直接引用 `internal/tools/coding`。 |
+| 组合根 | `internal/cli`、`cmd/mote*` | `internal/cli` 是编码 CLI 唯一组合根，组装传输层与运行时；只有 `cmd/mote` 与 `cmd/mote-server` 可以导入它。 |
+| 公开 SDK | `pkg/mote` | 只依赖 `core/engine`、`core/runtime`、`llm`、`mcp`、`protocol`、`tools`；不得被内部包导入。 |
+| 独立控制面 | `platform/gateway`、`cmd/mote-gateway` | 多租户网关与内核分离，不导入 `internal/core`、`internal/transport`、`internal/cli` 或工具包；只允许共享 `internal/protocol`。 |
+
+Python 与 TypeScript SDK 位于仓库的 `sdk/` 目录，通过公开的 HTTP / SSE、JSON-RPC 与网关协议接入，不链接 Go 内部实现；跨客户端契约测试覆盖轮次、审批、提问、队列、文件、错误与重连语义。
 
 ## 一轮请求如何执行
 
@@ -44,7 +62,7 @@
 
 ## 验证范围
 
-[本地 SDK 回归](../sdk/python/tests/test_http.py)验证并发轮次、审批、取消、文件上传及重启下载。[引擎回归](../internal/core/engine/engine_test.go)以确定性模型连续执行 30 次工具调用，跨多次压缩验证任务、调用 ID 和结果。[工作树测试](../internal/core/runtime/worktree_test.go)覆盖父目录未提交修改与并行合并冲突。[网关回归](../platform/gateway/gateway_test.go)用假 worker 覆盖跨租户/跨账号拒绝、RBAC、配额、SSE/审批与签名对象流程；[运行器测试](../platform/gateway/runner_test.go)验证容器隔离参数与快照命令。真实容器的端到端、出口网络策略、对象存储后端与压力测试仍待验收。
+[Python SDK 回归](../sdk/python/tests/test_http.py)与 [网关客户端回归](../sdk/python/tests/test_gateway.py)验证并发轮次、审批、提问、队列、取消、文件上传、重启下载与签名对象流程；[TypeScript SDK 回归](../sdk/typescript/test/http.test.ts)覆盖 HTTP/SSE、RPC、网关与 SSE 解析；[架构导入测试](../internal/architecture/dependencies_test.go)校验 Provider、Runtime、能力、传输面、CLI 与独立控制面的依赖边界。[引擎回归](../internal/core/engine/engine_test.go)以确定性模型连续执行 30 次工具调用，跨多次压缩验证任务、调用 ID 和结果。[工作树测试](../internal/core/runtime/worktree_test.go)覆盖父目录未提交修改与并行合并冲突。[网关回归](../platform/gateway/gateway_test.go)用假 worker 覆盖跨租户/跨账号拒绝、RBAC、配额、SSE/审批与签名对象流程；[运行器测试](../platform/gateway/runner_test.go)验证容器隔离参数与快照命令。真实容器的端到端、出口网络策略、对象存储后端与压力测试仍待验收。
 
 ## 开发约定
 

@@ -12,3 +12,7 @@
 __pycache__/
 .mypy_cache/
 *.py[cod]
+
+node_modules/
+sdk/typescript/dist/
+sdk/typescript/dist-test/

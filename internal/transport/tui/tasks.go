@@ -9,7 +9,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/zhimoe/mote/internal/protocol"
 	"github.com/zhimoe/mote/internal/security"
-	"github.com/zhimoe/mote/internal/tools/coding"
 )
 
 func (m *model) cmdTasks(arg string) {
@@ -133,11 +132,32 @@ func (m *model) executeTaskCommand(command string, tty bool) tea.Cmd {
 	return m.showToast(strings.TrimSpace(out), false)
 }
 
-func (m *model) taskJobs() []coding.JobInfo {
+// taskJob keeps the TUI independent of the coding tool package: the
+// transport consumes runtime shell snapshots through a local view type.
+type taskJob struct {
+	ID         string
+	Command    string
+	Status     string
+	StartedAt  time.Time
+	FinishedAt time.Time
+}
+
+func (m *model) taskJobs() []taskJob {
 	if m.rt.Shells == nil {
 		return nil
 	}
-	return m.rt.Shells.ListJobs(m.sessionID)
+	raw := m.rt.Shells.ListJobs(m.sessionID)
+	jobs := make([]taskJob, len(raw))
+	for i, job := range raw {
+		jobs[i] = taskJob{
+			ID:         job.ID,
+			Command:    job.Command,
+			Status:     job.Status,
+			StartedAt:  job.StartedAt,
+			FinishedAt: job.FinishedAt,
+		}
+	}
+	return jobs
 }
 
 func (m *model) redact(text string) string {

@@ -16,7 +16,7 @@ Usage: scripts/release.sh <version> [options]
 
 Options:
   --notes-file FILE  Use FILE as the GitHub release notes
-  --skip-tests       Skip Go and Python SDK tests before publishing
+  --skip-tests       Skip Go, Python, and TypeScript SDK tests before publishing
   --dry-run          Validate the release plan without changing or pushing anything
   -h, --help         Show this help
 
@@ -83,8 +83,8 @@ COMMITTED_BUMP=0
 cleanup() {
   status=$?
   if [ "$status" -ne 0 ] && [ "$APPLIED_BUMP" -eq 1 ] && [ "$COMMITTED_BUMP" -eq 0 ]; then
-    git reset -q -- internal/version/version.go sdk/python/pyproject.toml sdk/python/mote_sdk/__init__.py 2>/dev/null || true
-    git checkout -- internal/version/version.go sdk/python/pyproject.toml sdk/python/mote_sdk/__init__.py 2>/dev/null || true
+    git reset -q -- internal/version/version.go sdk/python/pyproject.toml sdk/python/mote_sdk/__init__.py sdk/typescript/package.json sdk/typescript/package-lock.json 2>/dev/null || true
+    git checkout -- internal/version/version.go sdk/python/pyproject.toml sdk/python/mote_sdk/__init__.py sdk/typescript/package.json sdk/typescript/package-lock.json 2>/dev/null || true
   fi
   if [ -n "$TMP_DIR" ]; then
     rm -rf "$TMP_DIR"
@@ -93,7 +93,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT HUP TERM
 
-for cmd in go git gh perl; do
+for cmd in go git gh perl node npm; do
   command -v "$cmd" >/dev/null 2>&1 || die "required command not found: $cmd"
 done
 if [ "$SKIP_TESTS" -eq 0 ]; then
@@ -130,9 +130,10 @@ fi
 version_go=$(sed -n 's/^const Version = "\([^"]*\)"$/\1/p' internal/version/version.go)
 version_pyproject=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' sdk/python/pyproject.toml)
 version_sdk=$(sed -n 's/^__version__ = "\([^"]*\)"$/\1/p' sdk/python/mote_sdk/__init__.py)
+version_ts=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("sdk/typescript/package.json","utf8")).version)')
 
 NEED_BUMP=0
-if [ "$version_go" != "$VERSION" ] || [ "$version_pyproject" != "$VERSION" ] || [ "$version_sdk" != "$VERSION" ]; then
+if [ "$version_go" != "$VERSION" ] || [ "$version_pyproject" != "$VERSION" ] || [ "$version_sdk" != "$VERSION" ] || [ "$version_ts" != "$VERSION" ]; then
   NEED_BUMP=1
 fi
 
@@ -143,12 +144,14 @@ if [ "$DRY_RUN" -eq 1 ]; then
     echo "    internal/version/version.go ($version_go)"
     echo "    sdk/python/pyproject.toml ($version_pyproject)"
     echo "    sdk/python/mote_sdk/__init__.py ($version_sdk)"
+    echo "    sdk/typescript/package.json ($version_ts)"
+    echo "    sdk/typescript/package-lock.json"
     echo "  would commit: chore(release): bump version to $VERSION"
   else
     echo "  version files already set to $VERSION"
   fi
   if [ "$SKIP_TESTS" -eq 0 ]; then
-    echo "  would run Go tests and Python SDK tests"
+    echo "  would run Go tests and Python and TypeScript SDK tests"
   fi
   echo "  would build:"
   echo "    dist/mote-darwin-arm64"
@@ -165,12 +168,27 @@ if [ "$NEED_BUMP" -eq 1 ]; then
   VERSION="$VERSION" perl -pi -e 's/^const Version = "[^"]*"/const Version = "$ENV{VERSION}"/' internal/version/version.go
   VERSION="$VERSION" perl -pi -e 's/^version = "[^"]*"/version = "$ENV{VERSION}"/' sdk/python/pyproject.toml
   VERSION="$VERSION" perl -pi -e 's/^__version__ = "[^"]*"/__version__ = "$ENV{VERSION}"/' sdk/python/mote_sdk/__init__.py
+  VERSION="$VERSION" node -e '
+    const fs = require("fs");
+    const v = process.env.VERSION;
+    const pkgPath = "sdk/typescript/package.json";
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+    pkg.version = v;
+    fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
+    const lockPath = "sdk/typescript/package-lock.json";
+    const lock = JSON.parse(fs.readFileSync(lockPath, "utf8"));
+    lock.version = v;
+    if (lock.packages && lock.packages[""]) lock.packages[""].version = v;
+    fs.writeFileSync(lockPath, JSON.stringify(lock, null, 2) + "\n");
+  '
   APPLIED_BUMP=1
 
   for pair in \
     "internal/version/version.go:$(sed -n 's/^const Version = "\([^"]*\)"$/\1/p' internal/version/version.go)" \
     "sdk/python/pyproject.toml:$(sed -n 's/^version = "\([^"]*\)"$/\1/p' sdk/python/pyproject.toml)" \
-    "sdk/python/mote_sdk/__init__.py:$(sed -n 's/^__version__ = "\([^"]*\)"$/\1/p' sdk/python/mote_sdk/__init__.py)"; do
+    "sdk/python/mote_sdk/__init__.py:$(sed -n 's/^__version__ = "\([^"]*\)"$/\1/p' sdk/python/mote_sdk/__init__.py)" \
+    "sdk/typescript/package.json:$(node -e 'console.log(JSON.parse(require("fs").readFileSync("sdk/typescript/package.json","utf8")).version)')" \
+    "sdk/typescript/package-lock.json:$(node -e 'const l=JSON.parse(require("fs").readFileSync("sdk/typescript/package-lock.json","utf8")); console.log(l.packages && l.packages[""] ? l.packages[""].version : "")')"; do
     [ "${pair#*:}" = "$VERSION" ] || die "failed to update version in ${pair%%:*}"
   done
 fi
@@ -184,6 +202,9 @@ if [ "$SKIP_TESTS" -eq 0 ]; then
   go build -o "$TMP_DIR/mote" ./cmd/mote
   MOTE_TEST_BIN="$TMP_DIR/mote" PYTHONPATH="$ROOT/sdk/python" \
     python3 -m unittest discover -s "$ROOT/sdk/python/tests" -q
+
+  echo "==> Running TypeScript SDK tests"
+  (cd "$ROOT/sdk/typescript" && npm ci --no-audit --no-fund >/dev/null && MOTE_TEST_BIN="$TMP_DIR/mote" npm test)
 fi
 
 echo "==> Building release binaries"
@@ -214,7 +235,7 @@ build windows amd64 mote-windows-amd64.exe
 
 if [ "$NEED_BUMP" -eq 1 ]; then
   echo "==> Committing version bump"
-  git add internal/version/version.go sdk/python/pyproject.toml sdk/python/mote_sdk/__init__.py
+  git add internal/version/version.go sdk/python/pyproject.toml sdk/python/mote_sdk/__init__.py sdk/typescript/package.json sdk/typescript/package-lock.json
   git commit -m "chore(release): bump version to $VERSION"
   COMMITTED_BUMP=1
 fi

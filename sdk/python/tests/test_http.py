@@ -27,7 +27,7 @@ def serve(home):
                MOTE_SERVE_TOKEN=token)
     env["DEEPSEEK_API_KEY"] = "local-fixture"
     args = [os.environ.get("MOTE_TEST_BIN", "mote"), "serve", "--port", str(port),
-            "--workspace", home, "--files", "--approval", "ask",
+            "--workspace", home, "--files",
             "--provider", "deepseek", "--model", "deepseek-flash"]
     args.append("--no-mcp")
     client = MoteHTTPClient(f"http://127.0.0.1:{port}", token)
@@ -108,13 +108,38 @@ class Model(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
-        last = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["messages"][-1]
-        if last["content"] == "fail":
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        messages = request.get("messages") or []
+        last = messages[-1]
+        content = last.get("content") or ""
+        calls_ask = any(
+            isinstance(m.get("tool_calls"), list)
+            and any(c.get("function", {}).get("name") == "ask_question" for c in m["tool_calls"])
+            for m in messages
+        )
+        calls_search = any(
+            isinstance(m.get("tool_calls"), list)
+            and any(c.get("function", {}).get("name") == "tool_search" for c in m["tool_calls"])
+            for m in messages
+        )
+        if last.get("role") == "user" and content == "fail":
             self.send_error(400)
             return
         delta = {"content": "ok"}
         reason = "stop"
-        if last["content"] == "write":
+        if calls_ask and last.get("role") == "tool":
+            delta = {"content": "answered"}
+        elif last.get("role") == "tool" and calls_search and not calls_ask:
+            reason = "tool_calls"
+            delta = {"tool_calls": [{"index": 0, "id": "call_ask", "type": "function",
+                      "function": {"name": "ask_question", "arguments": json.dumps(
+                          {"question": "Pick a color", "options": ["red", "blue"]})}}]}
+        elif last.get("role") == "user" and content == "ask":
+            reason = "tool_calls"
+            delta = {"tool_calls": [{"index": 0, "id": "call_search", "type": "function",
+                      "function": {"name": "tool_search", "arguments": json.dumps(
+                          {"query": "ask_question"})}}]}
+        elif last.get("role") == "user" and content == "write":
             reason = "tool_calls"
             delta = {"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
                       "function": {"name": "write_file", "arguments": json.dumps(
@@ -130,7 +155,10 @@ class Model(BaseHTTPRequestHandler):
 def fixture(home):
     with ThreadingHTTPServer(("127.0.0.1", 0), Model) as server:
         url = f"http://127.0.0.1:{server.server_port}"
-        Path(home, "config.json").write_text(json.dumps({"profiles": {"deepseek": {"base_url": url}}}))
+        Path(home, "config.json").write_text(json.dumps({
+            "profiles": {"deepseek": {"base_url": url}},
+            "permissions": {"mode": "auto", "ask": ["write_file"]},
+        }))
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
         try:
@@ -180,3 +208,159 @@ class TestAsyncHTTP(unittest.IsolatedAsyncioTestCase):
                             break
                 self.assertEqual((await api.run_status(sid, tid))["status"], "finished")
                 self.assertFalse(Path(home, "out.txt").exists())
+
+    async def test_async_run_streams_and_approves(self):
+        from importlib.util import find_spec
+        from mote_sdk import AsyncMoteHTTPClient
+
+        if not find_spec("httpx"):
+            self.skipTest("install mote-sdk[async]")
+        with tempfile.TemporaryDirectory() as home, fixture(home), serve(home) as sync:
+            async with AsyncMoteHTTPClient(sync.base_url, sync.bearer_token) as api:
+                sid = (await api.create_session("async"))["id"]
+                seen = []
+
+                async def on_event(event):
+                    seen.append(event["type"])
+
+                result = await api.run(
+                    sid, "write", on_approval=lambda req: True, on_event=on_event
+                )
+                self.assertEqual(result.text, "ok")
+                self.assertIn("done", seen)
+                self.assertEqual(Path(home, "out.txt").read_text(), "ok")
+                caps = await api.capabilities()
+                self.assertEqual(caps["name"], "mote")
+                self.assertIn("streaming", caps["features"])
+                self.assertTrue(await api.readyz())
+                self.assertEqual((await api.models(sid))["active"]["model"], "deepseek-flash")
+                self.assertEqual((await api.rename_session(sid, "renamed"))["title"], "renamed")
+                self.assertTrue((await api.export_session(sid))["content"])
+                await api.delete_session(sid)
+
+
+class TestStreaming(unittest.TestCase):
+    def test_run_text_and_host_endpoints(self):
+        with tempfile.TemporaryDirectory() as home, fixture(home), serve(home) as api:
+            sid = api.create_session("stream")["id"]
+            seen = []
+            result = api.run(sid, "hello", on_event=seen.append)
+            self.assertEqual(result.text, "ok")
+            self.assertEqual(result.stop_reason, "stop")
+            self.assertTrue(result.ok)
+            self.assertEqual(result.session_id, sid)
+            types = [event["type"] for event in result.events]
+            self.assertIn("turn_start", types)
+            self.assertIn("text_delta", types)
+            self.assertIn("done", types)
+            self.assertTrue(result.trace)
+            self.assertEqual(result.trace["turn_id"], result.turn_id)
+
+            caps = api.capabilities()
+            self.assertEqual(caps["name"], "mote")
+            self.assertIn("streaming", caps["features"])
+            self.assertEqual(api.models(sid)["active"]["model"], "deepseek-flash")
+            self.assertTrue(api.readyz())
+            self.assertEqual(api.health()["status"], "ok")
+            self.assertTrue(isinstance(api.skills(), list))
+            self.assertTrue(isinstance(api.mcp_status(), list))
+            self.assertTrue(isinstance(api.plugins(), list))
+            self.assertTrue(isinstance(api.doctor(), dict))
+            self.assertTrue(isinstance(api.reload(), dict))
+
+            self.assertEqual(api.rename_session(sid, "renamed")["title"], "renamed")
+            self.assertTrue(api.messages(sid)["messages"])
+            self.assertTrue(api.traces(sid))
+            self.assertGreaterEqual(api.usage(sid)["turns"], 1)
+            self.assertIn("hello", api.export_session(sid)["content"])
+            hits = api.search_sessions("hello")
+            self.assertTrue(any(hit["session_id"] == sid for hit in hits))
+            self.assertTrue(any(s["id"] == sid for s in api.list_sessions()))
+            self.assertTrue(isinstance(api.list_agents(sid), list))
+            self.assertTrue(isinstance(api.changes(sid), list))
+            self.assertTrue(isinstance(api.diff(sid), dict))
+            api.delete_session(sid)
+            self.assertFalse(any(s["id"] == sid for s in api.list_sessions()))
+
+    def test_run_approval_deny_and_ask_callbacks(self):
+        with tempfile.TemporaryDirectory() as home, fixture(home), serve(home) as api:
+            sid = api.create_session("allow")["id"]
+            captured = {}
+
+            def approve(req):
+                captured.update(req)
+                return {"approved": True, "always_allow": False, "reason": "ok"}
+
+            result = api.run(sid, "write", on_approval=approve)
+            self.assertEqual(captured.get("tool_name"), "write_file")
+            self.assertEqual(captured.get("risk_level"), "write")
+            self.assertEqual(captured.get("session_id"), sid)
+            self.assertEqual(result.text, "ok")
+            call = next(c for c in result.tool_calls if c["tool_name"] == "write_file")
+            self.assertFalse(call.get("is_error"))
+            self.assertEqual(Path(home, "out.txt").read_text(), "ok")
+
+            os.remove(Path(home, "out.txt"))
+            denied = api.create_session("deny")["id"]
+            denied_result = api.run(denied, "write", on_approval=lambda req: False)
+            denied_call = next(c for c in denied_result.tool_calls if c["tool_name"] == "write_file")
+            self.assertTrue(denied_call.get("is_error"))
+            self.assertFalse(Path(home, "out.txt").exists())
+
+            asked = api.create_session("ask")["id"]
+            question = {}
+
+            def answer(req):
+                question.update(req)
+                return "blue"
+
+            ask_result = api.run(asked, "ask", on_ask=answer)
+            self.assertEqual(question.get("question"), "Pick a color")
+            self.assertEqual(question.get("options"), ["red", "blue"])
+            self.assertEqual(ask_result.text, "answered")
+
+    def test_stream_events_reconnect_uses_last_event_id(self):
+        import http.server
+        headers_seen = []
+        connections = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                headers_seen.append(self.headers.get("Last-Event-ID"))
+                connections.append(self.path)
+                seq = len(connections)
+                event = {
+                    "seq": seq,
+                    "session_id": "s1",
+                    "timestamp": "2026-12-16T00:00:00Z",
+                    "type": "text_delta" if seq == 1 else "done",
+                    "payload": {"text": "a"} if seq == 1 else {"stop_reason": "stop"},
+                }
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(
+                    f"id: {seq}\nevent: {event['type']}\ndata: {json.dumps(event)}\n\n".encode()
+                )
+                self.wfile.flush()
+
+        with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                api = MoteHTTPClient(f"http://127.0.0.1:{server.server_port}", "secret")
+                events = []
+                for event in api.stream_events(
+                    "s1", "0", reconnect=True, max_attempts=2, base_delay=0.01, max_delay=0.02
+                ):
+                    events.append(event)
+                    if event["type"] == "done":
+                        break
+                self.assertEqual([e["seq"] for e in events], [1, 2])
+                self.assertEqual(headers_seen, ["0", "1"])
+            finally:
+                server.shutdown()
+                thread.join()

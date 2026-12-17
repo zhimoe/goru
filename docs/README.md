@@ -14,7 +14,7 @@
 | 为多个租户部署独立网关、对象存储和容器 worker | [多租户网关](gateway.md) |
 | 排查服务不可用或请求延迟 | [探针](web-api.md#文件容量与服务探针) · [指标与请求关联](web-api.md#运行指标与请求关联) |
 | 分析 PDF 或表格、生成报告 | [只读分析示例](../examples/office/analysis.md) · [CSV 月结报告](web-api.md#文件与月结报告) |
-| 在应用中嵌入 Mote | [Go 与 Python SDK](sdk.md) |
+| 在应用中嵌入 Mote | [Go、Python 与 TypeScript SDK](sdk.md) |
 | 开发扩展或组合工具 | [JS/TS 插件](plugins.md) · [Codemode](codemode.md) |
 
 ## 设计与进度

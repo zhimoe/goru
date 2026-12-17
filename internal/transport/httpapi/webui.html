@@ -1,95 +1,432 @@
-<!DOCTYPE html>
-<html lang="en">
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Mote Web Terminal</title>
+<title>Mote Web Terminal · MOTE // WEB TERMINAL</title>
 <style>
   :root {
-    --bg: #0c0f14; --panel: #131822; --border: #232c3d; --fg: #e2e8f0;
-    --muted: #7b8aa3; --accent: #38bdf8; --green: #34d399; --amber: #fbbf24; --red: #f87171;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --font-sans: "Inter", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI",
+      "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+    --font-mono: "JetBrains Mono", "SFMono-Regular", ui-monospace, Menlo, Consolas, monospace;
+  }
+  html[data-theme="light"] {
+    color-scheme: light;
+    --bg: #fbf9f6; --bg-elevated: #ffffff; --bg-soft: #f1ede6; --bg-tint: #f6f3ee;
+    --ink: #1c1917; --ink-soft: #44403c; --muted: #78716c; --line: #e7e1d8; --line-strong: #d5cdc1;
+    --accent: #d92d20; --accent-strong: #b42318; --accent-soft: #fdf0ee; --accent-ring: rgba(217,45,32,.18);
+    --green: #188038; --amber: #b45309; --red: #c92a2a; --code-bg: #f7f4f0; --code-border: #e6dfd6;
+    --shadow-sm: 0 1px 2px rgba(28,25,23,.06);
+    --shadow-md: 0 14px 34px -18px rgba(28,25,23,.25), 0 2px 8px rgba(28,25,23,.05);
+  }
+  html[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #0e0d0c; --bg-elevated: #181615; --bg-soft: #211d1a; --bg-tint: #141211;
+    --ink: #f5f2ed; --ink-soft: #d5cfc6; --muted: #a39b91; --line: #2a2522; --line-strong: #3c3530;
+    --accent: #ff6154; --accent-strong: #ff8479; --accent-soft: rgba(255,97,84,.13); --accent-ring: rgba(255,97,84,.25);
+    --green: #4ac26b; --amber: #f5b942; --red: #ff6154; --code-bg: #121110; --code-border: #2a2522;
+    --shadow-sm: 0 1px 2px rgba(0,0,0,.4);
+    --shadow-md: 0 18px 40px -20px rgba(0,0,0,.7);
   }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--mono); height: 100vh; display: flex; flex-direction: column; }
-  header { display: flex; align-items: center; justify-content: space-between; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border); font-size: 13px; }
-  .brand { font-weight: 700; color: var(--accent); letter-spacing: 0.5px; }
-  .pill { background: #1e293b; border: 1px solid var(--border); padding: 3px 8px; border-radius: 4px; color: var(--fg); margin-left: 8px; cursor: pointer; font-family: var(--mono); font-size: 12px; }
-  .pill:hover { border-color: var(--accent); }
-  main { flex: 1; display: flex; overflow: hidden; }
-  aside { width: 240px; background: var(--panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; }
-  .aside-head { padding: 10px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--muted); }
-  .sess-list { flex: 1; overflow-y: auto; padding: 6px; }
-  .sess-item { padding: 8px; border-radius: 4px; cursor: pointer; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 4px; color: var(--muted); }
-  .sess-item:hover, .sess-item.active { background: #1e293b; color: var(--fg); }
-  .term-wrap { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
-  #output { flex: 1; overflow-y: auto; padding: 16px 20px; font-size: 13.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
-  #pending { max-height: 40%; overflow-y: auto; padding: 0 20px; }
-  .msg-user { color: var(--accent); margin: 12px 0 6px; font-weight: 600; }
-  .msg-think { color: var(--muted); border-left: 2px solid #334155; padding-left: 10px; margin: 6px 0; font-style: italic; }
-  .msg-asst { color: var(--fg); margin: 6px 0 12px; }
-  .tool-card { background: #111827; border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px; margin: 8px 0; font-size: 12px; }
-  .tool-head { color: var(--amber); font-weight: 600; }
-  .tool-res { color: var(--muted); margin-top: 4px; max-height: 180px; overflow-y: auto; }
-  .approval-card { background: #1f1722; border: 1px solid var(--amber); border-radius: 6px; padding: 12px; margin: 10px 0; }
-  .approval-diff { background: #0b0f17; padding: 8px; border-radius: 4px; overflow-x: auto; font-size: 12px; margin: 8px 0; color: #cbd5e1; }
-  .ask-answer { margin: 8px 6px 0 0; padding: 6px; font: inherit; }
-  .btn { border: none; padding: 6px 12px; border-radius: 4px; cursor: pointer; font-family: var(--mono); font-size: 12px; margin-right: 6px; font-weight: 600; }
-  .btn-ok { background: var(--green); color: #052e16; }
-  .btn-always { background: var(--accent); color: #082f49; }
-  .btn-no { background: var(--red); color: #450a0a; }
-  .composer { display: flex; gap: 8px; padding: 12px 16px; background: var(--panel); border-top: 1px solid var(--border); align-items: center; }
-  .prompt-sym { color: var(--green); font-weight: 700; }
-  #input { flex: 1; background: #0c0f14; color: var(--fg); border: 1px solid var(--border); border-radius: 4px; padding: 10px; font-family: var(--mono); font-size: 13.5px; outline: none; }
-  #input:focus { border-color: var(--accent); }
-  .status { font-size: 11px; color: var(--muted); padding: 4px 16px; background: #090c10; border-top: 1px solid var(--border); display: flex; justify-content: space-between; }
-  #files { width: clamp(205px, 25vw, 360px); border-left: 1px solid var(--border); padding: 16px; background: var(--panel); overflow: auto; }
-  #files h2 { margin: 0 0 14px; font-size: 13px; }
-  #files label { display:block; padding:16px 8px; border:1px dashed var(--muted); border-radius:8px; text-align:center; color:var(--accent); cursor:pointer; }
-  .file { margin-top: 14px; overflow-wrap: anywhere; font-size:12px; }
-  .file button { margin-top:6px; }
-  #preview { white-space:pre-wrap; overflow-wrap:anywhere; max-height:45vh; overflow:auto; font-size:12px; }
-  .term-wrap { min-width:0; }
-  @media (max-width:760px) { main {flex-wrap:wrap} aside {width:110px} #files {width:100%;height:30%} main:has(#files:not([hidden])) .term-wrap {height:70%} }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font-family: var(--font-sans); font-size: 14px; line-height: 1.55;
+    -webkit-font-smoothing: antialiased; overflow: hidden;
+  }
+  button, input { font-family: inherit; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  ::selection { background: var(--accent); color: #fff; }
+
+  .app { display: flex; height: 100vh; min-height: 0; }
+
+  /* Sidebar */
+  .sidebar {
+    width: 264px; flex: none; display: flex; flex-direction: column; gap: 12px;
+    padding: 16px 14px; background: var(--bg-tint); border-right: 1px solid var(--line);
+    min-height: 0; z-index: 45;
+  }
+  .side-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .brand-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .brand-mark {
+    width: 34px; height: 34px; border-radius: 11px; flex: none;
+    background: linear-gradient(145deg, #ff6b5e, #c21f16);
+    display: inline-flex; align-items: center; justify-content: center;
+    box-shadow: 0 8px 18px -8px rgba(217,45,32,.65);
+  }
+  .brand-mark svg { width: 20px; height: 20px; }
+  .brand-name { font-weight: 800; font-size: 18px; letter-spacing: -0.02em; line-height: 1.15; }
+  .brand-sub {
+    font-family: var(--font-mono); font-size: 9px; font-weight: 600; letter-spacing: 0.11em;
+    color: var(--muted); white-space: nowrap;
+  }
+  .icon-btn.side-close { display: none; }
+  .new-task {
+    display: flex; align-items: center; justify-content: center; gap: 7px;
+    padding: 10px 14px; border-radius: 12px; border: 0; cursor: pointer;
+    background: var(--accent); color: #fff; font-size: 13.5px; font-weight: 650;
+    box-shadow: 0 10px 20px -12px rgba(217,45,32,.65);
+    transition: background .15s ease, transform .15s ease;
+  }
+  .new-task:hover { background: var(--accent-strong); transform: translateY(-1px); }
+  .side-label {
+    font-size: 10.5px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase;
+    color: var(--muted); padding: 4px 6px 0;
+  }
+  .sess-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; min-height: 0; padding: 2px; }
+  .sess-item {
+    display: flex; flex-direction: column; gap: 2px; text-align: left; cursor: pointer;
+    padding: 9px 11px; border-radius: 11px; border: 1px solid transparent;
+    background: transparent; color: var(--ink-soft); width: 100%;
+    transition: background .14s ease, border-color .14s ease, box-shadow .14s ease;
+  }
+  .sess-item:hover { background: var(--bg-soft); }
+  .sess-item.active {
+    background: var(--bg-elevated); border-color: var(--line); box-shadow: var(--shadow-sm);
+    box-shadow: inset 2px 0 0 var(--accent), var(--shadow-sm);
+  }
+  .sess-title {
+    font-size: 13.5px; font-weight: 600; color: var(--ink);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .sess-item.active .sess-title { color: var(--accent); }
+  .sess-meta {
+    font-family: var(--font-mono); font-size: 10.5px; color: var(--muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .side-foot {
+    border-top: 1px solid var(--line); padding-top: 10px; font-size: 11px; color: var(--muted);
+    display: flex; flex-direction: column; gap: 5px;
+  }
+  .conn-row { display: flex; align-items: center; gap: 7px; }
+  .conn-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: none; }
+  .conn-dot.on { background: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 22%, transparent); }
+  .conn-dot.off { background: var(--red); }
+  .side-meta { font-family: var(--font-mono); font-size: 10px; line-height: 1.5; word-break: break-word; }
+
+  /* Main */
+  .main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
+  .topbar {
+    height: 58px; flex: none; display: flex; align-items: center; gap: 10px;
+    padding: 0 18px; border-bottom: 1px solid var(--line); background: var(--bg);
+  }
+  .topbar-title { display: flex; align-items: center; gap: 8px; min-width: 0; font-weight: 650; font-size: 14.5px; }
+  .title-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; }
+  .title-id { font-family: var(--font-mono); font-size: 10.5px; font-weight: 500; color: var(--muted); }
+  .topbar-actions { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+  .pill-btn {
+    padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line);
+    background: var(--bg-elevated); color: var(--ink-soft); font-size: 12.5px; font-weight: 550;
+    cursor: pointer; transition: border-color .14s ease, color .14s ease, background .14s ease;
+    white-space: nowrap;
+  }
+  .pill-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .icon-btn {
+    width: 34px; height: 34px; border-radius: 999px; border: 1px solid var(--line);
+    background: var(--bg-elevated); color: var(--ink-soft); cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; font-size: 15px;
+    transition: border-color .14s ease, color .14s ease;
+  }
+  .icon-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .icon-btn.mobile-only { display: none; }
+
+  .workspace { flex: 1; display: flex; min-height: 0; min-width: 0; }
+  .chat { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; }
+  .output {
+    flex: 1; min-height: 0; overflow-y: auto; padding: 26px max(20px, calc((100% - 880px) / 2));
+    display: flex; flex-direction: column; gap: 12px; scroll-behavior: smooth;
+  }
+  .output:empty::before {
+    content: "描述你想构建、修复或调查的内容。\A 例如：检查当前项目结构并总结风险。";
+    white-space: pre-wrap; display: block; margin: 12vh auto 0; max-width: 460px; text-align: center;
+    color: var(--muted); font-size: 15px; line-height: 1.8;
+  }
+  .output:empty { justify-content: flex-start; }
+
+  .msg-user {
+    align-self: flex-end; max-width: min(78%, 640px); white-space: pre-wrap; word-break: break-word;
+    background: var(--accent); color: #fff; padding: 10px 14px; border-radius: 16px 16px 5px 16px;
+    font-size: 14px; line-height: 1.6; box-shadow: 0 10px 22px -14px rgba(217,45,32,.6);
+  }
+  html[data-theme="dark"] .msg-user { background: linear-gradient(135deg, #ff6154, #d92d20); }
+  .msg-asst {
+    white-space: pre-wrap; word-break: break-word; color: var(--ink); font-size: 15px; line-height: 1.78;
+    padding: 2px;
+  }
+  .msg-think {
+    white-space: pre-wrap; word-break: break-word; color: var(--muted); font-size: 13px; line-height: 1.65;
+    border-left: 2px solid var(--line-strong); padding: 4px 12px;
+  }
+  .msg-error {
+    white-space: pre-wrap; word-break: break-word; color: var(--red); font-size: 13px; line-height: 1.65;
+    background: color-mix(in srgb, var(--red) 8%, transparent);
+    border: 1px solid color-mix(in srgb, var(--red) 30%, var(--line));
+    border-radius: 12px; padding: 10px 14px;
+  }
+  .tool-card {
+    background: var(--bg-elevated); border: 1px solid var(--line); border-left: 3px solid var(--line-strong);
+    border-radius: 12px; padding: 10px 14px; font-family: var(--font-mono); font-size: 12px;
+    line-height: 1.6; color: var(--ink-soft); white-space: pre-wrap; word-break: break-word;
+    overflow-x: auto; box-shadow: var(--shadow-sm);
+  }
+  .tool-running { border-left-color: var(--amber); }
+  .tool-done { border-left-color: var(--green); }
+  .tool-error { border-left-color: var(--red); color: var(--red); }
+
+  .pending {
+    flex: none; display: flex; flex-direction: column; gap: 10px;
+    padding: 0 max(20px, calc((100% - 880px) / 2)) 4px;
+  }
+  .pending:empty { display: none; }
+  .pending-card {
+    background: var(--bg-elevated); border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+    border-left: 3px solid var(--accent); border-radius: 16px; padding: 15px 18px;
+    box-shadow: var(--shadow-md); animation: card-in .25s ease;
+  }
+  @keyframes card-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+  .pending-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+  .pending-badge {
+    font-family: var(--font-mono); font-size: 10.5px; font-weight: 650; letter-spacing: 0.03em;
+    padding: 3px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent);
+    border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
+  }
+  .pending-badge[data-risk="read"] { background: rgba(22,163,74,.1); color: var(--green); border-color: color-mix(in srgb, var(--green) 30%, transparent); }
+  .pending-badge[data-risk="write"] { background: rgba(217,119,6,.12); color: var(--amber); border-color: color-mix(in srgb, var(--amber) 32%, transparent); }
+  .pending-badge[data-risk="exec"] { background: var(--accent-soft); color: var(--accent); }
+  .pending-title { font-weight: 650; font-size: 14px; color: var(--ink); }
+  .pending-desc { margin: 0 0 10px; color: var(--muted); font-size: 13px; line-height: 1.65; }
+  .approval-diff {
+    margin: 0; background: var(--code-bg); border: 1px solid var(--code-border); border-radius: 10px;
+    padding: 11px 13px; font-family: var(--font-mono); font-size: 12px; line-height: 1.6;
+    color: var(--ink-soft); white-space: pre; overflow: auto; max-height: 240px;
+  }
+  .pending-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .btn {
+    padding: 7px 14px; border-radius: 10px; border: 1px solid var(--line-strong);
+    background: var(--bg-elevated); color: var(--ink); font-size: 13px; font-weight: 600;
+    cursor: pointer; transition: border-color .14s ease, background .14s ease, color .14s ease, opacity .14s ease;
+  }
+  .btn:hover { border-color: var(--accent); color: var(--accent); }
+  .btn:disabled { opacity: .55; cursor: default; }
+  .btn-ok { background: var(--accent); border-color: var(--accent); color: #fff; margin-left: auto; }
+  .btn-ok:hover { background: var(--accent-strong); border-color: var(--accent-strong); color: #fff; }
+  .btn-no:hover { border-color: var(--red); color: var(--red); }
+  .btn-always:hover { border-color: var(--accent); color: var(--accent); }
+  .ask-options { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+  .ask-form { display: flex; gap: 8px; margin-top: 10px; }
+  .ask-answer {
+    flex: 1; min-width: 0; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--line-strong);
+    background: var(--bg); color: var(--ink); font-size: 13.5px;
+  }
+  .ask-answer:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+
+  .queue {
+    flex: none; display: flex; flex-direction: column; gap: 5px;
+    padding: 0 max(20px, calc((100% - 880px) / 2)) 6px;
+  }
+  .queue:empty { display: none; }
+  .queue-row {
+    display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 10px;
+    background: var(--bg-soft); border: 1px solid var(--line); font-size: 12px; color: var(--muted);
+  }
+  .queue-row span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+  .pill {
+    padding: 4px 9px; border-radius: 999px; border: 1px solid var(--line-strong);
+    background: var(--bg-elevated); color: var(--ink-soft); font-size: 11.5px; font-weight: 600;
+    cursor: pointer; transition: border-color .14s ease, color .14s ease;
+  }
+  .pill:hover { border-color: var(--accent); color: var(--accent); }
+  .pill:disabled { opacity: .55; cursor: default; }
+
+  .composer-dock {
+    flex: none; padding: 10px max(20px, calc((100% - 880px) / 2)) 12px;
+    border-top: 1px solid var(--line); background: color-mix(in srgb, var(--bg) 88%, transparent);
+    backdrop-filter: blur(10px);
+  }
+  #retry {
+    display: block; width: 100%; margin-bottom: 8px; padding: 8px 12px; border-radius: 10px;
+    border: 1px solid color-mix(in srgb, var(--amber) 40%, var(--line));
+    background: color-mix(in srgb, var(--amber) 10%, var(--bg-elevated));
+    color: var(--amber); font-size: 12.5px; font-weight: 600; cursor: pointer;
+  }
+  .composer {
+    display: flex; align-items: center; gap: 8px; padding: 7px 7px 7px 14px;
+    background: var(--bg-elevated); border: 1px solid var(--line-strong); border-radius: 18px;
+    box-shadow: var(--shadow-sm); transition: border-color .15s ease, box-shadow .15s ease;
+  }
+  .composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-ring); }
+  .prompt-glyph { color: var(--accent); font-family: var(--font-mono); font-size: 18px; font-weight: 700; }
+  #input {
+    flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--ink);
+    font-size: 14.5px; padding: 8px 0;
+  }
+  #input::placeholder { color: var(--muted); }
+  .send-btn {
+    border: 0; border-radius: 12px; padding: 9px 17px; background: var(--accent); color: #fff;
+    font-size: 13.5px; font-weight: 650; cursor: pointer; transition: background .15s ease;
+  }
+  .send-btn:hover { background: var(--accent-strong); }
+  .composer-hint { margin-top: 7px; text-align: center; font-size: 11.5px; color: var(--muted); }
+
+  .statusbar {
+    height: 32px; flex: none; display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; padding: 0 18px; border-top: 1px solid var(--line); background: var(--bg-tint);
+    font-size: 12px; color: var(--muted);
+  }
+  #statusLeft { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .status-right { display: flex; align-items: center; gap: 10px; flex: none; }
+  .status-right .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); display: inline-block; }
+  .status-right .dot.on { background: var(--green); }
+  .status-right .dot.off { background: var(--red); }
+  #statusRight { display: none; }
+
+  /* Files panel */
+  .files-panel {
+    width: 330px; flex: none; border-left: 1px solid var(--line); background: var(--bg-tint);
+    padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px;
+  }
+  .files-head { display: flex; align-items: center; justify-content: space-between; }
+  .files-head h2 { margin: 0; font-size: 14px; font-weight: 700; }
+  .dropzone {
+    display: block; padding: 16px 10px; border: 1px dashed var(--line-strong); border-radius: 12px;
+    text-align: center; color: var(--accent); font-size: 12px; cursor: pointer;
+    background: var(--bg-elevated); transition: border-color .15s ease, background .15s ease;
+  }
+  .dropzone:hover { border-color: var(--accent); background: var(--accent-soft); }
+  .dropzone span { display: block; margin-top: 4px; color: var(--muted); font-size: 10.5px; }
+  .artifacts { display: flex; flex-direction: column; gap: 8px; }
+  .file {
+    background: var(--bg-elevated); border: 1px solid var(--line); border-radius: 11px;
+    padding: 10px 11px; font-size: 12px; color: var(--ink-soft); line-height: 1.5;
+  }
+  .file-name { font-weight: 600; color: var(--ink); word-break: break-all; }
+  .file-meta { font-family: var(--font-mono); font-size: 10.5px; color: var(--muted); margin-top: 2px; }
+  .file-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .preview-head { font-size: 10.5px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
+  .preview {
+    margin: 0; min-height: 56px; max-height: 320px; overflow: auto;
+    background: var(--code-bg); border: 1px solid var(--code-border); border-radius: 10px;
+    padding: 10px 12px; font-family: var(--font-mono); font-size: 11.5px; line-height: 1.6;
+    white-space: pre-wrap; word-break: break-word; color: var(--ink-soft);
+  }
+
+  .backdrop {
+    position: fixed; inset: 0; background: rgba(15, 12, 10, .38); z-index: 44;
+    opacity: 0; pointer-events: none; transition: opacity .2s ease;
+  }
+  .backdrop.show { opacity: 1; pointer-events: auto; }
+
+  @media (max-width: 920px) {
+    .sidebar {
+      position: fixed; top: 0; left: 0; bottom: 0; transform: translateX(-102%);
+      transition: transform .22s ease; box-shadow: var(--shadow-md); background: var(--bg-tint);
+    }
+    .sidebar.open { transform: translateX(0); }
+    .icon-btn.side-close { display: inline-flex; }
+    .icon-btn.mobile-only { display: inline-flex; }
+    .files-panel {
+      position: fixed; top: 58px; right: 0; bottom: 32px; width: min(360px, 92vw);
+      z-index: 35; box-shadow: var(--shadow-md); border-left: 1px solid var(--line);
+    }
+    .topbar { padding: 0 12px; }
+    .topbar-actions .pill-btn { padding: 6px 9px; font-size: 12px; }
+  }
+  @media (max-width: 560px) {
+    .topbar-actions .pill-btn { display: none; }
+    .topbar-actions #filesToggle { display: inline-flex; }
+    .msg-user { max-width: 88%; }
+    .pending, .queue, .composer-dock, .output { padding-left: 14px; padding-right: 14px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    * { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
+  }
 </style>
+<script>(function(){try{var t=localStorage.getItem("mote-theme");document.documentElement.dataset.theme=t||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");}catch(e){document.documentElement.dataset.theme="light";}})();</script>
 </head>
 <body>
-<header>
-  <div><span class="brand">MOTE // WEB TERMINAL</span><span id="meta" style="margin-left:12px;color:var(--muted)">loading...</span></div>
-  <div>
-    <button class="pill" onclick="runSlash('/doctor')">Doctor</button>
-    <button class="pill" onclick="runSlash('/audit')">Audit</button>
-    <button class="pill" onclick="cancelTurn()">Cancel</button>
-    <button class="pill" onclick="newSession()">+ New Session</button>
-  </div>
-</header>
-<main>
-  <aside>
-    <div class="aside-head"><span>SESSIONS</span><span id="wsState" style="color:var(--green)">●</span></div>
+<div class="app">
+  <aside class="sidebar" id="sidebar">
+    <div class="side-head">
+      <div class="brand-row">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none"><path d="M12 2.5c.9 5.1 3.9 8.1 9 9-5.1.9-8.1 3.9-9 9-.9-5.1-3.9-8.1-9-9 5.1-.9 8.1-3.9 9-9z" fill="#fff"/></svg>
+        </span>
+        <div>
+          <div class="brand-name">Mote</div>
+          <div class="brand-sub">MOTE // WEB TERMINAL</div>
+        </div>
+      </div>
+      <button class="icon-btn side-close" id="sideClose" aria-label="关闭会话栏">×</button>
+    </div>
+    <button class="new-task" id="newSessionBtn">＋ 新建任务</button>
+    <div class="side-label">会话</div>
     <div id="sessions" class="sess-list"></div>
+    <div class="side-foot">
+      <div class="conn-row">
+        <span class="conn-dot" id="wsState" aria-hidden="true"></span>
+        <span id="wsStateText">连接中…</span>
+      </div>
+      <div id="meta" class="side-meta">loading...</div>
+    </div>
   </aside>
-  <section class="term-wrap">
-    <div id="output"></div>
-    <div id="pending" aria-label="Pending approvals and questions"></div>
-    <div id="queue" aria-live="polite" style="max-height:8em;overflow:auto"></div>
-    <div class="composer">
-      <button id="retry" class="btn" hidden>Retry interrupted turn</button>
-      <span class="prompt-sym">mote&gt;</span>
-      <input id="input" placeholder="Ask anything, /help, /mode auto, /audit, or press Enter..." autocomplete="off">
-      <button class="btn btn-always" onclick="sendInput()">Send</button>
+  <div class="backdrop" id="backdrop"></div>
+
+  <main class="main">
+    <header class="topbar">
+      <button class="icon-btn mobile-only" id="sideOpen" aria-label="打开会话栏">☰</button>
+      <div class="topbar-title">
+        <span class="title-dot"></span>
+        <span id="sessionTitle">新会话</span>
+        <span class="title-id" id="sessionId"></span>
+      </div>
+      <div class="topbar-actions">
+        <button class="pill-btn" onclick="runSlash('/doctor')">Doctor</button>
+        <button class="pill-btn" onclick="runSlash('/audit')">Audit</button>
+        <button class="pill-btn" onclick="cancelTurn()">取消</button>
+        <button class="pill-btn" id="filesToggle" hidden onclick="toggleFiles()">文件</button>
+        <button class="icon-btn" id="themeToggle" aria-label="切换明暗主题">☾</button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <section class="chat">
+        <div id="output" class="output" aria-live="polite"></div>
+        <div id="pending" class="pending" aria-label="Pending approvals and questions"></div>
+        <div id="queue" class="queue" aria-live="polite"></div>
+        <div class="composer-dock">
+          <button id="retry" hidden>重试被中断的轮次</button>
+          <div class="composer">
+            <span class="prompt-glyph" aria-hidden="true">›</span>
+            <input id="input" placeholder="描述你想构建、修复或调查的内容… /help 查看命令" autocomplete="off">
+            <button class="send-btn" type="button" onclick="sendInput()">发送</button>
+          </div>
+          <div class="composer-hint">Enter 发送或排队 · Esc 取消当前轮次 · 支持 @ 引用与 /help</div>
+        </div>
+      </section>
+
+      <aside id="files" class="files-panel" hidden>
+        <div class="files-head">
+          <h2>工作区文件</h2>
+          <button class="icon-btn" onclick="toggleFiles()" aria-label="关闭文件栏">×</button>
+        </div>
+        <label id="drop" class="dropzone" for="upload">拖放或选择文件<span id="fileLimits"></span><input hidden type="file" id="upload"></label>
+        <div id="artifacts" class="artifacts"></div>
+        <div class="preview-head">预览</div>
+        <pre id="preview" class="preview"></pre>
+      </aside>
     </div>
-    <div class="status">
+
+    <footer class="statusbar">
       <span id="statusLeft">Ready</span>
-      <span id="statusRight">Enter to send or queue · Esc to cancel active turn</span>
-    </div>
-  </section>
-  <section id="files" hidden>
-    <h2>Workspace files</h2>
-    <label id="drop" for="upload">Drop or choose a file · <span id="fileLimits"></span><input hidden type="file" id="upload"></label>
-    <div id="artifacts"></div>
-    <pre id="preview"></pre>
-  </section>
-</main>
+      <span class="status-right">
+        <span id="statusRight">Enter to send or queue · Esc to cancel active turn</span>
+        <span id="wsStateDot" class="dot"></span>
+      </span>
+    </footer>
+  </main>
+</div>
 <script>
 const params = new URLSearchParams(location.hash.slice(1));
 if (params.get('token')) {
@@ -104,6 +441,42 @@ let lastSeq = 0, selection = 0, connection = 0, reconnectDelay = 250;
 const pendingCards = new Map();
 const sessionURL = (id, action) => `/api/v1/sessions/${encodeURIComponent(id)}/${action}`;
 const setStatus = (text) => { document.getElementById('statusLeft').textContent = text; };
+
+// Theme toggle
+const themeToggle = document.getElementById('themeToggle');
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  themeToggle.textContent = theme === 'dark' ? '☀' : '☾';
+}
+applyTheme(document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
+themeToggle.onclick = () => {
+  const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  try { localStorage.setItem('mote-theme', next); } catch (e) {}
+  applyTheme(next);
+};
+
+// Mobile sidebar
+const sidebar = document.getElementById('sidebar');
+const backdrop = document.getElementById('backdrop');
+function openSidebar() { sidebar.classList.add('open'); backdrop.classList.add('show'); }
+function closeSidebar() { sidebar.classList.remove('open'); backdrop.classList.remove('show'); }
+document.getElementById('sideOpen').onclick = openSidebar;
+document.getElementById('sideClose').onclick = closeSidebar;
+backdrop.onclick = closeSidebar;
+
+// Connection indicator
+function setConnection(online, text) {
+  const dot = document.getElementById('wsState');
+  dot.classList.toggle('on', online);
+  dot.classList.toggle('off', !online);
+  const statusDot = document.getElementById('wsStateDot');
+  if (statusDot) {
+    statusDot.classList.toggle('on', online);
+    statusDot.classList.toggle('off', !online);
+  }
+  const label = document.getElementById('wsStateText');
+  if (label) label.textContent = text || (online ? '已连接' : '连接中…');
+}
 
 async function api(path, opts = {}) {
   const res = await fetch(path, { ...opts, headers: { ...headers(), ...(opts.headers || {}) } });
@@ -126,6 +499,16 @@ const files = document.getElementById('files');
 const preview = document.getElementById('preview');
 const fileList = document.getElementById('artifacts');
 let fileRequest = 0;
+let filesEnabled = false;
+
+function toggleFiles() {
+  if (!filesEnabled) return;
+  files.hidden = !files.hidden;
+  const toggle = document.getElementById('filesToggle');
+  toggle.textContent = files.hidden ? '文件' : '收起文件';
+  if (!files.hidden) refreshFiles();
+}
+
 async function refreshFiles() {
   const sid = currentSession;
   if (!sid || files.hidden) return;
@@ -137,18 +520,25 @@ async function refreshFiles() {
     for (const file of result.artifacts) {
       const item = document.createElement('div');
       item.className = 'file';
-      item.textContent = file.kind + ' · ' + file.name + ' · ' + file.size + ' B';
-      item.append(document.createElement('br'));
-      const actions = ['Download'];
-      if (/\.(md|txt|csv|json|log)$/i.test(file.name)) actions.push('Preview');
-      if (file.kind === 'input') actions.push('Use');
+      const name = document.createElement('div');
+      name.className = 'file-name';
+      name.textContent = file.name;
+      const meta = document.createElement('div');
+      meta.className = 'file-meta';
+      meta.textContent = file.kind + ' · ' + Number(file.size).toLocaleString() + ' B · ' + String(file.sha256 || '').slice(0, 8);
+      const actionsRow = document.createElement('div');
+      actionsRow.className = 'file-actions';
+      item.append(name, meta, actionsRow);
+      const actions = ['下载'];
+      if (/\.(md|txt|csv|json|log)$/i.test(file.name)) actions.push('预览');
+      if (file.kind === 'input') actions.push('引用');
       for (const action of actions) {
         const button = document.createElement('button');
         button.className = 'pill';
         button.textContent = action;
         button.onclick = async () => {
           if (sid !== currentSession) return;
-          if (action === 'Use') {
+          if (action === '引用') {
             const input = document.getElementById('input');
             input.value += ' ' + JSON.stringify(file.path) + ' ';
             input.focus();
@@ -159,7 +549,7 @@ async function refreshFiles() {
             if (!res.ok) throw new Error('Download failed (' + res.status + ')');
             const blob = await res.blob();
             if (sid !== currentSession) return;
-            if (action === 'Preview') {
+            if (action === '预览') {
               const text = await blob.slice(0, 65536).text();
               if (sid === currentSession) preview.textContent = text + (blob.size > 65536 ? '…' : '');
               return;
@@ -171,9 +561,15 @@ async function refreshFiles() {
             setTimeout(() => URL.revokeObjectURL(link.href), 1000);
           } catch (err) { setStatus(err.message); }
         };
-        item.append(button);
+        actionsRow.append(button);
       }
       fileList.append(item);
+    }
+    if (result.artifacts.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'file-meta';
+      empty.textContent = '暂无文件。上传后可用于本轮对话。';
+      fileList.append(empty);
     }
   } catch (err) { if (sid === currentSession) setStatus(err.message); }
 }
@@ -196,29 +592,52 @@ document.getElementById('drop').ondrop = e => { e.preventDefault(); upload(e.dat
 
 async function refreshDoctor() {
   const d = await api('/api/v1/doctor');
-  files.hidden = !d.files_enabled;
-  if (d.file_limits) document.getElementById('fileLimits').textContent =
-    d.file_limits.max_upload_bytes.toLocaleString() + ' bytes/file · ' + d.file_limits.max_session_artifacts + ' files/session';
-  refreshFiles();
-  document.getElementById('meta').textContent = `${d.provider}/${d.model} · mode:${d.approval_mode} · sandbox:${d.sandbox?.mode || 'off'} · tools:${d.active_tools}`;
+  filesEnabled = !!d.files_enabled;
+  const toggle = document.getElementById('filesToggle');
+  toggle.hidden = !filesEnabled;
+  if (!filesEnabled) files.hidden = true;
+  toggle.textContent = files.hidden ? '文件' : '收起文件';
+  if (filesEnabled) {
+    if (d.file_limits) document.getElementById('fileLimits').textContent =
+      d.file_limits.max_upload_bytes.toLocaleString() + ' B/文件 · ' + d.file_limits.max_session_artifacts + ' 个/会话';
+    refreshFiles();
+  }
+  document.getElementById('meta').textContent = `${d.provider}/${d.model} · ${d.approval_mode} · sandbox:${d.sandbox?.mode || 'off'} · ${d.active_tools} tools`;
+}
+
+function shortTime(value) {
+  if (!value) return '';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return '';
+  const now = new Date();
+  return d.toDateString() === now.toDateString()
+    ? d.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})
+    : d.toLocaleDateString();
 }
 
 async function loadSessions() {
   const data = await api('/api/v1/sessions');
   const list = document.getElementById('sessions');
-  list.innerHTML = '';
+  list.replaceChildren();
   const sessions = data.sessions || [];
   if (sessions.length === 0) {
     await newSession();
     return;
   }
   for (const s of sessions) {
-    const d = document.createElement('div');
-    d.className = 'sess-item';
-    d.dataset.sessionId = s.id;
-    d.textContent = s.title || s.id.slice(0, 8);
-    d.onclick = () => selectSession(s.id);
-    list.appendChild(d);
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'sess-item';
+    item.dataset.sessionId = s.id;
+    const title = document.createElement('span');
+    title.className = 'sess-title';
+    title.textContent = s.title || s.id.slice(0, 8);
+    const meta = document.createElement('span');
+    meta.className = 'sess-meta';
+    meta.textContent = [s.model, shortTime(s.updated_at || s.created_at)].filter(Boolean).join(' · ');
+    item.append(title, meta);
+    item.onclick = () => { selectSession(s.id); closeSidebar(); };
+    list.appendChild(item);
   }
   if (!currentSession) await selectSession(sessions[0].id);
   markSelectedSession();
@@ -226,18 +645,24 @@ async function loadSessions() {
 
 async function newSession() {
   try {
-    const s = await api('/api/v1/sessions', { method: 'POST', body: JSON.stringify({ title: 'Web Terminal' }) });
+    const s = await api('/api/v1/sessions', { method: 'POST', body: JSON.stringify({ title: '' }) });
     await selectSession(s.id);
     await loadSessions();
   } catch (err) {
     setStatus(err.message);
   }
 }
+document.getElementById('newSessionBtn').onclick = newSession;
 
 function markSelectedSession() {
+  let title = '';
   for (const el of document.querySelectorAll('.sess-item')) {
-    el.classList.toggle('active', el.dataset.sessionId === currentSession);
+    const active = el.dataset.sessionId === currentSession;
+    el.classList.toggle('active', active);
+    if (active) title = el.querySelector('.sess-title')?.textContent || '';
   }
+  document.getElementById('sessionTitle').textContent = title || '新会话';
+  document.getElementById('sessionId').textContent = currentSession ? String(currentSession).slice(0, 8) : '';
 }
 
 async function selectSession(id) {
@@ -261,7 +686,7 @@ async function selectSession(id) {
     renderQueue(state);
     showRetry(state);
     for (const m of (data.messages || [])) {
-      if (m.role === 'user') appendLine('msg-user', `mote> ${m.content}`);
+      if (m.role === 'user') appendLine('msg-user', m.content);
       else if (m.role === 'assistant' && m.content) appendLine('msg-asst', m.content);
     }
     if (data.draft) activeAsstEl = appendLine('msg-asst', data.draft);
@@ -282,7 +707,7 @@ async function connectWS(id) {
   ws = null;
   const reconnect = (status) => {
     if (attempt !== connection) return;
-    document.getElementById('wsState').style.color = 'var(--red)';
+    setConnection(false, '重连中…');
     setStatus(status);
     setTimeout(() => {
       if (attempt === connection) connectWS(id);
@@ -302,11 +727,12 @@ async function connectWS(id) {
     }
   }
   if (lastSeq) url.searchParams.set('last_seq', lastSeq);
+  setConnection(false, '连接中…');
   const socket = new WebSocket(url);
   ws = socket;
   socket.onopen = () => {
     if (ws !== socket) return;
-    document.getElementById('wsState').style.color = 'var(--green)';
+    setConnection(true, '已连接');
   };
   socket.onclose = () => reconnect('Connection lost. Reconnecting…');
   socket.onmessage = (e) => {
@@ -321,6 +747,7 @@ async function connectWS(id) {
       const state = ev.payload;
       lastSeq = state.last_seq;
       reconnectDelay = 250;
+      setConnection(true, '已连接');
       restorePending(state);
       renderQueue(state);
       showRetry(state);
@@ -361,10 +788,11 @@ function handleEvent(ev) {
       break;
     case 'tool_call_start':
       activeAsstEl = null; activeThinkEl = null;
-      appendLine('tool-card', `[tool] ${p.tool_name} ${JSON.stringify(p.args || {})}`);
+      appendLine('tool-card tool-running', `${p.tool_name}  ${JSON.stringify(p.args || {})}`);
       break;
     case 'tool_call_result':
-      appendLine('tool-card', `[${p.is_error ? 'err' : 'ok'} ${p.duration_ms}ms] ${p.tool_name}:\n${(p.content || '').slice(0, 600)}`);
+      appendLine('tool-card ' + (p.is_error ? 'tool-error' : 'tool-done'),
+        `${p.tool_name} · ${p.duration_ms}ms${p.is_error ? ' · failed' : ''}\n${(p.content || '').slice(0, 600)}`);
       break;
     case 'approval_required':
       renderApproval(p);
@@ -382,12 +810,13 @@ function handleEvent(ev) {
       document.getElementById('statusLeft').textContent = `Tokens in:${p.input_tokens} out:${p.output_tokens} · $${(p.total_cost || 0).toFixed(4)}`;
       break;
     case 'error':
-      appendLine('msg-user', `[error] ${p.error}`);
+      appendLine('msg-error', `[error] ${p.error}`);
       break;
     case 'done':
       refreshFiles();
       activeAsstEl = null; activeThinkEl = null;
       setStatus(p.error || `Done (${p.stop_reason}${p.duration_ms == null ? '' : `, ${p.duration_ms}ms`})`);
+      loadSessions().catch(() => {});
       break;
   }
 }
@@ -403,9 +832,10 @@ function renderQueue(state) {
   queue.replaceChildren();
   for (const item of [...(state.steering || []), ...(state.followup || [])]) {
     const row = document.createElement('div');
+    row.className = 'queue-row';
     const remove = document.createElement('button');
     remove.className = 'pill';
-    remove.textContent = 'Withdraw';
+    remove.textContent = '撤回';
     remove.onclick = async () => {
       remove.disabled = true;
       try {
@@ -416,7 +846,9 @@ function renderQueue(state) {
         if (sid === currentSession) setStatus(err.message);
       }
     };
-    row.append(remove, ' ' + (item.kind === 'steer' ? 'Steering' : 'Queued') + ' · ' + item.text.slice(0, 120));
+    const label = document.createElement('span');
+    label.textContent = (item.kind === 'steer' ? '引导' : '排队') + ' · ' + item.text.slice(0, 120);
+    row.append(remove, label);
     queue.append(row);
   }
 }
@@ -430,7 +862,7 @@ function showRetry(state) {
   const key = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
   button.disabled = false;
   button.onclick = async () => {
-    if (!confirm('Start a new turn with the original request? Earlier changes may already have been applied.')) return;
+    if (!confirm('Use the original request to start a new turn? Earlier changes may already have been applied.')) return;
     button.disabled = true;
     try {
       await api(sessionURL(sid, 'runs/' + encodeURIComponent(run.turn_id) + '/retry'), {
@@ -461,11 +893,18 @@ function restorePending(state) {
 function pendingCard(id, title) {
   if (pendingCards.has(id)) return null;
   const card = document.createElement('div');
-  card.className = 'approval-card';
+  card.className = 'pending-card';
   const heading = document.createElement('div');
-  heading.className = 'tool-head';
-  heading.textContent = title;
-  card.appendChild(heading);
+  heading.className = 'pending-head';
+  const badge = document.createElement('span');
+  badge.className = 'pending-badge';
+  const headingText = document.createElement('span');
+  headingText.className = 'pending-title';
+  headingText.textContent = title;
+  heading.append(badge, headingText);
+  const body = document.createElement('div');
+  body.className = 'pending-body';
+  card.append(heading, body);
   document.getElementById('pending').appendChild(card);
   pendingCards.set(id, card);
   return card;
@@ -483,38 +922,60 @@ async function reply(card, path, data) {
 }
 
 function renderApproval(p) {
-  const card = pendingCard(p.approval_id, `Approval required · ${p.tool_name} (${p.risk_level})`);
+  const card = pendingCard(p.approval_id, p.summary || `Allow ${p.tool_name}?`);
   if (!card) return;
-  const preview = document.createElement('pre');
-  preview.className = 'approval-diff';
-  preview.textContent = p.diff || JSON.stringify(p.args || {}, null, 2);
-  card.appendChild(preview);
+  const badge = card.querySelector('.pending-badge');
+  badge.textContent = `${p.tool_name} · ${p.risk_level || 'exec'}`;
+  badge.dataset.risk = p.risk_level || 'exec';
+  const body = card.querySelector('.pending-body');
+  if (p.summary && p.summary !== card.querySelector('.pending-title').textContent) {
+    const desc = document.createElement('p');
+    desc.className = 'pending-desc';
+    desc.textContent = p.summary;
+    body.appendChild(desc);
+  }
+  const pre = document.createElement('pre');
+  pre.className = 'approval-diff';
+  pre.textContent = p.diff || JSON.stringify(p.args || {}, null, 2);
+  body.appendChild(pre);
   const row = document.createElement('div');
+  row.className = 'pending-actions';
   const decide = (approved, always) => reply(card, `/api/v1/approvals/${encodeURIComponent(p.approval_id)}`, { approved, always_allow: always });
-  const b1 = Object.assign(document.createElement('button'), { className: 'btn btn-ok', textContent: 'Allow', onclick: () => decide(true, false) });
-  const b2 = Object.assign(document.createElement('button'), { className: 'btn btn-always', textContent: 'Allow identical arguments this session', onclick: () => decide(true, true) });
-  const b3 = Object.assign(document.createElement('button'), { className: 'btn btn-no', textContent: 'Deny', onclick: () => decide(false, false) });
-  row.append(b1, b2, b3);
-  card.appendChild(row);
+  const deny = Object.assign(document.createElement('button'), { className: 'btn btn-no', textContent: '拒绝', onclick: () => decide(false, false) });
+  const always = Object.assign(document.createElement('button'), { className: 'btn btn-always', textContent: '本会话始终允许', onclick: () => decide(true, true) });
+  const allow = Object.assign(document.createElement('button'), { className: 'btn btn-ok', textContent: '允许一次', onclick: () => decide(true, false) });
+  row.append(deny, always, allow);
+  body.appendChild(row);
 }
 
 function renderAsk(p) {
-  const card = pendingCard(p.ask_id, p.question);
+  const question = p.question || (p.questions && p.questions[0] && p.questions[0].question) || '需要你的回答';
+  const card = pendingCard(p.ask_id, question);
   if (!card) return;
+  const badge = card.querySelector('.pending-badge');
+  badge.textContent = '问题';
+  const body = card.querySelector('.pending-body');
+  const options = p.options || (p.questions && p.questions[0] && (p.questions[0].options || []).map(o => typeof o === 'string' ? o : o.label)) || [];
   const send = (answer) => reply(card, `/api/v1/asks/${encodeURIComponent(p.ask_id)}`, { answer });
-  for (const option of p.options || []) {
-    card.appendChild(Object.assign(document.createElement('button'), { className: 'btn pill', textContent: option, onclick: () => send(option) }));
+  if (options.length) {
+    const row = document.createElement('div');
+    row.className = 'ask-options';
+    for (const option of options) {
+      row.appendChild(Object.assign(document.createElement('button'), { className: 'btn pill', textContent: option, onclick: () => send(option) }));
+    }
+    body.appendChild(row);
   }
   const form = document.createElement('form');
-  const input = Object.assign(document.createElement('input'), { className: 'ask-answer', placeholder: 'Your answer', required: true });
+  form.className = 'ask-form';
+  const input = Object.assign(document.createElement('input'), { className: 'ask-answer', placeholder: '输入自定义回答…', required: true });
   input.setAttribute('aria-label', 'Your answer');
-  const submit = Object.assign(document.createElement('button'), { className: 'btn btn-ok', textContent: 'Answer' });
+  const submit = Object.assign(document.createElement('button'), { className: 'btn btn-ok', textContent: '回答' });
   form.onsubmit = (event) => {
     event.preventDefault();
     if (input.value.trim()) send(input.value.trim());
   };
   form.append(input, submit);
-  card.appendChild(form);
+  body.appendChild(form);
 }
 
 async function runSlash(cmd) {
@@ -530,7 +991,7 @@ async function runSlash(cmd) {
     appendLine('msg-think', `Approval mode set to ${r.mode}`);
     refreshDoctor();
   } else if (parts[0] === '/clear') {
-    document.getElementById('output').innerHTML = '';
+    document.getElementById('output').replaceChildren();
   } else if (parts[0] === '/help') {
     appendLine('msg-think', 'Commands: /doctor, /audit, /mode <auto|yolo>, /clear, /help');
   }
@@ -545,7 +1006,7 @@ function sendInput() {
     return;
   }
   inp.value = '';
-  appendLine('msg-user', `mote> ${txt}`);
+  appendLine('msg-user', txt);
   if (txt.startsWith('/')) { runSlash(txt).catch((err) => setStatus(err.message)); return; }
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify({ type: 'prompt', prompt: txt, queue_mode: 'enqueue' }));

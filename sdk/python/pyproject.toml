@@ -5,7 +5,8 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "mote-sdk"
 version = "2.0.2"
-description = "Zero-dependency Python glue SDK for Mote Agent Kernel (HTTP+SSE and stdio JSON-RPC)"
+description = "Python SDK for Mote (HTTP+SSE, stdio JSON-RPC, and multi-tenant gateway)"
+readme = "README.md"
 requires-python = ">=3.10"
 
 [project.optional-dependencies]

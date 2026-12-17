@@ -27,7 +27,7 @@ Shell, Git, browser and stdio MCP commands use an OS sandbox on macOS (Seatbelt)
 | Automate a task | [CLI guide](docs/cli.md) covers text, JSON, JSONL and schema validation. |
 | Delegate a change | [Subagents](docs/agents.md) explains worktrees, budgets and explicit merges. |
 | Connect an editor | Run `./bin/mote acp` for ACP or `./bin/mote rpc` for JSON-RPC over stdio. |
-| Embed Mote | Use the [Go and Python SDKs](docs/sdk.md) or the [HTTP API](docs/web-api.md) with SSE or WebSocket. |
+| Embed Mote | Use the [Go, Python and TypeScript SDKs](docs/sdk.md) or the [HTTP API](docs/web-api.md) with SSE or WebSocket. |
 | Add tools | Write a [JS/TS plugin](docs/plugins.md), use [Codemode](docs/codemode.md), or connect an [MCP server](examples/office/analysis.md). |
 
 ## Run a script
