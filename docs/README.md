@@ -20,6 +20,7 @@
 ## 设计与进度
 
 - [架构](architecture.md)说明当前实现、模块职责和事件格式。
+- [全仓工程化审计与分批验收计划](plans/2026-12-18-engineering-audit.md)列出 29 项 P0–P3 问题、源码位置、最小修复方案和验收标准。
 - [开发路线图](runtime-roadmap.md)集中记录未完成项和验收条件。
 - [Slash 命令与 Help 改进计划](plans/2026-12-15-slash-plan.md)说明终端帮助、启动方式和拟新增的交互入口。
 - [云端实施方案](plans/2026-12-15-cloud-agent.md)区分现有服务与独立平台控制面。
@@ -29,6 +30,8 @@
 - [CLI 里程碑](plans/2026-12-12-cli-tui-parity.md)与[桌面宿主提案](plans/2026-12-13-desktop-host-api.md)记录当时的设计背景。跨工具测评已迁至独立仓库 `agent-eval`。
 
 ## 维护与验证
+
+按 [CI 工作流](../.github/workflows/ci.yml) 准备 Go、Python、Node 及检查工具，在 `sdk/typescript` 运行 `npm ci`。从仓库根目录运行 `./scripts/check-fast.sh` 快速检查格式、包依赖、协议、文档和 SDK。传入基线提交（例如 `./scripts/check-fast.sh origin/main`）可同时检查新增的 Go 错误忽略。完整测试见[分批验收记录](plans/2026-12-18-engineering-audit.md#每批验证)。
 
 公开行为变更时更新对应指南。新增任务写入路线图，完成后将验证证据移入工程记录。历史提案保留当时的设计假设。以下命令从仓库根目录运行，协议测试会解析架构文档中的事件示例。
 
