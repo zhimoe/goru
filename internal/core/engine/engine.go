@@ -130,13 +130,6 @@ func (e *Engine) SetProvider(providerName, model string, p llm.Provider) {
 	e.provider = p
 }
 
-func (e *Engine) SetSystemPrompt(prompt string) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.systemPrompt = prompt
-	e.systemDynamic = ""
-}
-
 // SetSystemPromptParts separates the byte-stable prompt prefix from dynamic
 // per-reload context. Both are concatenated with a blank line for providers
 // without block-level caching; providers that support breakpoints can cache

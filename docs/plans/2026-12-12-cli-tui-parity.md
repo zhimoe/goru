@@ -109,7 +109,7 @@
 
 **系统提示词**
 
-- `internal/core/runtime/runtime.go:456-476`：
+- `internal/core/runtime/prompt.go:34`：
   ```text
   You are Mote, a capable AI coding and business automation agent.
   Workspace: <ws>
@@ -120,7 +120,7 @@
   ```
 - 不包含 mode、sandbox、platform、date、tool policy、approval 规则。
 - `Engine.RunTurn` 在 `internal/core/engine/run.go:114-124` 解析 `state.Mode`；`:155-161` 追加 `SystemExtra` 和 schema 指令；这是注入 per-turn 状态的最佳位置。
-- 工具描述：`run_command` `internal/tools/coding/shell.go:132`，`bash_output` `:253`，`spawn_agent` `internal/core/runtime/runtime.go:360`，`tool_search` `internal/tools/registry.go:289`，`update_plan` `internal/tools/coding/git.go:135`，`git_diff` `internal/tools/coding/git.go:48`。
+- 工具描述：`run_command` `internal/tools/coding/shell.go:132`，`bash_output` `:253`，`spawn_agent` `internal/core/runtime/builtin_tools.go:141`，`tool_search` `internal/tools/registry.go:289`，`update_plan` `internal/tools/coding/git.go:135`，`git_diff` `internal/tools/coding/git.go:48`。
 
 **TUI**
 
@@ -143,7 +143,7 @@
 - `update_plan` 注册在 `internal/tools/coding/git.go:133-177`；事件 `EventPlanUpdated` 在 `internal/protocol/protocol.go:24`；TUI 只显示 “Plan updated · N steps” 并丢弃 items（`internal/transport/tui/tui.go:659-662`）。
 - `git_diff` 在 `internal/tools/coding/git.go:46-68`，没有 `--no-ext-diff/--no-textconv/--no-pager`；这是 `/review` 必须补的安全硬化。
 - `ShellManager` 的 `bgJob`/`jobs` 未导出，`internal/tools/coding/shell.go:47-58`；没有 list/kill 公开 API；`bash_output`/`kill_shell` 有 owner 校验（`internal/tools/coding/shell.go:263-310`）。
-- `spawn_agent` 是同步阻塞的（`internal/core/runtime/runtime.go:358-447`）；子 session 有 `ParentSession` + `AgentProfile`；没有后台 manager/registry；`Engine.Running` 不存在；父 session 删除不会级联关闭子 session 的 shell/browser 资源。
+- `spawn_agent` 是同步阻塞的（`internal/core/runtime/builtin_tools.go:141`）；子 session 有 `ParentSession` + `AgentProfile`；没有后台 manager/registry；`Engine.Running` 不存在；父 session 删除不会级联关闭子 session 的 shell/browser 资源。
 
 **@file / images**
 

@@ -9,6 +9,13 @@ Mote 提供四类嵌入方式：Go 进程内嵌入、Python 同步与异步 HTTP
 | `mote-gateway` 多租户控制面 | `MoteGatewayClient` | `MoteGatewayClient` | 多租户云端运行时、对象存储、配额与隔离工作区 |
 | Go 进程内嵌入 | — | — | 直接链接 `pkg/mote` |
 
+## 从 followup 迁移
+
+旧版 followup 在上一轮失败或取消后保留消息，等待成功轮次才自动消费。需要在取消当前轮次后继续执行的独立任务，请显式排队。HTTP 客户端可使用以下调用。
+
+- Python 同步客户端使用 `client.run_turn(session_id, "整理结论", wait=False, queue_mode="enqueue")`，异步客户端在调用前加 `await`。
+- TypeScript 使用 `await client.prompt(sessionId, "整理结论", { wait: false, queueMode: "enqueue" })`。
+
 ## Go 嵌入
 
 [Go SDK](../pkg/mote/sdk.go) 提供会话创建、查询、历史消息、分支、压缩、回退和诊断。上传、产物列表和下载需要设置 `EnableFiles` 并保留内置工具。可运行的外部模块示例见 [SDK 测试](../pkg/mote/sdk_test.go)。

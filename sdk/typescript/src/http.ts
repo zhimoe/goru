@@ -547,6 +547,7 @@ export class MoteClient {
     return this.request("POST", this.sessionPath(sessionId, "queue/clear"), { json: {} });
   }
 
+  /** @deprecated Use prompt with queueMode "enqueue" to continue after cancellation. */
   followup(sessionId: string, prompt: string, images?: ImageAttachment[]): Promise<{ ok: boolean; item: JsonObject }> {
     return this.request("POST", this.sessionPath(sessionId, "followup"), {
       json: { prompt, ...(images ? { images } : {}) },

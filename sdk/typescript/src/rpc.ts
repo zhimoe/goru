@@ -561,6 +561,7 @@ export class MoteRpcClient {
     return this.call("turn.steer", { session_id: sessionId, instruction });
   }
 
+  /** @deprecated For durable enqueue semantics, use the HTTP client with queueMode "enqueue". */
   followup(sessionId: string, prompt: string, images?: ImageAttachment[]): Promise<{ ok: boolean; item: JsonObject }> {
     const params: Record<string, unknown> = { session_id: sessionId, prompt };
     if (images) params.images = images;

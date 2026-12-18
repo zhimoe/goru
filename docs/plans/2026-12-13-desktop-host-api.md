@@ -37,9 +37,9 @@ Mote 的 Agent 核心引擎能力已经很扎实（流式输出、审批、提�
 | 能力域 | 现有实现位置 |
 | --- | --- |
 | 会话重命名 / 加载 / 模式切换 / 用量汇总 | `internal/core/runtime/sessions.go:15-93` |
-| 会话删除（含递归取消后台子 Agent 与清理资源） | `internal/core/runtime/runtime.go:136-181` |
-| 模型切换 / 思考强度（Thinking Level）/ 重载 / 诊断 | `internal/core/runtime/runtime.go:595-825` |
-| 技能列表 / 后台子 Agent 查询、报告、插话、停止 | `internal/core/runtime/runtime.go:789-794`、`internal/core/runtime/agents.go:16-77` |
+| 会话删除（含递归取消后台子 Agent 与清理资源） | `internal/core/runtime/runtime.go:143` |
+| 模型切换 / 思考强度（Thinking Level）/ 重载 / 诊断 | `internal/core/runtime/models.go:18`、`internal/core/runtime/runtime.go:392-467` |
+| 技能列表 / 后台子 Agent 查询、报告、插话、停止 | `internal/core/runtime/runtime.go:459`、`internal/core/runtime/agents.go:16-77` |
 | 文件变更日志（Before-Image）与冲突检测 Rewind | `internal/core/engine/files.go:31-200` |
 | 崩溃残缺分支工具结果修复（避免重放副作用） | `internal/core/engine/turn.go:55-82` |
 | 持久化事件、TurnRun、Job 队列、Audit、Artifacts | `internal/store/sqlite.go:19-115` |
@@ -53,7 +53,7 @@ Mote 的 Agent 核心引擎能力已经很扎实（流式输出、审批、提�
 | G1 | **RPC 暴露面远窄于内核能力** | `internal/transport/rpc/rpc.go:160-275` 只有 12 个方法，`session.list` 硬编码上限 50；缺 `capabilities`、`models.list`、`session.state`、`rename`、`delete`、`mode`、`effort`、`usage` | 桌面端无法做能力协商、模型/模式/推理强度切换、重命名/删除会话、展示用量和运行态 | **P0** | **低** |
 | G2 | **快照未落盘 After-Image，无 Diff / Rewind 预检** | `internal/core/engine/files.go:50-55` 对 `After` 只算了 hash 未调用 `PutBlob`；无只读 Rewind 预检接口 | 非 Git 工作区无法算精确文件 Diff；回退前无法告知用户受影响文件与外部修改冲突 | **P0** | **中** |
 | G3 | **RPC 缺少事件 `Seq`、重连补齐与实时审计** | `rpc.go` 裸发无 `Seq` 事件、无重放、无挂起审批查询、未接入 `Auditor.OnEvent`；`httpapi/broker.go` 已有但未共享 | UI 断连/重载后可能丢事件或残留僵尸审批卡；宿主无法实时订阅审计流 | **P0** | **中** |
-| G4 | **`ask_question` 仅支持单题纯文本** | `internal/protocol/protocol.go:259-269` 和 `internal/core/runtime/runtime.go:359-397` 仅支持 `{question, options}` 与单字符串回传 | 无法支撑桌面端多选、自定义输入（Other）、多题表单与显式取消语义 | **P0** | **低** |
+| G4 | **`ask_question` 仅支持单题纯文本** | `internal/protocol/protocol.go:259-269` 和 `internal/core/runtime/builtin_tools.go:82` 仅支持 `{question, options}` 与单字符串回传 | 无法支撑桌面端多选、自定义输入（Other）、多题表单与显式取消语义 | **P0** | **低** |
 | G5 | **缺少会话全文检索（FTS5）** | `internal/store/sqlite.go` 无消息全文索引 | 桌面端会话列表无法按消息/思考内容快速检索 | **P0/P1** | **低~中** |
 | G6 | **基线缺 Job Object 进程树清理 & 无 OS 沙箱时的默认策略不友好** | 基线 `internal/proc/proc_other.go:8-23` 仅杀单进程；`internal/sandbox/sandbox.go:123-133` 在 `require=true` 时于 Windows 直接拒绝所有受保护命令。当前已实现 Job Object，Windows 默认按应用层策略降级 | Windows 下取消/退出曾留孤儿进程并锁文件；原生 Windows 原生沙箱已明确不做 | 已解决（沙箱为非目标） | — |
 | G7 | **缺少同会话 Follow-up 排队机制** | 目前仅有 `QueueSteer`（运行中插话），无“当前回合结束后自动续跑”的队列查询/编辑/清空能力 | 忙时无法连续排队多条消息并在 UI 管理队列 | **P1** | **中** |
@@ -294,7 +294,7 @@ Mote 的 Agent 核心引擎能力已经很扎实（流式输出、审批、提�
 
 ### 3.6 结构化提问升级（`ask_question`）
 
-升级 `internal/protocol/protocol.go:259-269`、`internal/core/runtime/runtime.go:359-397` 与 `rpc`/`httpapi` 映射：
+升级 `internal/protocol/protocol.go:259-269`、`internal/core/runtime/builtin_tools.go:82` 与 `rpc`/`httpapi` 映射：
 
 - 工具入参向下兼容单题 `{question, options}`，新增：
   - `multiple`（bool）：是否多选；

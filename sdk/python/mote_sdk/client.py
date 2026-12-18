@@ -424,6 +424,7 @@ class MoteHTTPClient:
         return self._request("POST", _session_path(session_id, "queue/clear"), {})
 
     def followup(self, session_id: str, prompt: str, images: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        """Deprecated. Use HTTP run_turn with queue_mode="enqueue" to continue after cancellation."""
         body: dict[str, Any] = {"prompt": prompt}
         if images:
             body["images"] = images
@@ -898,6 +899,7 @@ class MoteSubprocessClient:
         return self.call("turn.steer", {"session_id": session_id, "instruction": instruction})
 
     def followup(self, session_id: str, prompt: str, images: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        """Deprecated. Use HTTP run_turn with queue_mode="enqueue" to continue after cancellation."""
         params: dict[str, Any] = {"session_id": session_id, "prompt": prompt}
         if images:
             params["images"] = images

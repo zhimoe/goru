@@ -566,6 +566,7 @@ class AsyncMoteHTTPClient:
         return await self._request("POST", _session(session_id, "queue/clear"), json_body={})
 
     async def followup(self, session_id: str, prompt: str, images: list[dict] | None = None) -> dict:
+        """Deprecated. Use HTTP run_turn with queue_mode="enqueue" to continue after cancellation."""
         body: dict[str, Any] = {"prompt": prompt}
         if images:
             body["images"] = images

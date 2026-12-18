@@ -437,9 +437,7 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 		}
 		if err != nil {
 			trace.Usage.Add(resp.Usage)
-			// Cancellation preserves any text/thinking streamed before the
-			// interrupt as an assistant message so the transcript and branch
-			// remain truthful and paired.
+			// The cancelled turn context cannot persist a partial response. Bound the independent write.
 			if turnCtx.Err() != nil && (partialText.Len() > 0 || partialThinking.Len() > 0) {
 				partial := protocol.Message{
 					ID:        uuid.New().String(),

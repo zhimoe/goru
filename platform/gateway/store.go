@@ -14,7 +14,6 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// Sentinel store errors.
 var (
 	ErrNotFound = errors.New("not found")
 	ErrConflict = errors.New("conflict")
@@ -694,7 +693,6 @@ func (s *Store) cancelPending(ctx context.Context, id string) error {
 	return err
 }
 
-// DeleteFile removes a file record.
 func (s *Store) DeleteFile(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM files WHERE id=?`, id)
 	return err

@@ -213,10 +213,9 @@ func (s *Session) ActiveTurnLocked() string { return s.activeTurn }
 func (s *Session) SetTurnLocked(id string, cancel context.CancelFunc) {
 	s.activeTurn, s.cancel = id, cancel
 }
-func (s *Session) ClearTurnLocked()                     { s.activeTurn, s.cancel = "", nil }
-func (s *Session) CancelFuncLocked() context.CancelFunc { return s.cancel }
-func (s *Session) LastSeqLocked() int64                 { return s.lastSeq }
-func (s *Session) DraftLocked() string                  { return s.draft.String() }
+func (s *Session) ClearTurnLocked()     { s.activeTurn, s.cancel = "", nil }
+func (s *Session) LastSeqLocked() int64 { return s.lastSeq }
+func (s *Session) DraftLocked() string  { return s.draft.String() }
 func (s *Session) EvictedSeq() int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
