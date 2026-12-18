@@ -72,6 +72,11 @@ CREATE TABLE IF NOT EXISTS session_reservations (
  workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
  id TEXT NOT NULL, nonce TEXT NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY(workspace_id,id)
 );
+CREATE TABLE IF NOT EXISTS prompt_keys(
+ workspace_id TEXT NOT NULL,session_id TEXT NOT NULL,key_hash TEXT NOT NULL,digest TEXT NOT NULL,
+ PRIMARY KEY(workspace_id,session_id,key_hash),
+ FOREIGN KEY(workspace_id,session_id) REFERENCES sessions(workspace_id,id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS session_cleanup (
  workspace_id TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(workspace_id,id),
  FOREIGN KEY(workspace_id,id) REFERENCES sessions(workspace_id,id) ON DELETE CASCADE
@@ -725,38 +730,54 @@ func (s *Store) DeleteInteraction(ctx context.Context, workspaceID, id string) e
 	return err
 }
 
-// TryIncrementPrompt reserves one daily prompt if the limit has not been reached.
-func (s *Store) TryIncrementPrompt(ctx context.Context, workspaceID, day string, max int) (bool, error) {
-	if max <= 0 {
-		return true, nil
-	}
-	var ok bool
+// A replay is free even after the UTC day changes. The worker still resolves the original turn.
+type promptCharge struct{ workspace, session, day, key, digest string }
+
+func (s *Store) reservePrompt(ctx context.Context, c promptCharge, max int) (bool, error) {
+	charged := false
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		var count int
-		err := tx.QueryRowContext(ctx, `SELECT count FROM prompt_usage WHERE workspace_id=? AND day=?`, workspaceID, day).Scan(&count)
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-			_, err = tx.ExecContext(ctx, `INSERT INTO prompt_usage(workspace_id,day,count) VALUES(?,?,1)`, workspaceID, day)
-			ok = err == nil
-			return err
-		case err != nil:
+		if c.key != "" {
+			var prev string
+			err := tx.QueryRowContext(ctx, "SELECT digest FROM prompt_keys WHERE workspace_id=? AND session_id=? AND key_hash=?", c.workspace, c.session, c.key).Scan(&prev)
+			if err == nil {
+				if prev != c.digest {
+					return ErrConflict
+				}
+				return nil
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "INSERT INTO prompt_keys VALUES(?,?,?,?)", c.workspace, c.session, c.key, c.digest); err != nil {
+				return err
+			}
+		}
+		res, err := tx.ExecContext(ctx, `INSERT INTO prompt_usage(workspace_id,day,count) VALUES(?,?,1)
+ ON CONFLICT(workspace_id,day) DO UPDATE SET count=count+1 WHERE count<? OR ?<=0`, c.workspace, c.day, max, max)
+		if err != nil {
 			return err
 		}
-		if count >= max {
-			ok = false
-			return nil
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return ErrQuota
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE prompt_usage SET count=count+1 WHERE workspace_id=? AND day=?`, workspaceID, day)
-		ok = err == nil
-		return err
+		charged = true
+		return nil
 	})
-	return ok, err
+	return charged, err
 }
 
-// DecrementPrompt rolls back a reserved prompt after a worker failure.
-func (s *Store) DecrementPrompt(ctx context.Context, workspaceID, day string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE prompt_usage SET count=count-1 WHERE workspace_id=? AND day=? AND count>0`, workspaceID, day)
-	return err
+func (s *Store) refundPrompt(ctx context.Context, c promptCharge) error {
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		if c.key != "" {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM prompt_keys WHERE workspace_id=? AND session_id=? AND key_hash=?", c.workspace, c.session, c.key); err != nil {
+				return err
+			}
+		}
+		_, err := tx.ExecContext(ctx, "UPDATE prompt_usage SET count=count-1 WHERE workspace_id=? AND day=? AND count>0", c.workspace, c.day)
+		return err
+	})
 }
 
 // GetDailyPrompts returns today's prompt count.

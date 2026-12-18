@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json/v2"
 	"errors"
 	"hash/maphash"
 	"io"
@@ -31,15 +32,16 @@ type Config struct {
 
 // Server is the multi-tenant gateway HTTP handler.
 type Server struct {
-	fileLocks  [256]sync.Mutex
-	lockSeed   maphash.Seed
-	cfg        Config
-	store      *Store
-	objects    ObjectStore
-	runner     Runner
-	signer     *SignedURLs
-	httpClient *http.Client
-	now        func() time.Time
+	promptLocks [256]sync.Mutex
+	fileLocks   [256]sync.Mutex
+	lockSeed    maphash.Seed
+	cfg         Config
+	store       *Store
+	objects     ObjectStore
+	runner      Runner
+	signer      *SignedURLs
+	httpClient  *http.Client
+	now         func() time.Time
 }
 
 // NewServer constructs a gateway server.
@@ -648,25 +650,51 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 		writeError(w, apiE.Status, apiE.Code, apiE.Message)
 		return
 	}
-	day := s.now().UTC().Format("2006-01-02")
-	allowed, err := s.store.TryIncrementPrompt(r.Context(), ws.ID, day, ws.Quotas.MaxDailyPrompts)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "could not reserve prompt quota")
-		return
+	charge := promptCharge{workspace: ws.ID, session: rec.ID, day: s.now().UTC().Format("2006-01-02")}
+	if key := r.Header.Get("Idempotency-Key"); key != "" {
+		var input map[string]any
+		if err := unmarshalJSON(body, &input); err != nil {
+			writeError(w, 400, "invalid_json", "invalid prompt")
+			return
+		}
+		delete(input, "wait")
+		delete(input, "queue_mode")
+		canonical, err := json.Marshal(input, json.Deterministic(true))
+		if err != nil {
+			writeError(w, 400, "invalid_json", "invalid prompt")
+			return
+		}
+		charge.key = hashToken(key)
+		charge.digest = hashToken(string(canonical))
+		// Serialize a first attempt with its retries until we know whether to refund it.
+		lock := &s.promptLocks[maphash.String(s.lockSeed, ws.ID+rec.ID+charge.key)%uint64(len(s.promptLocks))]
+		lock.Lock()
+		defer lock.Unlock()
 	}
-	if !allowed {
-		writeError(w, http.StatusTooManyRequests, "quota_exceeded", "workspace daily prompt quota exceeded")
+	charged, err := s.store.reservePrompt(r.Context(), charge, ws.Quotas.MaxDailyPrompts)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrQuota):
+			writeError(w, 429, "quota_exceeded", "workspace daily prompt quota exceeded")
+		case errors.Is(err, ErrConflict):
+			writeError(w, 409, "idempotency_conflict", "key reused with different request")
+		default:
+			writeError(w, 500, "internal_error", "could not reserve prompt quota")
+		}
 		return
 	}
 	resp, err := s.callWorker(r, ws, http.MethodPost, workerSessionPath(rec.ID, "/prompt"), body, forwardedHeaders(r))
+	if charged && (err != nil || resp.StatusCode < 200 || resp.StatusCode >= 300) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+		defer cancel()
+		if e := s.store.refundPrompt(ctx, charge); e != nil {
+			slog.Error("refund prompt quota", "workspace_id", ws.ID, "session_id", rec.ID, "error", e)
+		}
+	}
 	if err != nil {
-		_ = s.store.DecrementPrompt(context.WithoutCancel(r.Context()), ws.ID, day)
-		writeError(w, http.StatusBadGateway, "worker_error", "workspace worker unavailable")
+		writeError(w, 502, "worker_error", "workspace worker unavailable")
 		return
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		_ = s.store.DecrementPrompt(context.WithoutCancel(r.Context()), ws.ID, day)
-	}
 	copyWorkerResponse(w, resp)
 }

@@ -2,10 +2,14 @@ package instructions
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/zhimoe/mote/internal/config"
 	"gopkg.in/yaml.v3"
@@ -49,25 +53,68 @@ func LoadProjectInstructions(workspace string) string {
 	if workspace == "" {
 		return ""
 	}
-	candidates := []string{"MOTE.md", "AGENTS.md", "AGENTS.override.md", "CLAUDE.md"}
+	root, err := os.OpenRoot(workspace)
+	if err != nil {
+		slog.Warn("open instruction root", "error", err)
+		return ""
+	}
+	defer root.Close()
+	const budget = 32 << 10
 	var b strings.Builder
-	const maxBytes = 32 * 1024
-	for _, name := range candidates {
-		p := filepath.Join(workspace, name)
-		data, err := os.ReadFile(p)
-		if err != nil || len(data) == 0 {
-			continue
-		}
-		if b.Len()+len(data) > maxBytes {
-			remain := maxBytes - b.Len()
-			if remain > 0 {
-				fmt.Fprintf(&b, "\n## %s (truncated)\n%s\n", name, string(data[:remain]))
-			}
+	for _, name := range []string{"MOTE.md", "AGENTS.md", "AGENTS.override.md", "CLAUDE.md"} {
+		remaining := budget - b.Len()
+		header := "\n## " + name + "\n"
+		limit := remaining - len(header) - 1
+		if limit <= 0 {
 			break
 		}
-		fmt.Fprintf(&b, "\n## %s\n%s\n", name, strings.TrimSpace(string(data)))
+		data, err := readInstruction(root, name, limit+1)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				slog.Warn("read project instruction", "file", name, "error", err)
+			}
+			continue
+		}
+		if len(data) == 0 {
+			continue
+		}
+		truncated := len(data) > limit
+		if truncated {
+			header = "\n## " + name + " (truncated)\n"
+			limit = remaining - len(header) - 1
+			if limit <= 0 {
+				break
+			}
+			data = data[:limit]
+		}
+		text := strings.TrimSpace(strings.ToValidUTF8(string(data), ""))
+		if !utf8.Valid(data) && !truncated {
+			slog.Warn("invalid UTF-8 in project instruction", "file", name)
+		}
+		b.WriteString(header)
+		b.WriteString(text)
+		b.WriteByte('\n')
+		if truncated {
+			break
+		}
 	}
 	return strings.TrimSpace(b.String())
+}
+
+func readInstruction(root *os.Root, name string, limit int) ([]byte, error) {
+	info, err := root.Stat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("expected a regular file")
+	}
+	file, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	return io.ReadAll(io.LimitReader(file, int64(limit)))
 }
 
 // LoadCustomCommands discovers Markdown commands from ~/.config/mote/commands and (when trusted) .mote/commands.

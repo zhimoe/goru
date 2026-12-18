@@ -47,7 +47,7 @@ MOTE_GATEWAY_SIGNING_KEY='replace-with-32+-random-bytes' \
 |---|---|---|
 | `max_sessions` | 50 | 网关记录的会话数上限，超出返回 429 `quota_exceeded`，不发起 worker 创建请求。 |
 | `max_storage_bytes` | 512 MiB | 工作区上传与归档产物总字节数上限。 |
-| `max_daily_prompts` | 500 | 每工作区每 UTC 日提示次数；worker 非 2xx 时回滚计数。 |
+| `max_daily_prompts` | 500 | 每工作区每 UTC 日提示次数。相同会话与幂等键的成功请求重放不重复计数，改变输入返回 409。worker 非 2xx 时回滚本次新增计数。 |
 | `max_upload_bytes` | 50 MiB | 单个上传和签名上传上限。新建 Docker worker 以 `--max-upload-bytes` 同步该配置，已运行的旧 worker 需更新启动参数。 |
 
 `GET /api/workspaces/{wid}/usage` 返回会话数、存储字节、当日提示次数、日期和配额。并发/模型费用计费尚未在网关实现，按部署需要接入外部计费系统。
