@@ -56,52 +56,47 @@ func (r *Runtime) DraftInstructions(sid string) (*InstructionDraft, error) {
 			lines = append(lines, "- Read `"+name+"` before editing.")
 		}
 	}
-	var dirs []string
-	for _, name := range []string{"cmd", "internal", "pkg", "src", "app", "lib", "packages", "tests", "test", "docs", "scripts", "sdk"} {
-		if info, err := root.Lstat(name); err == nil && info.IsDir() {
-			dirs = append(dirs, "`"+name+"/`")
+	if file("scripts/check-fast.sh") {
+		lines = append(lines, "- Review `scripts/check-fast.sh` before running it for quick validation. Run relevant tests for changed behavior.")
+	} else {
+		if file("go.mod") {
+			lines = append(lines, "- Format changed Go files with `gofmt`. Build with `go build ./...` and test with `go test ./...`.")
 		}
-	}
-	if len(dirs) > 0 {
-		lines = append(lines, "- Project directories: "+strings.Join(dirs, ", ")+".")
-	}
-	if file("go.mod") {
-		lines = append(lines, "- Format changed Go files with `gofmt`. Build with `go build ./...` and test with `go test ./...`.")
-	}
-	if file("Cargo.toml") {
-		lines = append(lines, "- Run `cargo build` and `cargo test` for Rust changes.")
-	}
-	if file("pyproject.toml") || file("requirements.txt") {
-		lines = append(lines, "- Use the project's Python environment. Check the test runner configuration before running tests.")
-	}
-	if file("package.json") {
-		img, err := read("package.json", 1<<20)
-		if err != nil {
-			return nil, err
+		if file("Cargo.toml") {
+			lines = append(lines, "- Run `cargo build` and `cargo test` for Rust changes.")
 		}
-		var pkg struct {
-			Scripts map[string]string `json:"scripts"`
+		if file("pyproject.toml") || file("requirements.txt") {
+			lines = append(lines, "- Use the project's Python environment. Check the test runner configuration before running tests.")
 		}
-		if err := json.Unmarshal(img.Data, &pkg); err != nil {
-			return nil, fmt.Errorf("package.json: %w", err)
-		}
-		manager := "npm"
-		switch {
-		case file("pnpm-lock.yaml"):
-			manager = "pnpm"
-		case file("yarn.lock"):
-			manager = "yarn"
-		case file("bun.lock") || file("bun.lockb"):
-			manager = "bun"
-		}
-		for _, task := range []string{"build", "lint", "test"} {
-			if strings.TrimSpace(pkg.Scripts[task]) != "" {
-				lines = append(lines, "- Run `"+manager+" run "+task+"` for the "+task+" script.")
+		if file("package.json") {
+			img, err := read("package.json", 1<<20)
+			if err != nil {
+				return nil, err
+			}
+			var pkg struct {
+				Scripts map[string]string `json:"scripts"`
+			}
+			if err := json.Unmarshal(img.Data, &pkg); err != nil {
+				return nil, fmt.Errorf("package.json: %w", err)
+			}
+			manager := "npm"
+			switch {
+			case file("pnpm-lock.yaml"):
+				manager = "pnpm"
+			case file("yarn.lock"):
+				manager = "yarn"
+			case file("bun.lock") || file("bun.lockb"):
+				manager = "bun"
+			}
+			for _, task := range []string{"build", "lint", "test"} {
+				if strings.TrimSpace(pkg.Scripts[task]) != "" {
+					lines = append(lines, "- Run `"+manager+" run "+task+"` for the "+task+" script.")
+				}
 			}
 		}
-	}
-	if file("Makefile") {
-		lines = append(lines, "- Check `Makefile` for project-specific targets.")
+		if file("Makefile") {
+			lines = append(lines, "- Check `Makefile` for project-specific targets.")
+		}
 	}
 	lines = append(lines, "- Keep changes scoped to the task. Run relevant checks and report any checks skipped.")
 	block := startGuide + "\n## Working in this repository\n\n" + strings.Join(lines, "\n") + "\n" + endGuide

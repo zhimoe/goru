@@ -58,11 +58,13 @@ def table(kind, stream, sheet):
 def preview(rows, start, count):
     result = []
     truncated = False
-    for row in islice(rows, start - 1, start - 1 + count):
+    window = islice(rows, start - 1, start + count)
+    for row in islice(window, count):
         cells = ["" if v is None else str(v) for v in row[:24]]
         truncated |= len(row) > 24 or any(len(v) > 128 for v in cells)
         result.append([v[:128] for v in cells])
-    return {"start": start, "rows": result, "cells_truncated": truncated}
+    return {"start": start, "rows": result, "cells_truncated": truncated,
+            "next_start": start + count if next(window, None) is not None else None}
 
 
 def build(root: Path):
@@ -82,7 +84,7 @@ def build(root: Path):
 
     @server.tool(annotations=READ)
     def read_spreadsheet(path: str, sheet: str = "", start: int = 1, count: int = 10) -> dict:
-        """Read 1-20 rows, 1-based, first 24 columns. XLSX uses cached values."""
+        """Read 1-20 rows, 1-based, first 24 columns. Continue at next_start if present. XLSX uses cached values."""
         if start < 1 or not 1 <= count <= 20:
             raise ValueError("invalid row range")
         with source(root, path) as (kind, stream), table(kind, stream, sheet) as (_, title, rows):
@@ -108,7 +110,7 @@ def build(root: Path):
 
     @server.tool(annotations=READ)
     def read_pdf(path: str, page: int, offset: int = 0) -> dict:
-        """Read up to 4000 characters from a 1-based PDF page. No OCR."""
+        """Read up to 4000 characters from a 1-based PDF page. Continue at next_offset if present. No OCR."""
         with source(root, path) as (kind, stream):
             if kind != ".pdf" or page < 1 or offset < 0:
                 raise ValueError("expected PDF and valid page/offset")
@@ -116,8 +118,11 @@ def build(root: Path):
             if page > len(pages):
                 raise ValueError("page out of range")
             text = pages[page - 1].extract_text() or ""
-            return dict(page=page, offset=offset, text=text[offset:offset+4000],
-                        more=len(text) > offset + 4000)
+            if offset > len(text):
+                raise ValueError("offset out of range")
+            end = offset + 4000
+            return dict(page=page, offset=offset, text=text[offset:end],
+                        more=len(text) > end, next_offset=end if end < len(text) else None)
 
     return server
 

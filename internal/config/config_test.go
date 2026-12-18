@@ -120,3 +120,16 @@ func TestConfigCannotRedirectWorkspace(t *testing.T) {
 		}
 	}
 }
+
+func TestDocumentedDefaults(t *testing.T) {
+	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
+	for _, path := range []string{"", filepath.Join("..", "..", "config.example.json")} {
+		cfg, _, err := Load(t.TempDir(), path, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Server.Port != 4096 || cfg.Files.MaxUploadBytes != 8<<20 || cfg.Files.MaxSessionArtifacts != 32 {
+			t.Errorf("%q: port %d, files %+v", path, cfg.Server.Port, cfg.Files)
+		}
+	}
+}

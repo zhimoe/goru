@@ -909,3 +909,20 @@ func TestOversizedErrorOutputIsSpilled(t *testing.T) {
 		t.Fatalf("unexpected spilled error preview: %q", res.Content[:min(300, len(res.Content))])
 	}
 }
+
+func TestReadOnlyGateBlocksWriteAndExecEvenWithYolo(t *testing.T) {
+	eng, _ := newTestEngineWithSQLite(t, t.TempDir())
+	if _, err := eng.EnsureSession(t.Context(), "review", "review", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	for name, risk := range map[string]string{"write_file": protocol.RiskWrite, "run_command": protocol.RiskExec} {
+		eng.registry.Register(&tools.FuncTool{ToolName: name, Risk: risk, SkipConfirm: true, ExecuteFn: func(context.Context, map[string]any) (string, error) {
+			t.Errorf("executed %s during read-only review", name)
+			return "", nil
+		}})
+		result, trace := eng.ExecuteToolGate(t.Context(), "review", "turn", protocol.ToolCall{ID: name, Name: name}, true, nil, nil)
+		if !result.IsError || trace.Status != "denied" || !strings.Contains(trace.Error, "read-only") {
+			t.Errorf("%s: %+v", name, trace)
+		}
+	}
+}

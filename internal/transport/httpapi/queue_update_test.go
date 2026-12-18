@@ -59,7 +59,10 @@ func TestQueueUpdateRevisionAndSteerIdleStart(t *testing.T) {
 
 	// Steer while idle starts a turn instead of storing a stranded steer.
 	body := call("POST", "/s/prompt", `{"prompt":"start via steer","queue_mode":"steer"}`, "", 202)
-	if !strings.Contains(body, `"outcome":"started"`) {
+	var response struct {
+		Outcome string `json:"outcome"`
+	}
+	if err := json.Unmarshal([]byte(body), &response); err != nil || response.Outcome != "started" {
 		t.Fatalf("steer idle response: %s", body)
 	}
 	select {

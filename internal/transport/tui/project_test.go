@@ -146,3 +146,23 @@ func TestGroupedHelp(t *testing.T) {
 		t.Fatal("topic lookup failed")
 	}
 }
+
+func TestInitPrefersProjectCheck(t *testing.T) {
+	m, rt := newTestModel(t, "")
+	root := rt.Config.Workspace
+	if err := os.Mkdir(filepath.Join(root, "scripts"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string]string{"go.mod": "module demo", "scripts/check-fast.sh": "#!/bin/sh\ntouch ran\n"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(data), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.handleSlash("/init")
+	if m.initDraft == nil || strings.Count(m.initDraft.Preview, "scripts/check-fast.sh") != 1 || strings.Contains(m.initDraft.Preview, "go test ./...") {
+		t.Fatalf("unexpected draft: %+v", m.initDraft)
+	}
+	if _, err := os.Stat(filepath.Join(root, "ran")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected script output: %v", err)
+	}
+}
