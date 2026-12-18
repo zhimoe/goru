@@ -523,7 +523,10 @@ export class MoteClient {
 
   async queue(sessionId: string): Promise<QueueState> {
     const data = await this.request<Partial<QueueState>>("GET", this.sessionPath(sessionId, "queue"));
-    return { revision: data.revision ?? 0, steering: data.steering ?? [], followup: data.followup ?? [] };
+    if (typeof data.revision !== "number" || !Number.isSafeInteger(data.revision) || data.revision < 0) {
+      throw new Error("invalid or missing queue revision");
+    }
+    return { revision: data.revision, steering: data.steering ?? [], followup: data.followup ?? [] };
   }
 
   updateQueueItem(

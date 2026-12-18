@@ -23,7 +23,7 @@ func TestEnums(t *testing.T) {
 			t.Error("accepted ToolStatus", v)
 		}
 	}
-	for _, v := range []string{"running", "finished", "interrupted"} {
+	for _, v := range []string{"queued", "running", "finished", "interrupted"} {
 		if got, err := ParseRunStatus(v); err != nil || string(got) != v {
 			t.Error(v, err)
 		}

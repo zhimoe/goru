@@ -262,7 +262,7 @@ func (s *Server) handleUpdateQueueItem(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Text             *string                     `json:"text"`
 		Images           *[]protocol.ImageAttachment `json:"images"`
-		ExpectedRevision int64                       `json:"expected_revision"`
+		ExpectedRevision *int64                      `json:"expected_revision"`
 	}
 	if err := json.UnmarshalRead(r.Body, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -272,7 +272,7 @@ func (s *Server) handleUpdateQueueItem(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "text or images is required"})
 		return
 	}
-	item, err := s.rt.UpdateQueued(r.Context(), sid, r.PathValue("itemID"), runtime.QueuePatch{Text: body.Text, Images: body.Images}, body.ExpectedRevision)
+	item, revision, err := s.rt.EditQueue(r.Context(), sid, r.PathValue("itemID"), runtime.QueuePatch{Text: body.Text, Images: body.Images}, body.ExpectedRevision)
 	if err != nil {
 		status := http.StatusBadRequest
 		if errors.Is(err, store.ErrQueueConflict) {
@@ -287,7 +287,7 @@ func (s *Server) handleUpdateQueueItem(w http.ResponseWriter, r *http.Request) {
 	broker.Lock()
 	s.publishQueueLocked(broker, sid)
 	broker.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"item": item, "revision": s.rt.QueueRevision(r.Context(), sid)})
+	writeJSON(w, http.StatusOK, map[string]any{"item": item, "revision": revision})
 }
 
 func (s *Server) handleRemoveQueueItem(w http.ResponseWriter, r *http.Request) {

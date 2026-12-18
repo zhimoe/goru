@@ -377,6 +377,10 @@ func (m *MemoryStore) SaveTurnRun(_ context.Context, run protocol.TurnRun) error
 	defer m.mu.Unlock()
 	runs := m.runs[run.SessionID]
 	if i := slices.IndexFunc(runs, func(r protocol.TurnRun) bool { return r.TurnID == run.TurnID }); i >= 0 {
+		old := runs[i].Status
+		if old != run.Status && !(old == protocol.TurnRunQueued && (run.Status == protocol.TurnRunRunning || run.Status == protocol.TurnRunFinished)) && !(old == protocol.TurnRunRunning && (run.Status == protocol.TurnRunFinished || run.Status == protocol.TurnRunInterrupted)) {
+			return ErrJobBusy
+		}
 		runs[i] = run
 		return nil
 	}
@@ -458,18 +462,30 @@ func (m *MemoryStore) PendingSteers(_ context.Context, sid string) ([]protocol.M
 	return out, nil
 }
 
-func (m *MemoryStore) UpdateSteer(_ context.Context, sid, id, text string) (bool, error) {
+func (m *MemoryStore) EditQueued(ctx context.Context, item protocol.QueuedPrompt, rev int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	list := m.steers[sid]
-	idx := slices.IndexFunc(list, func(p protocol.QueuedPrompt) bool { return p.ID == id })
-	if idx < 0 {
-		return false, nil
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	list[idx].Text = text
-	m.steers[sid] = list
+	sid := item.SessionID
+	if m.revisions[sid] != rev {
+		return ErrQueueConflict
+	}
+	list := m.followUps[sid]
+	if item.Kind == "steer" {
+		list = m.steers[sid]
+	} else if item.Kind != "followup" {
+		return ErrNotFound
+	}
+	idx := slices.IndexFunc(list, func(p protocol.QueuedPrompt) bool { return p.ID == item.ID })
+	if idx < 0 {
+		return ErrNotFound
+	}
+	list[idx].Text = item.Text
+	list[idx].Images = slices.Clone(item.Images)
 	m.revisions[sid]++
-	return true, nil
+	return nil
 }
 
 func (m *MemoryStore) RemoveSteer(_ context.Context, sid, id string) (bool, error) {
@@ -530,21 +546,6 @@ func (m *MemoryStore) PopFollowUp(_ context.Context, sid string) (protocol.Queue
 	return item, true, nil
 }
 
-func (m *MemoryStore) UpdateFollowUp(_ context.Context, sid, id, text string, images []protocol.ImageAttachment) (bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	list := m.followUps[sid]
-	idx := slices.IndexFunc(list, func(p protocol.QueuedPrompt) bool { return p.ID == id })
-	if idx < 0 {
-		return false, nil
-	}
-	list[idx].Text = text
-	list[idx].Images = slices.Clone(images)
-	m.followUps[sid] = list
-	m.revisions[sid]++
-	return true, nil
-}
-
 func (m *MemoryStore) RemoveFollowUp(_ context.Context, sid, id string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -586,6 +587,12 @@ func (m *MemoryStore) SaveQueuedJob(j Job) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r := j.Run
+	if err := r.Validate(); err != nil {
+		return err
+	}
+	if j.FromQueue && r.Status != protocol.TurnRunRunning || !j.FromQueue && r.Status != protocol.TurnRunQueued {
+		return ErrJobBusy
+	}
 	sid := r.SessionID
 	if _, ok := m.sessions[sid]; !ok {
 		return ErrNotFound

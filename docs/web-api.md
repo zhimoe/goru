@@ -29,7 +29,7 @@ curl -fsS -H "$auth" "$api/sessions/$sid/state"
 | `POST /api/v1/asks/{id}` | 使用提问 ID，提交 `{"answer":"答复内容"}`。 |
 | `POST /api/v1/sessions/{id}/prompt` | `wait: false` 返回 `202` 和 `trace.turn_id`。引擎工作与 HTTP 请求或 WebSocket 连接的结束解耦。运行记录写入成功后才接受任务，可以用现有 `/cancel` 取消。 |
 | `GET /api/v1/sessions/{id}/queue` | 返回 `revision`、steering 和 followup；每项带 `created_at`。排队轮次的 item.id 即 trace.turn_id。 |
-| `PATCH /api/v1/sessions/{id}/queue/{itemID}` | 编辑排队项的 `text` / `images`（steer 仅文本）；可携带 `expected_revision`，与当前 revision 不一致返回 409。成功返回更新项和 `revision`，并发布 `queue_update`。 |
+| `PATCH /api/v1/sessions/{id}/queue/{itemID}` | 编辑排队项的 `text` / `images`（steer 仅文本）；可携带 `expected_revision`（显式 0 也参与比较），与当前 revision 不一致或并发修改冲突时返回 409，重新读取后再编辑。成功返回更新项和 `revision`，并发布 `queue_update`。 |
 | `DELETE /api/v1/sessions/{id}/queue/{itemID}` | 撤回待执行项，返回 removed 并递增 revision。已开始的轮次使用 /cancel。 |
 | `POST /api/v1/sessions/{id}/queue/clear` | 清空待执行项并递增 revision。撤回的排队轮次记为 finished，stop_reason 为 cancelled。 |
 | `POST /api/v1/sessions/{id}/runs/{turnID}/retry` | SQLite 租约过期并归档后可显式重试，需新 Idempotency-Key。返回 202 和新的 trace.turn_id。 |

@@ -559,7 +559,7 @@ class AsyncMoteHTTPClient:
     async def queue(self, session_id: str) -> dict:
         data = await self._request("GET", _session(session_id, "queue"))
         return {
-            "revision": data.get("revision") or 0,
+            "revision": data["revision"],
             "steering": data.get("steering") or [],
             "followup": data.get("followup") or [],
         }

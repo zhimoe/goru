@@ -73,24 +73,30 @@ func (r *Runtime) QueueFollowUp(ctx context.Context, sessionID, text string, ima
 	return item, nil
 }
 
-// QueueRevision returns the persisted queue revision for sessionID.
-func (r *Runtime) QueueRevision(ctx context.Context, sessionID string) int64 {
-	if qs, ok := r.Store.(store.QueueRevisionStore); ok {
-		if rev, err := qs.QueueRevision(ctx, sessionID); err == nil {
-			return rev
+// QueueState retries if a writer changed either queue during the snapshot.
+func (r *Runtime) QueueState(ctx context.Context, sid string) (QueueState, error) {
+	qs, ok := r.Store.(store.QueueRevisionStore)
+	if !ok {
+		return QueueState{}, errors.New("queue revisions unavailable")
+	}
+	for range 4 {
+		before, err := qs.QueueRevision(ctx, sid)
+		if err != nil {
+			return QueueState{}, err
+		}
+		steering, follow, err := r.ListQueue(ctx, sid)
+		if err != nil {
+			return QueueState{}, err
+		}
+		after, err := qs.QueueRevision(ctx, sid)
+		if err != nil {
+			return QueueState{}, err
+		}
+		if before == after {
+			return QueueState{Revision: after, Steering: steering, FollowUp: follow}, nil
 		}
 	}
-	return 0
-}
-
-// QueueState returns pending steering instructions, follow-up prompts and the
-// session queue revision.
-func (r *Runtime) QueueState(ctx context.Context, sessionID string) (QueueState, error) {
-	steering, followUp, err := r.ListQueue(ctx, sessionID)
-	if err != nil {
-		return QueueState{}, err
-	}
-	return QueueState{Revision: r.QueueRevision(ctx, sessionID), Steering: steering, FollowUp: followUp}, nil
+	return QueueState{}, store.ErrQueueConflict
 }
 
 // ListQueue returns pending steering instructions and follow-up prompts for sessionID.
@@ -129,82 +135,62 @@ func (r *Runtime) PopFollowUp(ctx context.Context, sessionID string) (protocol.Q
 	return item, true, nil
 }
 
-// UpdateQueued edits a queued steer or follow-up item's text/images. When
-// expectedRevision is non-zero it must match the current queue revision.
-func (r *Runtime) UpdateQueued(ctx context.Context, sessionID, id string, patch QueuePatch, expectedRevision int64) (protocol.QueuedPrompt, error) {
-	if expectedRevision != 0 {
-		current := r.QueueRevision(ctx, sessionID)
-		if current != expectedRevision {
-			return protocol.QueuedPrompt{}, store.ErrQueueConflict
-		}
+// UpdateQueued preserves the legacy in-process API, where zero disables the precondition.
+func (r *Runtime) UpdateQueued(ctx context.Context, sid, id string, patch QueuePatch, expected int64) (protocol.QueuedPrompt, error) {
+	var rev *int64
+	if expected != 0 {
+		rev = &expected
 	}
-	steering, followUp, err := r.ListQueue(ctx, sessionID)
+	item, _, err := r.EditQueue(ctx, sid, id, patch, rev)
+	return item, err
+}
+
+func (r *Runtime) EditQueue(ctx context.Context, sid, id string, patch QueuePatch, expected *int64) (protocol.QueuedPrompt, int64, error) {
+	var item protocol.QueuedPrompt
+	state, err := r.QueueState(ctx, sid)
 	if err != nil {
-		return protocol.QueuedPrompt{}, err
+		return item, 0, err
 	}
-	for _, item := range steering {
-		if item.ID != id {
-			continue
-		}
-		if patch.Images != nil {
-			return protocol.QueuedPrompt{}, errors.New("steer accepts a text prompt only")
-		}
-		text := item.Text
-		if patch.Text != nil {
-			text = strings.TrimSpace(*patch.Text)
-		}
-		if text == "" {
-			return protocol.QueuedPrompt{}, errors.New("instruction is required")
-		}
-		uq, ok := r.Store.(interface {
-			UpdateSteer(context.Context, string, string, string) (bool, error)
-		})
-		if !ok {
-			return protocol.QueuedPrompt{}, errors.New("steer queue update unavailable")
-		}
-		updated, err := uq.UpdateSteer(ctx, sessionID, id, text)
-		if err != nil {
-			return protocol.QueuedPrompt{}, err
-		}
-		if !updated {
-			return protocol.QueuedPrompt{}, store.ErrNotFound
-		}
-		item.Text = text
-		r.publishQueueUpdate(ctx, sessionID)
-		return item, nil
+	if expected != nil && *expected != state.Revision {
+		return item, 0, store.ErrQueueConflict
 	}
-	for _, item := range followUp {
-		if item.ID != id {
-			continue
+	for _, list := range [][]protocol.QueuedPrompt{state.Steering, state.FollowUp} {
+		for _, candidate := range list {
+			if candidate.ID == id {
+				item = candidate
+				break
+			}
 		}
-		fq, ok := r.Store.(store.FollowUpQueue)
-		if !ok {
-			return protocol.QueuedPrompt{}, errors.New("follow-up queue unavailable")
+		if item.ID != "" {
+			break
 		}
-		text := item.Text
-		if patch.Text != nil {
-			text = strings.TrimSpace(*patch.Text)
-		}
-		images := item.Images
-		if patch.Images != nil {
-			images = *patch.Images
-		}
-		if text == "" && len(images) == 0 {
-			return protocol.QueuedPrompt{}, errors.New("prompt text is required")
-		}
-		updated, err := fq.UpdateFollowUp(ctx, sessionID, id, text, images)
-		if err != nil {
-			return protocol.QueuedPrompt{}, err
-		}
-		if !updated {
-			return protocol.QueuedPrompt{}, store.ErrNotFound
-		}
-		item.Text = text
-		item.Images = images
-		r.publishQueueUpdate(ctx, sessionID)
-		return item, nil
 	}
-	return protocol.QueuedPrompt{}, store.ErrNotFound
+	if item.ID == "" {
+		return item, 0, store.ErrNotFound
+	}
+	if patch.Images != nil {
+		if item.Kind == "steer" {
+			return item, 0, errors.New("steer accepts a text prompt only")
+		}
+		item.Images = *patch.Images
+	}
+	if patch.Text != nil {
+		item.Text = strings.TrimSpace(*patch.Text)
+	}
+	if item.Text == "" && len(item.Images) == 0 {
+		return item, 0, errors.New("prompt text is required")
+	}
+	editor, ok := r.Store.(interface {
+		EditQueued(context.Context, protocol.QueuedPrompt, int64) error
+	})
+	if !ok {
+		return item, 0, errors.New("queue update unavailable")
+	}
+	if err := editor.EditQueued(ctx, item, state.Revision); err != nil {
+		return item, 0, err
+	}
+	r.publishQueueUpdate(ctx, sid)
+	return item, state.Revision + 1, nil
 }
 
 // RemoveQueued deletes one queued steer or follow-up item by ID.
@@ -243,7 +229,7 @@ func (r *Runtime) ClearQueue(ctx context.Context, sessionID string) error {
 func (r *Runtime) QueueUpdatePayload(ctx context.Context, sessionID string) map[string]any {
 	state, err := r.QueueState(ctx, sessionID)
 	if err != nil {
-		return map[string]any{"revision": int64(0), "steering": []protocol.QueuedPrompt{}, "followup": []protocol.QueuedPrompt{}}
+		return map[string]any{"resync_required": true}
 	}
 	return map[string]any{"revision": state.Revision, "steering": state.Steering, "followup": state.FollowUp}
 }

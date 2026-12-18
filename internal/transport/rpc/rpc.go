@@ -437,13 +437,22 @@ func (s *Server) handleRequest(ctx context.Context, req jsonRPCMessage) {
 			}
 			patch.Images = &images
 		}
-		item, err := s.rt.UpdateQueued(ctx, sid, str("id"), patch, int64Param("expected_revision"))
+		var expected *int64
+		if raw, ok := p["expected_revision"]; ok {
+			rev := int64Param("expected_revision")
+			if raw != float64(rev) && raw != rev && raw != int(rev) {
+				reply(nil, fmt.Errorf("expected_revision must be an integer"))
+				return
+			}
+			expected = &rev
+		}
+		item, revision, err := s.rt.EditQueue(ctx, sid, str("id"), patch, expected)
 		if err != nil {
 			reply(nil, err)
 			return
 		}
 		s.publishEvent(sid, protocol.Event{SessionID: sid, Type: protocol.EventQueueUpdate, Payload: s.rt.QueueUpdatePayload(ctx, sid)})
-		reply(map[string]any{"item": item, "revision": s.rt.QueueRevision(ctx, sid)}, nil)
+		reply(map[string]any{"item": item, "revision": revision}, nil)
 
 	case "queue.remove":
 		sid := str("session_id")

@@ -88,7 +88,7 @@ CREATE INDEX IF NOT EXISTS idx_traces_session ON traces(session_id, started_at D
 CREATE TABLE IF NOT EXISTS turn_runs (
 	turn_id TEXT PRIMARY KEY,
 	session_id TEXT NOT NULL,
-	status TEXT NOT NULL,
+	status TEXT NOT NULL CHECK(status IN ('queued','running','finished','interrupted')),
 	stop_reason TEXT NOT NULL,
 	created_at INTEGER NOT NULL,
 	finished_at INTEGER NOT NULL
@@ -879,10 +879,20 @@ func (s *SQLiteStore) SaveTurnRun(ctx context.Context, run protocol.TurnRun) err
 	if !run.FinishedAt.IsZero() {
 		finishedAt = run.FinishedAt.UnixNano()
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO turn_runs (turn_id, session_id, status, stop_reason, created_at, finished_at)
+	res, err := s.db.ExecContext(ctx, `INSERT INTO turn_runs (turn_id, session_id, status, stop_reason, created_at, finished_at)
 		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(turn_id) DO UPDATE SET
-		status = excluded.status, stop_reason = excluded.stop_reason, finished_at = excluded.finished_at`,
+		status = excluded.status, stop_reason = excluded.stop_reason, finished_at = excluded.finished_at
+ WHERE turn_runs.session_id=excluded.session_id AND (turn_runs.status=excluded.status OR
+ (turn_runs.status='queued' AND excluded.status IN ('running','finished')) OR
+ (turn_runs.status='running' AND excluded.status IN ('finished','interrupted')))`,
 		run.TurnID, run.SessionID, run.Status, run.StopReason, run.CreatedAt.UnixNano(), finishedAt)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return ErrJobBusy
+	}
 	return err
 }
 

@@ -401,7 +401,7 @@ class MoteHTTPClient:
     def queue(self, session_id: str) -> dict[str, Any]:
         data = self._request("GET", _session_path(session_id, "queue"))
         return {
-            "revision": data.get("revision") or 0,
+            "revision": data["revision"],
             "steering": data.get("steering") or [],
             "followup": data.get("followup") or [],
         }
@@ -934,7 +934,7 @@ class MoteSubprocessClient:
     def queue_list(self, session_id: str) -> dict[str, Any]:
         res = self.call("queue.list", {"session_id": session_id})
         return {
-            "revision": res.get("revision") or 0,
+            "revision": res["revision"],
             "steering": res.get("steering") or [],
             "followup": res.get("followup") or [],
         }

@@ -573,7 +573,10 @@ export class MoteRpcClient {
 
   async listQueue(sessionId: string): Promise<QueueState> {
     const data = await this.call<Partial<QueueState>>("queue.list", { session_id: sessionId });
-    return { revision: data.revision ?? 0, steering: data.steering ?? [], followup: data.followup ?? [] };
+    if (typeof data.revision !== "number" || !Number.isSafeInteger(data.revision) || data.revision < 0) {
+      throw new Error("invalid or missing queue revision");
+    }
+    return { revision: data.revision, steering: data.steering ?? [], followup: data.followup ?? [] };
   }
 
   updateQueued(
