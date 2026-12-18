@@ -359,6 +359,7 @@ func runServe(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	host := fs.String("host", "", "Bind host (default 127.0.0.1)")
 	port := fs.Int("port", 0, "Bind port (default 4096; pass --port 0 for an ephemeral port)")
 	token := fs.String("token", "", "Bearer auth token (auto-generated if binding non-loopback)")
+	uploadLimit := fs.Int("max-upload-bytes", 0, "Override the file upload limit (0 uses configuration)")
 	enableFiles := fs.Bool("files", false, "Enable authenticated session uploads and artifact publishing")
 	noWeb := fs.Bool("no-web", false, "Disable embedded Web Terminal UI")
 	printReady := fs.Bool("print-ready", false, "Write one JSON ready line to stdout after listening")
@@ -384,6 +385,7 @@ func runServe(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 
 	opts := cf.toRuntimeOptions()
 	opts.EnableFiles = *enableFiles
+	opts.MaxUploadBytes = *uploadLimit
 	rt, err := runtime.New(serveCtx, opts)
 	if err != nil {
 		fmt.Fprintf(stderr, "init error: %v\n", err)

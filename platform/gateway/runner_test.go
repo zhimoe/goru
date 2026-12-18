@@ -79,7 +79,7 @@ func TestDockerRunnerProvisionIsolationDestroySnapshotRestore(t *testing.T) {
 	if !strings.Contains(joined, "-p\x00127.0.0.1:"+u.Port()+":4096") {
 		t.Errorf("published port not bound to loopback: %v", run)
 	}
-	if !strings.Contains(joined, "mote serve --host 0.0.0.0 --port 4096 --files --workspace /var/lib/mote/work") {
+	if !strings.Contains(joined, "mote serve --host 0.0.0.0 --port 4096 --files --workspace /var/lib/mote/work --max-upload-bytes 52428800") {
 		t.Errorf("worker command missing: %v", run)
 	}
 	if strings.Contains(joined, "container-abc") {

@@ -160,7 +160,11 @@ func (r *DockerRunner) allocatePort() (int, error) {
 }
 
 func (r *DockerRunner) containerArgs(spec WorkerSpec, port int, name, volume string) ([]string, error) {
-	script := "mkdir -p /var/lib/mote/work /var/lib/mote/data /var/lib/mote/config && exec mote serve --host 0.0.0.0 --port 4096 --files --workspace /var/lib/mote/work"
+	quotas, err := spec.Quotas.WithDefaults()
+	if err != nil {
+		return nil, err
+	}
+	script := "mkdir -p /var/lib/mote/work /var/lib/mote/data /var/lib/mote/config && exec mote serve --host 0.0.0.0 --port 4096 --files --workspace /var/lib/mote/work" + fmt.Sprintf(" --max-upload-bytes %d", quotas.MaxUploadBytes)
 	args := []string{
 		"run", "-d",
 		"--name", name,

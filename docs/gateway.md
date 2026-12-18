@@ -48,7 +48,7 @@ MOTE_GATEWAY_SIGNING_KEY='replace-with-32+-random-bytes' \
 | `max_sessions` | 50 | 网关记录的会话数上限，超出返回 429 `quota_exceeded`，不发起 worker 创建请求。 |
 | `max_storage_bytes` | 512 MiB | 工作区上传与归档产物总字节数上限。 |
 | `max_daily_prompts` | 500 | 每工作区每 UTC 日提示次数；worker 非 2xx 时回滚计数。 |
-| `max_upload_bytes` | 50 MiB | 单个上传/签名上传上限。 |
+| `max_upload_bytes` | 50 MiB | 单个上传和签名上传上限。新建 Docker worker 以 `--max-upload-bytes` 同步该配置，已运行的旧 worker 需更新启动参数。 |
 
 `GET /api/workspaces/{wid}/usage` 返回会话数、存储字节、当日提示次数、日期和配额。并发/模型费用计费尚未在网关实现，按部署需要接入外部计费系统。
 
@@ -58,7 +58,7 @@ MOTE_GATEWAY_SIGNING_KEY='replace-with-32+-random-bytes' \
 
 工作区路由集中在 `/api/workspaces/{wid}/...`，网关转发到该工作区 worker 的 `/api/v1/...`：
 
-- `GET/POST /api/workspaces/{wid}/sessions`：列出当前用户会话或创建会话（自动记录创建者）。`DELETE /api/workspaces/{wid}/sessions/{sid}` 删除会话并清理网关文件快照与对象。
+- `GET/POST /api/workspaces/{wid}/sessions`：列出当前用户会话或创建会话（自动记录创建者）。`DELETE /api/workspaces/{wid}/sessions/{sid}` 删除会话并清理网关文件快照与对象。清理失败返回 503 `cleanup_pending`，保留清理记录，再次调用 DELETE 可重试。
 - `POST .../sessions/{sid}/prompt`、`/cancel`、`/steer`、`/compact`、`/fork`、`/rewind`、`/rename` 转发到 worker；`prompt` 预留当日配额，`Idempotency-Key` 与 `X-Request-ID` 透传。
 - `GET .../sessions/{sid}/state`、`/messages`、`/traces`、`/queue`、`/runs/{turnID}` 透传；`/state` 同时记录待审批/待提问的归属。
 - `GET .../sessions/{sid}/events` 透传 SSE，保留 `Last-Event-ID` 重连；网关逐行转发并在观察到 `approval_required`/`ask_required` 时记录交互归属，在 `approval_resolved`/`ask_resolved`/`done` 时清理。

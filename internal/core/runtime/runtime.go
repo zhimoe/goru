@@ -49,6 +49,7 @@ type Options struct {
 	DisableMCP     bool
 	DisableTools   bool
 	EnableFiles    bool
+	MaxUploadBytes int
 	HTTPClient     *http.Client
 	CustomProvider llm.Provider
 }
@@ -207,6 +208,9 @@ func New(ctx context.Context, opts Options) (*Runtime, error) {
 	cfg, creds, err := config.Load(absWS, opts.ConfigPath, trusted)
 	if err != nil {
 		return nil, err
+	}
+	if opts.MaxUploadBytes != 0 {
+		cfg.Files.MaxUploadBytes = opts.MaxUploadBytes
 	}
 	if opts.ApprovalMode != "" {
 		cfg.Permissions.Mode = opts.ApprovalMode

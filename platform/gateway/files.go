@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"net/url"
@@ -56,15 +57,24 @@ func validSHA256(value string) bool {
 	return true
 }
 
-func (s *Server) checkStorageQuota(ctx context.Context, ws Workspace, add int64) *APIError {
-	used, err := s.store.SumFileBytes(ctx, ws.ID)
-	if err != nil {
-		return apiErr(http.StatusInternalServerError, "internal_error", "could not compute storage usage")
+func (s *Server) discardObject(ctx context.Context, f FileRecord) {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := s.objects.Delete(cleanup, f.ObjectKey); err != nil {
+		slog.Error("discard object", "file_id", f.ID, "error", err)
 	}
-	if add > 0 && used+add > ws.Quotas.MaxStorageBytes {
-		return apiErr(http.StatusRequestEntityTooLarge, "quota_exceeded", "workspace storage quota exceeded")
+}
+
+func (s *Server) reserveUpload(w http.ResponseWriter, r *http.Request, ws Workspace, f FileRecord) bool {
+	if err := s.store.reserveFile(r.Context(), f, ws.Quotas.MaxStorageBytes, s.now().Add(-s.signer.ttl-time.Second)); err != nil {
+		if errors.Is(err, ErrQuota) {
+			writeError(w, 413, "quota_exceeded", "workspace storage quota exceeded")
+		} else {
+			writeError(w, 500, "internal_error", "could not reserve upload")
+		}
+		return false
 	}
-	return nil
+	return true
 }
 
 func (s *Server) uploadStreamToWorker(ctx context.Context, ws Workspace, sid, name string, body io.Reader, size int64) (workerArtifact, int, string, error) {
@@ -96,6 +106,7 @@ func (s *Server) uploadStreamToWorker(ctx context.Context, ws Workspace, sid, na
 }
 
 func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
+	defer s.lockFiles(r.PathValue("wid"), r.PathValue("sid"))()
 	ws, rec, _, apiE := s.sessionAccess(r, r.PathValue("wid"), r.PathValue("sid"), RoleMember)
 	if apiE != nil {
 		writeError(w, apiE.Status, apiE.Code, apiE.Message)
@@ -116,16 +127,25 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer os.Remove(tempPath)
-	if apiE := s.checkStorageQuota(r.Context(), ws, size); apiE != nil {
-		writeError(w, apiE.Status, apiE.Code, apiE.Message)
-		return
-	}
 	now := s.now().UTC()
 	f := FileRecord{
 		ID: newID(), WorkspaceID: ws.ID, SessionID: rec.ID, UserID: currentPrincipal(r).User.ID,
-		Name: name, Kind: "input", Size: size, SHA256: digest, Status: "stored", CreatedAt: now,
+		Name: name, Kind: "input", Size: size, SHA256: digest, Status: FileUploading, CreatedAt: now,
 	}
 	f.ObjectKey = objectKey(ws, rec.ID, f.ID)
+	if !s.reserveUpload(w, r, ws, f) {
+		return
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+			defer cancel()
+			if err := s.store.DeleteFile(ctx, f.ID); err != nil {
+				slog.Error("release file quota", "file_id", f.ID, "error", err)
+			}
+		}
+	}()
 	file, err := os.Open(tempPath)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not read upload")
@@ -145,14 +165,14 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 
 	workerFile, err := os.Open(tempPath)
 	if err != nil {
-		_ = s.objects.Delete(r.Context(), f.ObjectKey)
+		s.discardObject(r.Context(), f)
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not read upload")
 		return
 	}
 	art, status, msg, err := s.uploadStreamToWorker(r.Context(), ws, rec.ID, name, workerFile, size)
 	_ = workerFile.Close()
 	if err != nil || status < 200 || status >= 300 {
-		_ = s.objects.Delete(r.Context(), f.ObjectKey)
+		s.discardObject(r.Context(), f)
 		if err != nil {
 			writeError(w, http.StatusBadGateway, "worker_error", "workspace worker unavailable")
 			return
@@ -172,15 +192,17 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	f.WorkerArtifactID = art.ID
 	f.Path = art.Path
 	f.Status = "complete"
-	if err := s.store.InsertFile(r.Context(), f); err != nil {
-		_ = s.objects.Delete(r.Context(), f.ObjectKey)
+	if err := s.store.CompleteFile(context.WithoutCancel(r.Context()), f.ID, art.ID, art.Path); err != nil {
+		s.discardObject(r.Context(), f)
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not record upload")
 		return
 	}
+	committed = true
 	writeJSON(w, http.StatusCreated, f)
 }
 
 func (s *Server) handleUploadInit(w http.ResponseWriter, r *http.Request) {
+	defer s.lockFiles(r.PathValue("wid"), r.PathValue("sid"))()
 	ws, rec, _, apiE := s.sessionAccess(r, r.PathValue("wid"), r.PathValue("sid"), RoleMember)
 	if apiE != nil {
 		writeError(w, apiE.Status, apiE.Code, apiE.Message)
@@ -207,10 +229,6 @@ func (s *Server) handleUploadInit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_sha256", "sha256 must be 64 hexadecimal characters")
 		return
 	}
-	if apiE := s.checkStorageQuota(r.Context(), ws, body.Size); apiE != nil {
-		writeError(w, apiE.Status, apiE.Code, apiE.Message)
-		return
-	}
 	now := s.now().UTC()
 	f := FileRecord{
 		ID: newID(), WorkspaceID: ws.ID, SessionID: rec.ID, UserID: currentPrincipal(r).User.ID,
@@ -218,8 +236,7 @@ func (s *Server) handleUploadInit(w http.ResponseWriter, r *http.Request) {
 		Status: "pending", CreatedAt: now,
 	}
 	f.ObjectKey = objectKey(ws, rec.ID, f.ID)
-	if err := s.store.InsertFile(r.Context(), f); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "could not reserve upload")
+	if !s.reserveUpload(w, r, ws, f) {
 		return
 	}
 	token := s.signer.Sign("put", f)
@@ -235,6 +252,7 @@ func (s *Server) handleSignedUpload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "invalid_token", "upload URL is invalid or expired")
 		return
 	}
+	defer s.lockFiles(tok.WorkspaceID, tok.SessionID)()
 	f, err := s.store.GetFile(r.Context(), tok.FileID)
 	if errors.Is(err, ErrNotFound) {
 		writeError(w, http.StatusNotFound, "not_found", "upload not found")
@@ -252,6 +270,8 @@ func (s *Server) handleSignedUpload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusRequestEntityTooLarge, "file_too_large", "upload exceeds declared size")
 		return
 	}
+	// A losing PUT must never remove the object published by another request.
+	f.ObjectKey += "." + newID()
 	info, err := s.objects.Put(r.Context(), f.ObjectKey, r.Body, f.Size)
 	if err != nil {
 		if errors.Is(err, ErrObjectTooLarge) {
@@ -262,13 +282,15 @@ func (s *Server) handleSignedUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if info.Size != f.Size || info.SHA256 != f.SHA256 {
-		_ = s.objects.Delete(r.Context(), f.ObjectKey)
-		_ = s.store.DeleteFile(r.Context(), f.ID)
+		s.discardObject(r.Context(), f)
+		if err := s.store.cancelPending(context.WithoutCancel(r.Context()), f.ID); err != nil {
+			slog.Error("cancel pending upload", "file_id", f.ID, "error", err)
+		}
 		writeError(w, http.StatusBadRequest, "digest_mismatch", "uploaded bytes do not match declared size or sha256")
 		return
 	}
-	if err := s.store.MarkFileStored(r.Context(), f.ID, info.Size, info.SHA256); err != nil {
-		_ = s.objects.Delete(r.Context(), f.ObjectKey)
+	if err := s.store.MarkFileStored(context.WithoutCancel(r.Context()), f.ID, f.ObjectKey, info.Size, info.SHA256); err != nil {
+		s.discardObject(r.Context(), f)
 		writeError(w, http.StatusConflict, "invalid_state", "upload state changed")
 		return
 	}
@@ -276,6 +298,7 @@ func (s *Server) handleSignedUpload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUploadComplete(w http.ResponseWriter, r *http.Request) {
+	defer s.lockFiles(r.PathValue("wid"), r.PathValue("sid"))()
 	ws, rec, _, apiE := s.sessionAccess(r, r.PathValue("wid"), r.PathValue("sid"), RoleMember)
 	if apiE != nil {
 		writeError(w, apiE.Status, apiE.Code, apiE.Message)
@@ -313,7 +336,7 @@ func (s *Server) handleUploadComplete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, "worker_rejected", cmpError(msg, "worker rejected upload"))
 		return
 	}
-	if err := s.store.CompleteFile(r.Context(), f.ID, art.ID, art.Path); err != nil {
+	if err := s.store.CompleteFile(context.WithoutCancel(r.Context()), f.ID, art.ID, art.Path); err != nil {
 		writeError(w, http.StatusConflict, "invalid_state", "upload already completed")
 		return
 	}
@@ -329,6 +352,7 @@ func cmpError(value, fallback string) string {
 }
 
 func (s *Server) handleArtifacts(w http.ResponseWriter, r *http.Request) {
+	defer s.lockFiles(r.PathValue("wid"), r.PathValue("sid"))()
 	ws, rec, _, apiE := s.sessionAccess(r, r.PathValue("wid"), r.PathValue("sid"), RoleViewer)
 	if apiE != nil {
 		writeError(w, apiE.Status, apiE.Code, apiE.Message)
@@ -432,8 +456,11 @@ func (s *Server) archiveArtifact(r *http.Request, ws Workspace, rec SessionRecor
 		return err
 	}
 	f.Size, f.SHA256 = info.Size, info.SHA256
-	if err := s.store.InsertFile(r.Context(), f); err != nil {
-		_ = s.objects.Delete(r.Context(), f.ObjectKey)
+	if err := s.store.reserveFile(r.Context(), f, ws.Quotas.MaxStorageBytes, s.now().Add(-s.signer.ttl-time.Second)); err != nil {
+		s.discardObject(r.Context(), f)
+		if errors.Is(err, ErrQuota) {
+			return apiErr(413, "quota_exceeded", "workspace storage quota exceeded")
+		}
 		if errors.Is(err, ErrConflict) {
 			return nil // another request archived the same worker artifact first
 		}
@@ -461,7 +488,7 @@ func (s *Server) handleArtifactDownload(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not load artifact")
 		return
 	}
-	if f.WorkspaceID != ws.ID || f.SessionID != rec.ID || f.Status == "pending" {
+	if f.WorkspaceID != ws.ID || f.SessionID != rec.ID || !f.Status.readable() {
 		writeError(w, http.StatusNotFound, "not_found", "artifact not found")
 		return
 	}
@@ -492,7 +519,7 @@ func (s *Server) handleDownloadURL(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not load file ownership")
 		return
 	}
-	if f.Status == "pending" || f.Status == "deleted" || f.ObjectKey == "" {
+	if !f.Status.readable() || f.ObjectKey == "" {
 		writeError(w, http.StatusConflict, "file_unavailable", "file is not ready for download")
 		return
 	}

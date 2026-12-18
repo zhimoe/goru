@@ -72,6 +72,10 @@ CREATE TABLE IF NOT EXISTS session_reservations (
  workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
  id TEXT NOT NULL, nonce TEXT NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY(workspace_id,id)
 );
+CREATE TABLE IF NOT EXISTS session_cleanup (
+ workspace_id TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(workspace_id,id),
+ FOREIGN KEY(workspace_id,id) REFERENCES sessions(workspace_id,id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS files (
 	id TEXT PRIMARY KEY,
 	workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
@@ -415,7 +419,9 @@ func (s *Store) DeleteWorkspace(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	if n, e := res.RowsAffected(); e != nil {
+		return e
+	} else if n == 0 {
 		return ErrNotFound
 	}
 	return nil
@@ -521,10 +527,27 @@ func (s *Store) UpdateSessionTitle(ctx context.Context, workspaceID, id, title s
 	return err
 }
 
-// DeleteSession removes one session record.
-func (s *Store) DeleteSession(ctx context.Context, workspaceID, id string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE workspace_id=? AND id=?`, workspaceID, id)
+func (s *Store) markCleanup(ctx context.Context, wid, id string) error {
+	_, err := s.db.ExecContext(ctx, "INSERT OR IGNORE INTO session_cleanup VALUES(?,?)", wid, id)
 	return err
+}
+
+func (s *Store) cleanupPending(ctx context.Context, wid, id string) (bool, error) {
+	var pending bool
+	err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM session_cleanup WHERE workspace_id=? AND id=?)", wid, id).Scan(&pending)
+	return pending, err
+}
+
+// Keep all cleanup references until the worker and object store have acknowledged deletion.
+func (s *Store) DeleteSession(ctx context.Context, wid, sid string) error {
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		for _, stmt := range []string{"DELETE FROM interactions WHERE workspace_id=? AND session_id=?", "DELETE FROM files WHERE workspace_id=? AND session_id=?", "DELETE FROM sessions WHERE workspace_id=? AND id=?"} {
+			if _, err := tx.ExecContext(ctx, stmt, wid, sid); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // CountSessions returns how many gateway session records exist in a workspace.
@@ -534,19 +557,30 @@ func (s *Store) CountSessions(ctx context.Context, workspaceID string) (int, err
 	return n, err
 }
 
-// InsertFile records a gateway file snapshot.
-func (s *Store) InsertFile(ctx context.Context, f FileRecord) error {
-	status := f.Status
-	if status == "" {
-		status = "complete"
+// reserveFile uses the immediate transaction to serialize quota checks across sessions.
+func (s *Store) reserveFile(ctx context.Context, f FileRecord, limit int64, expired time.Time) error {
+	if f.Size < 0 || (f.Status != FilePending && f.Status != FileUploading && f.Status != FileComplete) {
+		return errors.New("invalid initial file state")
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO files(id,workspace_id,session_id,user_id,name,kind,size,sha256,path,status,object_key,worker_artifact_id,created_at)
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM files WHERE workspace_id=? AND status='pending' AND created_at<?", f.WorkspaceID, toNanos(expired)); err != nil {
+			return err
+		}
+		var used int64
+		if err := tx.QueryRowContext(ctx, "SELECT coalesce(sum(size),0) FROM files WHERE workspace_id=? AND status<>'deleted'", f.WorkspaceID).Scan(&used); err != nil {
+			return err
+		}
+		if f.Size > limit-used {
+			return ErrQuota
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO files(id,workspace_id,session_id,user_id,name,kind,size,sha256,path,status,object_key,worker_artifact_id,created_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		f.ID, f.WorkspaceID, f.SessionID, f.UserID, f.Name, f.Kind, f.Size, f.SHA256, f.Path, status, f.ObjectKey, f.WorkerArtifactID, toNanos(f.CreatedAt))
-	if isUniqueViolation(err) {
-		return ErrConflict
-	}
-	return err
+			f.ID, f.WorkspaceID, f.SessionID, f.UserID, f.Name, f.Kind, f.Size, f.SHA256, f.Path, f.Status, f.ObjectKey, f.WorkerArtifactID, toNanos(f.CreatedAt))
+		if isUniqueViolation(err) {
+			return ErrConflict
+		}
+		return err
+	})
 }
 
 func scanFile(scanner interface{ Scan(...any) error }) (FileRecord, error) {
@@ -623,12 +657,14 @@ func (s *Store) SumFileBytes(ctx context.Context, workspaceID string) (int64, er
 }
 
 // MarkFileStored records a direct upload that reached object storage.
-func (s *Store) MarkFileStored(ctx context.Context, id string, size int64, sha string) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE files SET size=?,sha256=?,status='stored' WHERE id=? AND status='pending'`, size, sha, id)
+func (s *Store) MarkFileStored(ctx context.Context, id, key string, size int64, sha string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE files SET object_key=?,status='stored' WHERE id=? AND status='pending' AND size=? AND sha256=?`, key, id, size, sha)
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	if n, e := res.RowsAffected(); e != nil {
+		return e
+	} else if n == 0 {
 		return ErrConflict
 	}
 	return nil
@@ -636,25 +672,26 @@ func (s *Store) MarkFileStored(ctx context.Context, id string, size int64, sha s
 
 // CompleteFile links a stored object to the worker upload artifact.
 func (s *Store) CompleteFile(ctx context.Context, id, workerArtifactID, workerPath string) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE files SET worker_artifact_id=?,path=?,status='complete' WHERE id=? AND status IN ('stored','complete')`, workerArtifactID, workerPath, id)
+	res, err := s.db.ExecContext(ctx, `UPDATE files SET worker_artifact_id=?,path=?,status='complete' WHERE id=? AND status IN ('stored','uploading')`, workerArtifactID, workerPath, id)
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	if n, e := res.RowsAffected(); e != nil {
+		return e
+	} else if n == 0 {
 		return ErrConflict
 	}
 	return nil
 }
 
-// DeleteFile removes a file record.
-func (s *Store) DeleteFile(ctx context.Context, id string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM files WHERE id=?`, id)
+func (s *Store) cancelPending(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, "DELETE FROM files WHERE id=? AND status='pending'", id)
 	return err
 }
 
-// DeleteSessionFiles removes gateway file rows for a deleted session.
-func (s *Store) DeleteSessionFiles(ctx context.Context, workspaceID, sessionID string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM files WHERE workspace_id=? AND session_id=?`, workspaceID, sessionID)
+// DeleteFile removes a file record.
+func (s *Store) DeleteFile(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM files WHERE id=?`, id)
 	return err
 }
 
@@ -685,12 +722,6 @@ func (s *Store) GetInteraction(ctx context.Context, workspaceID, id string) (Int
 // DeleteInteraction removes one pending interaction.
 func (s *Store) DeleteInteraction(ctx context.Context, workspaceID, id string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM interactions WHERE workspace_id=? AND id=?`, workspaceID, id)
-	return err
-}
-
-// DeleteInteractionsBySession clears interactions for a finished session/turn.
-func (s *Store) DeleteInteractionsBySession(ctx context.Context, workspaceID, sessionID string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM interactions WHERE workspace_id=? AND session_id=?`, workspaceID, sessionID)
 	return err
 }
 
@@ -745,4 +776,10 @@ func cmpOr(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// DeleteInteractionsBySession clears interactions for a finished session/turn.
+func (s *Store) DeleteInteractionsBySession(ctx context.Context, workspaceID, sessionID string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM interactions WHERE workspace_id=? AND session_id=?`, workspaceID, sessionID)
+	return err
 }

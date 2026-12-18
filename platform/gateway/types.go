@@ -137,21 +137,32 @@ type SessionRecord struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
+type FileStatus string
+
+const (
+	FilePending   FileStatus = "pending"
+	FileUploading FileStatus = "uploading"
+	FileStored    FileStatus = "stored"
+	FileComplete  FileStatus = "complete"
+)
+
+func (s FileStatus) readable() bool { return s == FileStored || s == FileComplete }
+
 // FileRecord mirrors a worker upload or artifact into gateway object storage.
 type FileRecord struct {
-	ID               string    `json:"id"`
-	WorkspaceID      string    `json:"workspace_id"`
-	SessionID        string    `json:"session_id"`
-	UserID           string    `json:"user_id,omitempty"`
-	Name             string    `json:"name"`
-	Kind             string    `json:"kind"`
-	Size             int64     `json:"size"`
-	SHA256           string    `json:"sha256"`
-	Path             string    `json:"path,omitempty"`
-	Status           string    `json:"status,omitempty"`
-	CreatedAt        time.Time `json:"created_at"`
-	ObjectKey        string    `json:"-"`
-	WorkerArtifactID string    `json:"-"`
+	ID               string     `json:"id"`
+	WorkspaceID      string     `json:"workspace_id"`
+	SessionID        string     `json:"session_id"`
+	UserID           string     `json:"user_id,omitempty"`
+	Name             string     `json:"name"`
+	Kind             string     `json:"kind"`
+	Size             int64      `json:"size"`
+	SHA256           string     `json:"sha256"`
+	Path             string     `json:"path,omitempty"`
+	Status           FileStatus `json:"status,omitempty"`
+	CreatedAt        time.Time  `json:"created_at"`
+	ObjectKey        string     `json:"-"`
+	WorkerArtifactID string     `json:"-"`
 }
 
 // Interaction records a pending approval or ask observed through the gateway

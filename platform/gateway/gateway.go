@@ -5,12 +5,14 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"hash/maphash"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -29,6 +31,8 @@ type Config struct {
 
 // Server is the multi-tenant gateway HTTP handler.
 type Server struct {
+	fileLocks  [256]sync.Mutex
+	lockSeed   maphash.Seed
 	cfg        Config
 	store      *Store
 	objects    ObjectStore
@@ -70,7 +74,7 @@ func NewServer(store *Store, objects ObjectStore, runner Runner, cfg Config) (*S
 	transport.MaxIdleConnsPerHost = 16
 	transport.ResponseHeaderTimeout = 60 * time.Second
 	return &Server{
-		cfg: cfg, store: store, objects: objects, runner: runner, signer: signer,
+		lockSeed: maphash.MakeSeed(), cfg: cfg, store: store, objects: objects, runner: runner, signer: signer,
 		httpClient: &http.Client{Transport: transport},
 		now:        time.Now,
 	}, nil
@@ -200,6 +204,11 @@ func (s *Server) sessionAccess(r *http.Request, wid, sid string, minRole Role) (
 	if rec.UserID != currentPrincipal(r).User.ID {
 		// Do not reveal other users' session IDs within a shared workspace.
 		return Workspace{}, SessionRecord{}, "", apiErr(http.StatusNotFound, "not_found", "session not found")
+	}
+	if pending, err := s.store.cleanupPending(r.Context(), wid, sid); err != nil {
+		return Workspace{}, SessionRecord{}, "", apiErr(500, "internal_error", "could not verify session state")
+	} else if pending && r.Method != http.MethodDelete {
+		return Workspace{}, SessionRecord{}, "", apiErr(409, "cleanup_pending", "retry session deletion")
 	}
 	return ws, rec, role, nil
 }
@@ -484,7 +493,14 @@ func (s *Server) createOwnedSession(w http.ResponseWriter, r *http.Request, ws W
 	_, _ = w.Write(respBody)
 }
 
+// Serialize worker side effects per session. Bounded stripes avoid retaining client IDs.
+func (s *Server) lockFiles(wid, sid string) func() {
+	lock := &s.fileLocks[maphash.String(s.lockSeed, wid+"/"+sid)%uint64(len(s.fileLocks))]
+	lock.Lock()
+	return lock.Unlock
+}
 func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
+	defer s.lockFiles(r.PathValue("wid"), r.PathValue("sid"))()
 	ws, rec, _, apiE := s.sessionAccess(r, r.PathValue("wid"), r.PathValue("sid"), RoleMember)
 	if apiE != nil {
 		writeError(w, apiE.Status, apiE.Code, apiE.Message)
@@ -496,19 +512,35 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if resp.StatusCode != http.StatusNotFound && (resp.StatusCode < 200 || resp.StatusCode >= 300) {
 		copyWorkerResponse(w, resp)
 		return
 	}
-	files, _ := s.store.ListFilesBySession(r.Context(), ws.ID, rec.ID)
-	for _, f := range files {
-		if f.ObjectKey != "" {
-			_ = s.objects.Delete(r.Context(), f.ObjectKey)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
+	defer cancel()
+	if err := s.store.markCleanup(ctx, ws.ID, rec.ID); err != nil {
+		slog.Error("record session cleanup", "session_id", rec.ID, "error", err)
+		writeError(w, 503, "cleanup_pending", "retry session deletion")
+		return
+	}
+	files, err := s.store.ListFilesBySession(ctx, ws.ID, rec.ID)
+	if err == nil {
+		for _, f := range files {
+			if f.ObjectKey != "" {
+				if err = s.objects.Delete(ctx, f.ObjectKey); err != nil {
+					break
+				}
+			}
 		}
 	}
-	_ = s.store.DeleteSessionFiles(r.Context(), ws.ID, rec.ID)
-	_ = s.store.DeleteSession(r.Context(), ws.ID, rec.ID)
-	_ = s.store.DeleteInteractionsBySession(r.Context(), ws.ID, rec.ID)
+	if err == nil {
+		err = s.store.DeleteSession(ctx, ws.ID, rec.ID)
+	}
+	if err != nil {
+		slog.Error("session cleanup pending", "workspace_id", ws.ID, "session_id", rec.ID, "error", err)
+		writeError(w, http.StatusServiceUnavailable, "cleanup_pending", "retry session deletion")
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
