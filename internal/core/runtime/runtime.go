@@ -666,14 +666,6 @@ func (r *Runtime) buildSystemPromptPartsLocked() (stable, dynamic string) {
 	return stable, dynamic
 }
 
-func (r *Runtime) buildSystemPromptLocked() string {
-	stable, dynamic := r.buildSystemPromptPartsLocked()
-	if dynamic == "" {
-		return stable
-	}
-	return stable + "\n\n" + dynamic
-}
-
 // contextCheckpoint supplies deterministic context for compaction summaries:
 // recently touched files, running background shells and child agents.
 func (r *Runtime) contextCheckpoint(ctx context.Context, sessionID string) string {

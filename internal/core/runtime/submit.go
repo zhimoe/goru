@@ -255,7 +255,7 @@ func (r *Runtime) SubmitInput(ctx context.Context, in SubmitInput) (SubmitDecisi
 	if !busy {
 		turnID := uuid.New().String()
 		if !r.claimTurn(in.SessionID, turnID) {
-			activeID, busy, cancelling = r.ActiveTurnInfo(in.SessionID)
+			activeID, _, cancelling = r.ActiveTurnInfo(in.SessionID)
 		} else {
 			decision := SubmitDecision{Outcome: "started", TurnID: turnID}
 			r.rememberSubmit(in, decision)

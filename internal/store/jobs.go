@@ -260,12 +260,11 @@ func queueTime(t time.Time) string {
 	return t.UTC().Format(time.RFC3339Nano)
 }
 
-func parseQueueTime(raw string) time.Time {
+func parseQueueTime(raw string) (time.Time, error) {
 	if raw == "" {
-		return time.Time{}
+		return time.Time{}, nil
 	}
-	t, _ := time.Parse(time.RFC3339Nano, raw)
-	return t
+	return time.Parse(time.RFC3339Nano, raw)
 }
 
 func bumpQueueRevisionTx(ctx context.Context, tx *sql.Tx, sid string) error {
@@ -334,7 +333,10 @@ func (s *SQLiteStore) PendingSteers(ctx context.Context, sid string) (result []p
 		if err := rows.Scan(&msg.ID, &msg.Content, &created); err != nil {
 			return nil, err
 		}
-		msg.CreatedAt = parseQueueTime(created)
+		msg.CreatedAt, err = parseQueueTime(created)
+		if err != nil {
+			return nil, err
+		}
 		msg.Role = protocol.RoleUser
 		msg.Kind = "steer"
 		msg.SessionID = sid
@@ -381,7 +383,9 @@ func (s *SQLiteStore) ClearSteers(ctx context.Context, sid string) error {
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n > 0 {
+	if n, e := res.RowsAffected(); e != nil {
+		return e
+	} else if n > 0 {
 		return s.bumpQueueRevision(ctx, sid)
 	}
 	return nil
@@ -438,7 +442,10 @@ func (s *SQLiteStore) ListFollowUps(ctx context.Context, sid string) (out []prot
 		}
 		item.SessionID = sid
 		item.Kind = "followup"
-		item.CreatedAt = parseQueueTime(created)
+		item.CreatedAt, err = parseQueueTime(created)
+		if err != nil {
+			return nil, err
+		}
 		if imgJSON != "" {
 			if err := json.Unmarshal([]byte(imgJSON), &item.Images); err != nil {
 				return nil, err
@@ -470,6 +477,17 @@ func (s *SQLiteStore) PopFollowUp(ctx context.Context, sid string) (item protoco
 	if err != nil {
 		return protocol.QueuedPrompt{}, false, err
 	}
+	item.SessionID = sid
+	item.Kind = "followup"
+	item.CreatedAt, err = parseQueueTime(created)
+	if err != nil {
+		return protocol.QueuedPrompt{}, false, err
+	}
+	if imgJSON != "" {
+		if err := json.Unmarshal([]byte(imgJSON), &item.Images); err != nil {
+			return protocol.QueuedPrompt{}, false, err
+		}
+	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM queued_followups WHERE session_id=? AND id=?", sid, item.ID); err != nil {
 		return protocol.QueuedPrompt{}, false, err
 	}
@@ -478,14 +496,6 @@ func (s *SQLiteStore) PopFollowUp(ctx context.Context, sid string) (item protoco
 	}
 	if err := tx.Commit(); err != nil {
 		return protocol.QueuedPrompt{}, false, err
-	}
-	item.SessionID = sid
-	item.Kind = "followup"
-	item.CreatedAt = parseQueueTime(created)
-	if imgJSON != "" {
-		if err := json.Unmarshal([]byte(imgJSON), &item.Images); err != nil {
-			return protocol.QueuedPrompt{}, false, err
-		}
 	}
 	return item, true, nil
 }
@@ -536,7 +546,9 @@ func (s *SQLiteStore) ClearFollowUps(ctx context.Context, sid string) error {
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n > 0 {
+	if n, e := res.RowsAffected(); e != nil {
+		return e
+	} else if n > 0 {
 		return s.bumpQueueRevision(ctx, sid)
 	}
 	return nil

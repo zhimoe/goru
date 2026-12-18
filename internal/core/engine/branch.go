@@ -63,7 +63,9 @@ func (e *Engine) Fork(ctx context.Context, sessionID, atMsgID, title string) (pr
 		parentID = nm.ID
 	}
 	if rs, ok := e.store.(store.ContextReplacementStore); ok && len(idMap) > 0 {
-		_ = rs.CopyContextReplacements(ctx, sessionID, forked.ID, idMap)
+		if err := rs.CopyContextReplacements(ctx, sessionID, forked.ID, idMap); err != nil {
+			return protocol.Session{}, err
+		}
 	}
 	forked.HeadEventID = parentID
 	e.mu.RLock()

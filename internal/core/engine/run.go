@@ -20,6 +20,14 @@ import (
 	"github.com/zhimoe/mote/internal/tools"
 )
 
+func (e *Engine) logPersistenceFailure(operation, sid, tid string, err error) {
+	msg := err.Error()
+	if e.redactor != nil {
+		msg, _ = e.redactor.RedactString(msg)
+	}
+	slog.Error("session persistence failed", "operation", operation, "session_id", sid, "turn_id", tid, "error", msg)
+}
+
 // deriveSessionTitle condenses the first prompt into a short single-line title.
 func deriveSessionTitle(prompt string) string {
 	flat := strings.Join(strings.Fields(prompt), " ")
@@ -152,7 +160,9 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 	if isGenericSessionTitle(sess.Title) && strings.TrimSpace(sess.HeadEventID) == "" && title != "" && title != sess.Title {
 		sess.Title = title
 		sess.UpdatedAt = time.Now().UTC()
-		_ = e.store.UpdateSession(turnCtx, sess)
+		if err := e.store.UpdateSession(turnCtx, sess); err != nil {
+			e.logPersistenceFailure("update_title", sess.ID, trace.TurnID, err)
+		}
 	}
 	send := func(evType protocol.EventType, payload map[string]any) {
 		if emit == nil {
@@ -441,9 +451,13 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 					CreatedAt: time.Now().UTC(),
 				}
 				persistCtx, stopPersist := context.WithTimeout(context.WithoutCancel(turnCtx), 5*time.Second)
-				_ = e.store.AppendMessage(persistCtx, partial)
+				persistErr := e.store.AppendMessage(persistCtx, partial)
 				stopPersist()
-				headID = partial.ID
+				if persistErr != nil {
+					e.logPersistenceFailure("append_partial", sess.ID, trace.TurnID, persistErr)
+				} else {
+					headID = partial.ID
+				}
 			}
 			// Recover from malformed/truncated streamed tool arguments without killing the turn.
 			if toolErr, ok := errors.AsType[*llm.InvalidToolArgsError](err); ok && invalidToolRetries < 2 && !state.Exhausted() && turnCtx.Err() == nil {

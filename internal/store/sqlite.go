@@ -377,7 +377,7 @@ func (s *SQLiteStore) ListSessions(ctx context.Context, limit int) (out []protoc
 	return out, rows.Err()
 }
 
-func (s *SQLiteStore) FirstUserMessage(ctx context.Context, sessionID string) (string, error) {
+func (s *SQLiteStore) FirstUserMessage(ctx context.Context, sessionID string) (text string, err error) {
 	if err := s.checkOwner(ctx, sessionID); err != nil {
 		return "", err
 	}
@@ -390,7 +390,7 @@ func (s *SQLiteStore) FirstUserMessage(ctx context.Context, sessionID string) (s
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = rows.Close() }()
+	defer func() { err = errors.Join(err, rows.Close()) }()
 	for rows.Next() {
 		var content string
 		if err := rows.Scan(&content); err != nil {
@@ -578,7 +578,9 @@ func (s *SQLiteStore) AppendMessage(ctx context.Context, msg protocol.Message) (
 		if delErr != nil {
 			return delErr
 		}
-		if n, _ := res.RowsAffected(); n > 0 {
+		if n, e := res.RowsAffected(); e != nil {
+			return e
+		} else if n > 0 {
 			if err = bumpQueueRevisionTx(ctx, tx, msg.SessionID); err != nil {
 				return err
 			}

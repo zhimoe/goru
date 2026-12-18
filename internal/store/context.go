@@ -61,7 +61,10 @@ func (s *SQLiteStore) ListContextReplacements(ctx context.Context, sid string) (
 		if err := rows.Scan(&item.SessionID, &item.MessageID, &item.Reason, &item.Replacement, &item.OriginalBytes, &item.SpillPath, &created); err != nil {
 			return nil, err
 		}
-		item.CreatedAt = parseQueueTime(created)
+		item.CreatedAt, err = parseQueueTime(created)
+		if err != nil {
+			return nil, err
+		}
 		out = append(out, item)
 	}
 	return out, rows.Err()

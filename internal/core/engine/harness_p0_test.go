@@ -37,7 +37,6 @@ func TestTokenEstimationUnicodeAndImages(t *testing.T) {
 type truncatingProvider struct {
 	calls        int
 	reqs         []llm.Request
-	limit        int
 	firstText    string
 	secondText   string
 	secondStop   string

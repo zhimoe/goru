@@ -97,7 +97,7 @@ func (e *Engine) pruneToolResults(ctx context.Context, sessionID string, history
 		placeholder := fmt.Sprintf("[old tool output omitted: message_id=%s original_bytes=%d spill_path=%s]",
 			m.ID, len(content), cmp.Or(m.ToolRes.SpillPath, "(none)"))
 		if rs != nil {
-			_ = rs.SaveContextReplacement(ctx, store.ContextReplacement{
+			if err := rs.SaveContextReplacement(ctx, store.ContextReplacement{
 				SessionID:     sessionID,
 				MessageID:     m.ID,
 				Reason:        "tool_budget",
@@ -105,7 +105,9 @@ func (e *Engine) pruneToolResults(ctx context.Context, sessionID string, history
 				OriginalBytes: len(content),
 				SpillPath:     m.ToolRes.SpillPath,
 				CreatedAt:     time.Now().UTC(),
-			})
+			}); err != nil {
+				e.logPersistenceFailure("save_context_replacement", sessionID, "", err)
+			}
 		}
 		res := *m.ToolRes
 		res.Content = placeholder
