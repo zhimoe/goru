@@ -195,6 +195,9 @@ func (s *Sandbox) buildSeatbeltProfile(mode string) string {
 			}
 		}
 	}
+	if mode == "workspace-write" && s.Workspace != "" {
+		writeSeatbeltGitMetadataDenies(&b, s.Workspace)
+	}
 	// Seatbelt applies later matching rules first. Protect credentials even under writable roots.
 	home, _ := os.UserHomeDir()
 	if home != "" {
@@ -206,11 +209,24 @@ func (s *Sandbox) buildSeatbeltProfile(mode string) string {
 			fmt.Fprintf(&b, "(deny file-read* (subpath %q))\n", p)
 			fmt.Fprintf(&b, "(deny file-write* (subpath %q))\n", p)
 		}
+		fmt.Fprintf(&b, "(deny file-write* (literal %q))\n", filepath.Join(home, ".gitconfig"))
+		fmt.Fprintf(&b, "(deny file-write* (subpath %q))\n", filepath.Join(home, ".config", "git"))
 	}
 	if s.Cfg.NoNetwork {
 		b.WriteString("(deny network*)\n")
 	}
 	return b.String()
+}
+
+func writeSeatbeltGitMetadataDenies(b *strings.Builder, workspace string) {
+	gitDir := filepath.Join(workspace, ".git")
+	if info, err := os.Stat(gitDir); err == nil && !info.IsDir() {
+		fmt.Fprintf(b, "(deny file-write* (literal %q))\n", gitDir)
+	}
+	for _, name := range []string{"config", "config.worktree"} {
+		fmt.Fprintf(b, "(deny file-write* (literal %q))\n", filepath.Join(gitDir, name))
+	}
+	fmt.Fprintf(b, "(deny file-write* (subpath %q))\n", filepath.Join(gitDir, "hooks"))
 }
 
 func (s *Sandbox) buildBwrapArgs(mode, name string, args []string) []string {
@@ -232,6 +248,18 @@ func (s *Sandbox) buildBwrapArgs(mode, name string, args []string) []string {
 		r := config.ExpandHome(root)
 		if abs, err := filepath.Abs(r); err == nil && mode == "workspace-write" {
 			out = append(out, "--bind", abs, abs)
+		}
+	}
+	if mode == "workspace-write" && s.Workspace != "" {
+		gitDir := filepath.Join(s.Workspace, ".git")
+		if info, err := os.Stat(gitDir); err == nil && !info.IsDir() {
+			out = append(out, "--ro-bind", gitDir, gitDir)
+		}
+		for _, rel := range []string{"config", "config.worktree", "hooks"} {
+			p := filepath.Join(gitDir, rel)
+			if _, err := os.Stat(p); err == nil {
+				out = append(out, "--ro-bind", p, p)
+			}
 		}
 	}
 	if s.Cfg.NoNetwork {

@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -122,6 +123,56 @@ func TestSandboxNoNetworkEnforcement(t *testing.T) {
 	}
 	if _, err := sbLinuxReq.Command(t.Context(), "echo", "hi"); err == nil {
 		t.Fatalf("expected linux with Require=true and missing backend to fail closed")
+	}
+}
+
+func TestSandboxProtectsGitMetadata(t *testing.T) {
+	ws := t.TempDir()
+	gitDir := filepath.Join(ws, ".git")
+	hooksDir := filepath.Join(gitDir, "hooks")
+	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(gitDir, "config")
+	if err := os.WriteFile(configPath, []byte("[core]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sb := New(ws, config.SandboxConfig{Mode: "workspace-write"})
+	realGitDir := filepath.Join(sb.Workspace, ".git")
+	realConfig := filepath.Join(realGitDir, "config")
+	realHooks := filepath.Join(realGitDir, "hooks")
+	profile := sb.buildSeatbeltProfile("workspace-write")
+	for _, want := range []string{
+		fmt.Sprintf("(deny file-write* (literal %q))", realConfig),
+		fmt.Sprintf("(deny file-write* (literal %q))", filepath.Join(realGitDir, "config.worktree")),
+		fmt.Sprintf("(deny file-write* (subpath %q))", realHooks),
+	} {
+		if !strings.Contains(profile, want) {
+			t.Errorf("seatbelt profile missing %q:\n%s", want, profile)
+		}
+	}
+	args := sb.buildBwrapArgs("workspace-write", "true", nil)
+	joined := strings.Join(args, " ")
+	for _, p := range []string{realConfig, realHooks} {
+		if !strings.Contains(joined, "--ro-bind "+p+" "+p) {
+			t.Errorf("bwrap args missing read-only bind for %s: %v", p, args)
+		}
+	}
+	// Worktree pointer file (.git as a regular file) is protected too.
+	wsFile := t.TempDir()
+	pointer := filepath.Join(wsFile, ".git")
+	if err := os.WriteFile(pointer, []byte("gitdir: ../real-git-dir\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sbFile := New(wsFile, config.SandboxConfig{Mode: "workspace-write"})
+	realPointer := filepath.Join(sbFile.Workspace, ".git")
+	profile = sbFile.buildSeatbeltProfile("workspace-write")
+	if !strings.Contains(profile, fmt.Sprintf("(deny file-write* (literal %q))", realPointer)) {
+		t.Errorf("seatbelt profile missing worktree .git file deny:\n%s", profile)
+	}
+	args = sbFile.buildBwrapArgs("workspace-write", "true", nil)
+	if !strings.Contains(strings.Join(args, " "), "--ro-bind "+realPointer+" "+realPointer) {
+		t.Errorf("bwrap args missing worktree .git file ro-bind: %v", args)
 	}
 }
 

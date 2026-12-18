@@ -43,15 +43,19 @@ func TestConfigValidateBoundsAndModes(t *testing.T) {
 func TestDefaultProfileMaxTokens(t *testing.T) {
 	cfg := Default()
 	for name, profile := range cfg.Profiles {
-		if profile.MaxTokens != 32768 {
-			t.Fatalf("profile %q MaxTokens = %d, want 32768", name, profile.MaxTokens)
+		want := 32768
+		if name == string(ProviderDeepSeek) {
+			want = 65536
+		}
+		if profile.MaxTokens != want {
+			t.Fatalf("profile %q MaxTokens = %d, want %d", name, profile.MaxTokens, want)
 		}
 	}
 	cfg = Default()
 	delete(cfg.Profiles, string(ProviderDeepSeek))
 	_, prof := cfg.ActiveProfile("deepseek")
-	if prof.MaxTokens != 32768 {
-		t.Fatalf("ActiveProfile fallback MaxTokens = %d, want 32768", prof.MaxTokens)
+	if prof.MaxTokens != 65536 {
+		t.Fatalf("ActiveProfile fallback MaxTokens = %d, want 65536", prof.MaxTokens)
 	}
 }
 

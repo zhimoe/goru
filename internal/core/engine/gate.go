@@ -85,13 +85,14 @@ func (e *Engine) ExecuteToolGate(
 	}
 
 	cp, ok := tool.(tools.ConfirmationPolicy)
+	skipConfirm := ok && cp.SkipConfirmation()
 	state := CurrentTurn(ctx)
 	mode := ""
 	if state != nil {
 		mode = state.Mode
 	}
-	decision, reason, provenance := e.policy.EvaluateModeDetailed(mode, sessionID, tc.Name, tool.RiskLevel(), tc.Arguments, ok && cp.SkipConfirmation())
-	if decision == security.DecisionAllow && state.Tainted() && !e.policy.HasSessionGrant(sessionID, tc.Name, tc.Arguments) {
+	decision, reason, provenance := e.policy.EvaluateModeDetailed(mode, sessionID, tc.Name, tool.RiskLevel(), tc.Arguments, skipConfirm)
+	if decision == security.DecisionAllow && state.Tainted() && !skipConfirm && !e.policy.HasSessionGrant(sessionID, tc.Name, tc.Arguments) {
 		egress := false
 		if et, ok := tool.(tools.EgressTool); ok {
 			egress = et.Egress()

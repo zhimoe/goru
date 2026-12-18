@@ -202,9 +202,17 @@ func (p *PolicyEngine) EvaluateModeDetailed(mode, sessionID, toolName, riskLevel
 	// 1. Protected paths on write/exec tools across all affected path args.
 	if riskLevel == protocol.RiskWrite || riskLevel == protocol.RiskExec {
 		for _, target := range extractPathArgs(args) {
+			if p.isProtectedGitPath(target) {
+				return DecisionDeny, "target path is protected: Git metadata (" + target + ")", provenance("protected_path", "builtin:git_metadata", target)
+			}
 			if p.isProtectedPath(target) {
 				return DecisionDeny, "target path is protected: " + target, provenance("protected_path", "", target)
 			}
+		}
+	}
+	if shell && shellCmd != "" {
+		if why, matched := classifyProtectedGitCommand(shellCmd); matched {
+			return DecisionDeny, why, provenance("protected_path", "builtin:git_metadata", why)
 		}
 	}
 
@@ -337,6 +345,19 @@ func resolveCanonicalPath(workspace, target string) string {
 		tail = append([]string{filepath.Base(cur)}, tail...)
 		cur = parent
 	}
+}
+
+func (p *PolicyEngine) isProtectedGitPath(target string) bool {
+	if target == "" {
+		return false
+	}
+	lexical := config.ExpandHome(target)
+	if !filepath.IsAbs(lexical) && p.workspace != "" {
+		lexical = filepath.Join(p.workspace, lexical)
+	}
+	lexical = filepath.Clean(lexical)
+	canonical := resolveCanonicalPath(p.workspace, target)
+	return isGitMetadataPath(lexical) || isGitMetadataPath(canonical)
 }
 
 func (p *PolicyEngine) isProtectedPath(target string) bool {

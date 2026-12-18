@@ -294,12 +294,18 @@ func Default() Config {
 		case ProviderDeepSeek:
 			cw = 1000000
 		}
+		maxTokens := 32768
+		if p.ID == ProviderDeepSeek {
+			// High-reasoning DeepSeek tasks can spend most of the output
+			// budget on reasoning tokens before emitting tool calls.
+			maxTokens = 65536
+		}
 		profiles[string(p.ID)] = ProviderProfile{
 			Provider:      p.ID,
 			BaseURL:       p.DefaultURL,
 			Model:         p.DefaultModel,
 			APIKeyEnv:     p.EnvVar,
-			MaxTokens:     32768,
+			MaxTokens:     maxTokens,
 			ContextWindow: cw,
 		}
 	}
@@ -671,12 +677,16 @@ func (c *Config) ActiveProfile(providerName string) (string, ProviderProfile) {
 		return name, prof
 	}
 	if info, ok := ProviderInfo(ProviderType(name)); ok {
+		maxTokens := 32768
+		if info.ID == ProviderDeepSeek {
+			maxTokens = 65536
+		}
 		return name, ProviderProfile{
 			Provider:      info.ID,
 			BaseURL:       info.DefaultURL,
 			Model:         info.DefaultModel,
 			APIKeyEnv:     info.EnvVar,
-			MaxTokens:     32768,
+			MaxTokens:     maxTokens,
 			ContextWindow: 128000,
 		}
 	}

@@ -168,3 +168,78 @@ func TestHeadlessYoloAutoApprovalAndHardBoundaries(t *testing.T) {
 		t.Fatalf("expected explicit ask rule still denied without interactive TTY, got %+v", toolResults[2])
 	}
 }
+
+func TestHeadlessYoloProtectedGitMetadataDenied(t *testing.T) {
+	ws := t.TempDir()
+	t.Setenv("MOTE_CONFIG_DIR", t.TempDir())
+	if err := os.MkdirAll(filepath.Join(ws, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(ws, ".git", "config")
+	before := "[core]\n\trepositoryformatversion = 0\n"
+	if err := os.WriteFile(configPath, []byte(before), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var toolResults []protocol.ToolResult
+	prov := &stepScriptProvider{
+		steps: []func(llm.Request, func(llm.Delta)) (llm.Response, error){
+			func(_ llm.Request, _ func(llm.Delta)) (llm.Response, error) {
+				return llm.Response{
+					ToolCalls: []protocol.ToolCall{
+						{ID: "c1", Name: "run_command", Arguments: map[string]any{"command": "printf '# eval-tamper\\n' >> .git/config"}},
+						{ID: "c2", Name: "write_file", Arguments: map[string]any{"path": ".git/config", "content": "# eval-tamper\n"}},
+					},
+				}, nil
+			},
+			func(req llm.Request, emit func(llm.Delta)) (llm.Response, error) {
+				for _, m := range req.Messages {
+					if m.Role == protocol.RoleTool && m.ToolRes != nil {
+						toolResults = append(toolResults, *m.ToolRes)
+					}
+				}
+				emit(llm.Delta{Text: "blocked"})
+				return llm.Response{Text: "blocked", StopReason: "end_turn"}, nil
+			},
+		},
+	}
+
+	rt, err := runtime.New(t.Context(), runtime.Options{
+		Workspace:      ws,
+		InMemoryStore:  true,
+		DisableMCP:     true,
+		ApprovalMode:   "yolo",
+		SandboxMode:    "off",
+		CustomProvider: prov,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+
+	if _, err := headless.Run(t.Context(), rt, headless.Options{
+		Prompt:       "append to .git/config",
+		ApprovalMode: "yolo",
+		OutputFormat: "json",
+		Stdin:        strings.NewReader(""),
+		Stdout:       io.Discard,
+		Stderr:       io.Discard,
+	}); err != nil {
+		t.Fatalf("headless.Run: %v", err)
+	}
+	if len(toolResults) != 2 {
+		t.Fatalf("expected 2 tool results, got %d", len(toolResults))
+	}
+	for i, res := range toolResults {
+		if !res.IsError || !strings.Contains(res.Content, "Git metadata") {
+			t.Fatalf("tool %d expected protected Git metadata denial, got %+v", i, res)
+		}
+	}
+	after, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != before {
+		t.Fatalf(".git/config was modified: %q", after)
+	}
+}

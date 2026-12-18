@@ -66,6 +66,31 @@ func (p *truncatingProvider) Stream(_ context.Context, req llm.Request, emit fun
 	return llm.Response{Text: p.secondText, StopReason: p.secondStop}, nil
 }
 
+type boostFallbackProvider struct {
+	calls     int
+	maxTokens []int
+}
+
+func (*boostFallbackProvider) Name() string { return "boost-fallback" }
+func (p *boostFallbackProvider) Stream(_ context.Context, req llm.Request, emit func(llm.Delta)) (llm.Response, error) {
+	p.calls++
+	p.maxTokens = append(p.maxTokens, req.MaxTokens)
+	switch p.calls {
+	case 1:
+		if emit != nil {
+			emit(llm.Delta{Text: "partial"})
+		}
+		return llm.Response{Text: "partial", StopReason: "length"}, nil
+	case 2:
+		return llm.Response{}, &llm.APIError{Provider: "mock", StatusCode: 400, Kind: llm.ErrKindBadRequest, Message: "max_tokens too large"}
+	default:
+		if emit != nil {
+			emit(llm.Delta{Text: "complete"})
+		}
+		return llm.Response{Text: "complete", StopReason: "end_turn"}, nil
+	}
+}
+
 func TestMaxOutputContinuationAndUpgrade(t *testing.T) {
 	t.Run("continuation", func(t *testing.T) {
 		e, st := newTestEngineWithSQLite(t, t.TempDir())
@@ -90,6 +115,50 @@ func TestMaxOutputContinuationAndUpgrade(t *testing.T) {
 		msgs, err := st.ListBranch(t.Context(), "s-cont", "")
 		if err != nil || len(msgs) != 3 || msgs[1].Content != "first part " || msgs[2].Content != "second part" {
 			t.Fatalf("branch messages: %+v %v", msgs, err)
+		}
+	})
+
+	t.Run("reasoning-only truncation skips empty assistant turn", func(t *testing.T) {
+		e, st := newTestEngineWithSQLite(t, t.TempDir())
+		prov := &truncatingProvider{firstText: "", secondText: "finished", secondStop: "end_turn", expectHeader: "before producing a final answer"}
+		e.SetProvider("mock", "model", prov)
+		trace, err := e.RunTurn(t.Context(), TurnInput{SessionID: "s-empty-trunc", Prompt: "work"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prov.calls != 2 || trace.StopReason != "end_turn" {
+			t.Fatalf("calls=%d stop=%s", prov.calls, trace.StopReason)
+		}
+		msgs, err := st.ListBranch(t.Context(), "s-empty-trunc", "")
+		if err != nil || len(msgs) != 2 || msgs[1].Role != protocol.RoleAssistant || msgs[1].Content != "finished" {
+			t.Fatalf("empty assistant turn persisted: %+v %v", msgs, err)
+		}
+	})
+
+	t.Run("boost rejected falls back", func(t *testing.T) {
+		e, _ := newTestEngineWithSQLite(t, t.TempDir())
+		e.cfg.Agent.MaxOutputTokensBoost = 500
+		e.cfg.Profiles["mock"] = config.ProviderProfile{Provider: config.ProviderOpenAI, Model: "model", MaxTokens: 1000}
+		prov := &boostFallbackProvider{}
+		e.SetProvider("mock", "model", prov)
+		trace, err := e.RunTurn(t.Context(), TurnInput{SessionID: "s-boost-fallback", Prompt: "write"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prov.calls != 3 || prov.maxTokens[0] != 1000 || prov.maxTokens[1] != 1500 || prov.maxTokens[2] != 1000 {
+			t.Fatalf("calls=%d maxTokens=%v", prov.calls, prov.maxTokens)
+		}
+		if trace.StopReason != "end_turn" {
+			t.Fatalf("stop=%s", trace.StopReason)
+		}
+		found := false
+		for _, tr := range trace.Transitions {
+			if tr.Reason == "max_output_limit_fallback" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("missing fallback transition: %+v", trace.Transitions)
 		}
 	})
 

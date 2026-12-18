@@ -477,6 +477,15 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 					}
 				}
 			}
+			// A boosted max_tokens request may be rejected by smaller model
+			// limits; fall back once to the configured output budget.
+			if requestMaxTokensBoost > 0 && turnCtx.Err() == nil && !state.Exhausted() {
+				requestMaxTokensBoost = 0
+				boostApplied = true
+				recordTransition(step, "max_output_limit_fallback", err.Error(), true)
+				step--
+				continue
+			}
 			return e.finishTurn(turnCtx, trace, send, err)
 		}
 		toolCorrection = nil
@@ -516,29 +525,33 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 			validOutput = true
 			send(protocol.EventTextDelta, protocol.TextPayload(resp.Text))
 		}
-		// Persist assistant message.
-		asstMsg := protocol.Message{
-			ID:        uuid.New().String(),
-			ParentID:  headID,
-			SessionID: sess.ID,
-			Role:      protocol.RoleAssistant,
-			Content:   resp.Text,
-			Thinking:  resp.Thinking, Metadata: resp.Metadata,
-			ToolCalls: resp.ToolCalls,
-			CreatedAt: time.Now().UTC(),
+		rawStop := cmp.Or(resp.StopReason, "end_turn")
+		truncated := rawStop == "length" || rawStop == "max_tokens"
+		emptyPartial := len(resp.ToolCalls) == 0 && strings.TrimSpace(resp.Text) == ""
+		shouldContinue := truncated && len(resp.ToolCalls) == 0 && schema == nil && continuations < maxContinuations && !state.Exhausted()
+		// Persist assistant message unless this was a reasoning-only truncation
+		// that will be retried without an empty assistant turn. Persisting an
+		// empty assistant message before a continuation confuses DeepSeek
+		// reasoning replay and pollutes the transcript.
+		if !shouldContinue || !emptyPartial {
+			asstMsg := protocol.Message{
+				ID:        uuid.New().String(),
+				ParentID:  headID,
+				SessionID: sess.ID,
+				Role:      protocol.RoleAssistant,
+				Content:   resp.Text,
+				Thinking:  resp.Thinking, Metadata: resp.Metadata,
+				ToolCalls: resp.ToolCalls,
+				CreatedAt: time.Now().UTC(),
+			}
+			if err := e.store.AppendMessage(turnCtx, asstMsg); err != nil {
+				return e.finishTurn(turnCtx, trace, send, err)
+			}
+			headID = asstMsg.ID
 		}
-		if err := e.store.AppendMessage(turnCtx, asstMsg); err != nil {
-			return e.finishTurn(turnCtx, trace, send, err)
-		}
-		headID = asstMsg.ID
 
 		if len(resp.ToolCalls) == 0 {
-			if sess.AgentProfile != "" && strings.TrimSpace(resp.Text) == "" {
-				return e.finishTurn(turnCtx, trace, send, errors.New("subagent returned an empty report"))
-			}
-			rawStop := cmp.Or(resp.StopReason, "end_turn")
-			truncated := rawStop == "length" || rawStop == "max_tokens"
-			if truncated && schema == nil && continuations < maxContinuations && !state.Exhausted() {
+			if shouldContinue {
 				reason := "max_output_continuation"
 				if !boostApplied && e.cfg.Agent.MaxOutputTokensBoost > 0 && hasProfile && prof.MaxTokens > 0 {
 					boostApplied = true
@@ -550,12 +563,22 @@ func (e *Engine) RunTurn(ctx context.Context, in TurnInput, emit func(protocol.E
 				}
 				continuations++
 				recordTransition(step, reason, fmt.Sprintf("output truncated (%s); continuation %d/%d", rawStop, continuations, maxContinuations), true)
-				continuation = []protocol.Message{{
-					Role:    protocol.RoleUser,
-					Content: "Your previous reply was cut off by the output token limit. Continue exactly where you stopped, without repeating text that was already provided.",
-				}}
+				if emptyPartial {
+					continuation = []protocol.Message{{
+						Role:    protocol.RoleUser,
+						Content: "Your previous response hit the output token limit before producing a final answer. Continue the task now; keep reasoning concise and use tools (for example write_file) instead of printing large code in the reply.",
+					}}
+				} else {
+					continuation = []protocol.Message{{
+						Role:    protocol.RoleUser,
+						Content: "Your previous reply was cut off by the output token limit. Continue exactly where you stopped, without repeating text that was already provided.",
+					}}
+				}
 				step--
 				continue
+			}
+			if sess.AgentProfile != "" && strings.TrimSpace(resp.Text) == "" {
+				return e.finishTurn(turnCtx, trace, send, errors.New("subagent returned an empty report"))
 			}
 			trace.StopReason, err = protocol.ParseStopReason(rawStop)
 			if err != nil {

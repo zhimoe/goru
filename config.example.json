@@ -9,7 +9,7 @@
       "model": "deepseek-flash",
       "api_key_env": "DEEPSEEK_API_KEY",
       "reasoning_effort": "high",
-      "max_tokens": 32768,
+      "max_tokens": 65536,
       "context_window": 1000000
     },
     "openai": {

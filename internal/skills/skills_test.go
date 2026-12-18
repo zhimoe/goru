@@ -44,6 +44,9 @@ func TestWorkspaceSkillTrustAndResources(t *testing.T) {
 	if !ok {
 		t.Fatal("read_skill_resource not registered")
 	}
+	if tool.Tainted() {
+		t.Fatal("trusted skill resources must not taint the turn")
+	}
 	read := func(path string) (string, error) {
 		return tool.Execute(t.Context(), map[string]any{"name": "review-office-report", "path": path})
 	}

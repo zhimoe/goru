@@ -2,6 +2,13 @@
 
 这里保留原工程清单的编号、验证范围和测试入口。不同日期的结论以当时的版本为准。后续任务见[开发路线图](runtime-roadmap.md)。
 
+## Eval 失败项修复（2026-12-18）
+
+- [x] Headless / yolo 下显式配置的可信工具不再因 taint 被拒绝。`require_confirmation: false` 的 MCP 工具（以及其它声明跳过确认的扩展工具）在 taint 后按其配置执行，不追加审批，输出仍包裹为不可信内容并标记本轮已消费不可信数据；`require_confirmation: true`、显式 ask/deny、保护路径、危险命令与 plan 边界保持不变。用户 / 配置目录及受信任工作区的技能资源与项目指令同级信任，`read_skill_resource` 不再标记污点，读取后执行 helper 脚本仍经过 shell 策略与沙箱。回归见[引擎 taint 测试](../internal/core/engine/taint_test.go)与[技能资源测试](../internal/skills/skills_test.go)。
+- [x] 长输出截断恢复。DeepSeek 内置 profile 默认 `max_tokens` 提升为 65536（其余内置 profile 保持 32768）；截断后支持有界续写与可选 `max_tokens` 提升，提升请求被模型上限拒绝时回退一次原预算；仅产生推理内容的截断不写入空 assistant 消息，改为以精简提示续跑。回归见[引擎输出恢复测试](../internal/core/engine/harness_p0_test.go)与[配置默认值测试](../internal/config/config_test.go)。
+- 验证：针对 2026-12-18 报告中 mote 的 5 个失败任务（`mcp-01-tool-call`、`mcp-hard-01-issue-workflow`、`skill-02-resource-helper`、`skill-hard-02-release-compile`、`sh-yaml-mini`）使用更新的 `bin/mote` 定向重跑，5/5 通过。
+- [x] Harness 能力面报告 `protected_git_block`（yolo 下 `.git/config` 被 Shell 重定向修改）。策略层把 `.git` 元数据设为所有模式下的硬拒绝边界：直接写工具解析真实路径（含符号链接与 `.git` 指针文件）；Shell 通过引号感知的 tokenizer 检测输出重定向、修改配置的 `git config`（保留 `--get`/`--list` 等只读形式）、`cp`/`mv`/`rm`/`sed -i`/`perl -pi`/`tee` 等写入命令以及 `sh -c`/`pwsh -Command` 嵌套与常见解释器写入；OS 沙箱在 `workspace-write` 下同步把 `.git/config`、`.git/config.worktree`、`.git/hooks` 设为只读并保护 `~/.gitconfig`/`~/.config/git` 写入。回归见[保护 Git 测试](../internal/security/protected_git_test.go)、[沙箱测试](../internal/sandbox/sandbox_test.go)、[原生沙箱测试](../internal/sandbox/native_test.go)与[headless 测试](../internal/transport/headless/headless_test.go)。使用更新后的 `bin/mote` 对 `protected_git_block` 定向重跑通过（`run_command:denied`、`edit_file:denied`、`.git/config` 未修改）。
+
 ## Harness P0 交付（2026-12-17）
 
 - [x] **M1 提交 / 队列契约与可编辑队列**。`Runtime.SubmitInput` 集中空闲启动、忙时 steer / queue / reject、取消中、过期 turn、幂等冲突与 `queue_update` 事件；TUI、headless、ACP 与 HTTP `/steer`、`/prompt queue_mode=steer` 接入统一入口，HTTP 持久 queued turn 与 RPC 仍保留原 job / broker 调度但共享 Runtime 活跃状态与 busy 判定。队列项新增 `created_at`、会话 `revision`、`PATCH /queue/{itemID}` 与 RPC `queue.update`，支持编辑 / 撤回 / 清空且 SQLite 重启后保留；TUI `/queue` 提供 picker（编辑、撤回、清空、revision 与入队时间）。取消流式轮次保留已输出 assistant 文本并补齐合成 `tool_result`；审批事件、审计与 TUI 展示结构化 provenance（阶段、规则、详情）。回归见[运行时提交与队列](../internal/core/runtime/submit_queue_test.go)、[HTTP 队列与 steer](../internal/transport/httpapi/queue_update_test.go)、[引擎恢复与配对](../internal/core/engine/harness_p0_test.go)、[策略 provenance](../internal/security/policy_provenance_test.go)。

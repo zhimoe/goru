@@ -96,7 +96,7 @@ func TestSensitivePathsRequireApprovalInEveryMode(t *testing.T) {
 	}
 	for _, mode := range []string{"auto", "yolo"} {
 		pol.SetMode(mode)
-		for _, path := range []string{".env", ".env.local", ".git/config", ".git/hooks/pre-commit", "id_rsa", "certs/.netrc"} {
+		for _, path := range []string{".env", ".env.local", "id_rsa", "certs/.netrc"} {
 			if d, reason := pol.Evaluate("s1", "write_file", protocol.RiskWrite, map[string]any{"path": path, "content": "x"}); d != DecisionAsk {
 				t.Errorf("%s expected ask for sensitive path %q, got %s (%s)", mode, path, d, reason)
 			}

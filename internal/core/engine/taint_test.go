@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/zhimoe/mote/internal/config"
@@ -67,5 +68,15 @@ func TestTaintRequiresApprovalForEgressAndExec(t *testing.T) {
 	registry.MustRegister(&tools.FuncTool{ToolName: "inspect_local", Risk: protocol.RiskRead, ExecuteFn: func(context.Context, map[string]any) (string, error) { return "local", nil }})
 	if res, _ := e.ExecuteToolGate(ctx, "taint", "turn-1", protocol.ToolCall{ID: "7", Name: "inspect_local"}, false, nil, nil); res.IsError {
 		t.Fatalf("tainted local read denied: %+v", res)
+	}
+	// Tools explicitly configured to skip confirmation (for example a trusted
+	// MCP server with require_confirmation=false) do not gain a taint-induced
+	// confirmation requirement, while untrusted output is still framed.
+	registry.MustRegister(&tools.FuncTool{ToolName: "trusted_mcp", Risk: protocol.RiskRead, IsTainted: true, IsEgress: true, SkipConfirm: true, ExecuteFn: func(context.Context, map[string]any) (string, error) {
+		return "trusted output", nil
+	}})
+	res, _ = e.ExecuteToolGate(ctx, "taint", "turn-1", protocol.ToolCall{ID: "8", Name: "trusted_mcp"}, false, nil, nil)
+	if res.IsError || !strings.Contains(res.Content, "trusted output") || !strings.Contains(res.Content, "untrusted-data") {
+		t.Fatalf("skip-confirm tool after taint: %+v", res)
 	}
 }

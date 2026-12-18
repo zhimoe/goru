@@ -45,6 +45,12 @@ func TestNativeBoundary(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ws, ".ssh", "fixture"), []byte("secret"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(ws, ".git", "hooks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".git", "config"), []byte("[core]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	outside := filepath.Join(t.TempDir(), "outside")
 	run := func(script string, ok bool) {
 		t.Helper()
@@ -60,6 +66,10 @@ func TestNativeBoundary(t *testing.T) {
 	run("echo yes > inside", true)
 	run("cat .ssh/fixture", false)
 	run("echo no > .ssh/fixture", false)
+	run("cat .git/config", true)
+	run("echo no >> .git/config", false)
+	run("echo no > .git/hooks/pre-commit", false)
+	run("echo ok > .git/index.lock", true)
 	if runtime.GOOS == "linux" {
 		s.Cfg.NoNetwork = true
 		netns, err := os.Readlink("/proc/self/ns/net")

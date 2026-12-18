@@ -12,15 +12,17 @@
 
 审批模式只有 `auto` 和 `yolo` 两种，默认 `auto`；规则优先级为 deny、ask、allow。`auto-edit`、`read-only`、`full-auto` 等旧名会被拒绝。
 
-- `auto`：自动放行读、工作区内写入、系统临时目录新建文件，以及普通 Shell 命令（包括 `&&`、管道、`cd`、`sed`、解释器脚本等）。写入工作区外已有路径、破坏性命令（如 `git reset --hard`、`git clean -fd`、`git push --force`、`git checkout -- .`）、敏感文件（凭据、`.env`、`.git` 元数据、agent 配置等）、访问凭据的命令和显式 ask 规则仍要求审批。
-- `yolo`：跳过常规文件和命令审批（包括复合命令和破坏性命令提示）。显式 deny/ask 规则、protected path、危险命令黑名单、敏感文件与凭据访问命令、`browser eval/download` 仍要求审批或拒绝，消费不可信输出后的执行/外部调用也重新要求审批。
+- `auto`：自动放行读、工作区内写入、系统临时目录新建文件，以及普通 Shell 命令（包括 `&&`、管道、`cd`、`sed`、解释器脚本等）。写入工作区外已有路径、破坏性命令（如 `git reset --hard`、`git clean -fd`、`git push --force`、`git checkout -- .`）、敏感文件（凭据、`.env`、agent 配置等）、访问凭据的命令和显式 ask 规则仍要求审批；`.git` 元数据写入属于硬拒绝边界（见下）。
+- `yolo`：跳过常规文件和命令审批（包括复合命令和破坏性命令提示）。显式 deny/ask 规则、protected path、危险命令黑名单、`.git` 元数据硬拒绝、敏感文件与凭据访问命令、`browser eval/download` 仍要求审批或拒绝，消费不可信输出后的执行/外部调用也重新要求审批。
 - `plan`：只读边界，由 `/plan`、`/review` 进入，禁止写入和执行；退出时恢复到进入前的 `auto` 或 `yolo`。
 
-规则支持 `tool`、`*` 或 `tool(pattern)`：命令按完整命令做 glob（`*`/`**`/`?`）匹配，文件按路径 glob 匹配绝对路径或工作区相对路径，`shell(...)` 和 `run_command(...)` 同样适用于 `write_stdin` 输入。敏感操作（写 `.env`/凭据/`.git`、访问凭据的命令）在包括 `yolo` 在内的所有模式下都需要审批，且不会被会话内持续授权绕过。会话中的持续授权只匹配相同工具和参数。`git_commit` 默认提交已有暂存区，传 `paths` 时仅暂存并提交指定路径。
+Git 元数据是硬边界：直接写工具（write/edit/patch/move 等）指向 `.git` 目录或工作树 `.git` 指针文件时在所有模式（含 `yolo`/`plan`）直接拒绝；Shell 写入（重定向、`tee`、`cp`/`mv`/`rm`/`mkdir`/`chmod`、`sed -i`、`perl -pi`、解释器写入、修改配置的 `git config`、以及 `sh -c` 等嵌套命令）同样直接拒绝且不进入审批。读取 `.git/config`、`git status`、`git config --list` 等只读操作仍允许。OS 沙箱在 `workspace-write` 下同时把 `.git/config`、`.git/config.worktree`、`.git/hooks` 与工作树 `.git` 指针文件设为只读、`~/.gitconfig` 与 `~/.config/git` 设为禁止写入，作为策略层之外的纵深防护。
+
+规则支持 `tool`、`*` 或 `tool(pattern)`：命令按完整命令做 glob（`*`/`**`/`?`）匹配，文件按路径 glob 匹配绝对路径或工作区相对路径，`shell(...)` 和 `run_command(...)` 同样适用于 `write_stdin` 输入。敏感操作（写 `.env`/凭据、访问凭据的命令）在包括 `yolo` 在内的所有模式下都需要审批，且不会被会话内持续授权绕过。会话中的持续授权只匹配相同工具和参数。`git_commit` 默认提交已有暂存区，传 `paths` 时仅暂存并提交指定路径。
 
 `web.allowed_domains` 与 `web.denied_domains` 限制外部 HTTP 出口。规则为精确小写主机名或通配子域（如 `*.example.com`，同时匹配根域），deny 优先；配置非空 allow 时仅允许匹配主机。`web_fetch` 在发起请求、DNS 解析前的拨号和每次重定向时校验，并拒绝带 URL 凭据的地址；`web_search` 通过同一拨号策略限制搜索服务主机。`browser` 在 `open` 前校验初始 URL 并拒绝内嵌凭据；配置 allow 时还向 agent-browser 传入 `--allowed-domains` 拦截导航、子资源、WebSocket 和 `sendBeacon`。仅配置 deny 时 Mote 只校验直接 `open` 的 URL，页面内导航、重定向和子资源请求需依赖外部出口隔离或改用 allowlist。
 
-工具输出被标记为不可信（网页抓取/搜索、浏览器、MCP、插件、技能资源文件 `read_skill_resource`、脚本等）并进入当前轮次后，后续需要执行（`exec`）或访问外部能力（`web_fetch`、`web_search`、`browser`、MCP/插件工具）的调用即使在 `auto`/`yolo` 下也会重新要求审批；没有交互审批通道时拒绝。本地只读工具仍可继续使用，已按原工具和参数授权过的调用不重复询问。
+工具输出被标记为不可信（网页抓取/搜索、浏览器、MCP、插件、codemode 等）并进入当前轮次后，后续需要执行（`exec`）或访问外部能力（`web_fetch`、`web_search`、`browser`、MCP/插件工具）的调用即使在 `auto`/`yolo` 下也会重新要求审批；没有交互审批通道时拒绝。显式配置 `require_confirmation: false` 的 MCP 工具或其他声明跳过确认的工具按其配置不追加 taint 审批，但输出仍会包裹为不可信内容并标记本轮已消费不可信数据。用户/配置目录和受信任工作区的技能文件与项目指令同级信任，`read_skill_resource` 读取不标记污点，但读取后再执行脚本仍受 shell 策略与沙箱约束。本地只读工具仍可继续使用，已按原工具和参数授权过的调用不重复询问。
 
 ## 远程 MCP OAuth
 
@@ -70,7 +72,7 @@ TUI 输入历史保存在数据目录 `history/<workspace-sha256>.jsonl`（0600�
 - `agent.max_parallel_agents` 为每个根轮次的活跃子代理上限，默认和零值均为 4。同步、后台和嵌套代理都占用名额，达到上限时立即返回工具错误。独立根轮次互不占用。
 - `agent.max_cost_usd` 为零时不限制费用。正值时，同一任务树一次只允许一个模型请求（含自动压缩），按返回的用量估算扣费后放行下一次。单次请求可能超额。同步用量已计入父 trace，后台用量查各自的 trace。汇总时不要重复累加同步子任务。
 
-- 所有内置 profile 默认 `max_tokens=32768`（此前为 8192），避免 high 思考级别下推理内容耗尽输出预算而提前结束；需要更长回复时可在 profile 中继续调大。
+- DeepSeek 内置 profile 默认 `max_tokens=65536`（此前为 32768/8192），其他内置 profile 默认 `32768`，避免 high 思考级别下推理内容耗尽输出预算而提前结束；需要更长回复时可在 profile 中继续调大。
 - 循环恢复与压缩：`agent.max_output_continuations`（默认 2，0 关闭）控制输出被 `length` / `max_tokens` 截断后的续写次数；`agent.max_output_tokens_boost`（默认 0）在首次截断时尝试提升本轮 `max_tokens`。压缩使用结构化摘要模板，`agent.compact_max_tokens`（默认 2048）、`agent.compact_input_chars`（默认 48000）与 `agent.compact_max_failures`（默认 3）分别控制摘要输出预算、输入字符预算和连续失败熔断；摘要失败不会写入本地截断回退，达到阈值返回明确错误。每次恢复 / 重试写入 trace 的 `transitions`，`done` 事件同时携带。
 - 工具结果与缓存前缀：`agent.max_tool_output_bytes`（默认 30720）控制单次工具输出内联上限（超出落盘并返回头尾预览）；`agent.tool_result_budget_tokens`（默认 0，自动取 `compact_threshold` 一半）在组装模型请求前把最旧的只读 / 搜索 / shell 结果替换为带消息 ID 与 `spill_path` 的占位符，替换记录随分支持久化。System 提示拆为稳定前缀与动态块（模式 / 沙箱、项目指令、技能摘要、Schema 等），内置工具稳定排序在前，插件 / MCP 与按需激活的 deferred 工具稳定排序在后；Anthropic 在稳定前缀末尾放置块级缓存断点，其他 Provider 依赖确定性序列化。`/status` 与 `/context` 在有缓存 token 时显示缓存命中率。
 - 沙箱子进程环境白名单保留 `GOPATH`/`GOCACHE`/`GOMODCACHE`/`GOROOT`/`GOTMPDIR` 以及 `RUSTUP_HOME`/`CARGO_HOME`/`RUSTUP_TOOLCHAIN`，便于 Go/Rust 工具链在 workspace-write 下工作。临时文件应写入工作区内，系统 `/tmp` 在 macOS 沙箱下不可写。

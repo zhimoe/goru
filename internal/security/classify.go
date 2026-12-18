@@ -3,6 +3,7 @@ package security
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -33,11 +34,19 @@ func normalizeCommandForCheck(cmd string) string {
 	return strings.ToLower(strings.TrimSpace(b.String()))
 }
 
+func commandBase(tok string) string {
+	t := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(tok)), "\\", "/")
+	if idx := strings.LastIndexByte(t, '/'); idx >= 0 {
+		t = t[idx+1:]
+	}
+	return strings.TrimSuffix(t, ".exe")
+}
+
 func skipCommandWrappers(toks []string) int {
 	i := 0
 	for i < len(toks) {
 		t := toks[i]
-		if slices.Contains([]string{"sudo", "env", "command", "nohup", "exec"}, t) {
+		if slices.Contains([]string{"sudo", "env", "command", "nohup", "exec"}, commandBase(t)) {
 			i++
 			// Skip wrapper flags (e.g. `sudo -u root`, `env -i`) and KEY=VAL assignments.
 			for i < len(toks) {
@@ -178,6 +187,409 @@ func classifyDestructiveCommand(cmd string) (string, bool) {
 		return why, true
 	}
 	return "", false
+}
+
+// gitMetadataWordPattern matches a `.git` path component embedded in a shell
+// word (a path token, `--file=.git/config`, or an inline script argument).
+var gitMetadataWordPattern = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_.-])\.git(?:/|$|[^A-Za-z0-9_.-])`)
+
+// isGitMetadataPath reports whether a filesystem path points at or inside a
+// `.git` metadata directory (or the `.git` pointer file used by worktrees).
+func isGitMetadataPath(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	return gitMetadataWordPattern.MatchString(policyPath(path))
+}
+
+type shellToken struct {
+	text string
+	op   bool
+}
+
+// lexShellCommand is a small shell-aware tokenizer used for deterministic
+// protected-path checks. It understands quoting, comments, escapes, and the
+// redirection/control operators that matter for the policy boundary.
+func lexShellCommand(cmd string) []shellToken {
+	var out []shellToken
+	var word strings.Builder
+	hasWord := false
+	flush := func() {
+		if hasWord {
+			out = append(out, shellToken{text: word.String()})
+			word.Reset()
+			hasWord = false
+		}
+	}
+	runes := []rune(cmd)
+	for i := 0; i < len(runes); i++ {
+		c := runes[i]
+		switch c {
+		case ' ', '\t', '\r':
+			flush()
+		case '\n':
+			flush()
+			out = append(out, shellToken{text: "\n", op: true})
+		case '#':
+			if !hasWord {
+				for i+1 < len(runes) && runes[i+1] != '\n' {
+					i++
+				}
+				continue
+			}
+			word.WriteRune(c)
+			hasWord = true
+		case '\'':
+			hasWord = true
+			i++
+			for i < len(runes) && runes[i] != '\'' {
+				word.WriteRune(runes[i])
+				i++
+			}
+		case '"':
+			hasWord = true
+			i++
+			for i < len(runes) && runes[i] != '"' {
+				if runes[i] == '\\' && i+1 < len(runes) {
+					next := runes[i+1]
+					if next == '"' || next == '\\' || next == '$' || next == '`' {
+						word.WriteRune(next)
+						i += 2
+						continue
+					}
+					if next == '\n' {
+						i += 2
+						continue
+					}
+				}
+				word.WriteRune(runes[i])
+				i++
+			}
+		case '\\':
+			if i+1 < len(runes) {
+				if runes[i+1] == '\n' {
+					i++
+					continue
+				}
+				hasWord = true
+				word.WriteRune(runes[i+1])
+				i++
+				continue
+			}
+			hasWord = true
+			word.WriteRune(c)
+		case ';', '&', '|', '(', ')':
+			flush()
+			if (c == '&' || c == '|') && i+1 < len(runes) && runes[i+1] == c {
+				out = append(out, shellToken{text: string([]rune{c, c}), op: true})
+				i++
+				continue
+			}
+			out = append(out, shellToken{text: string(c), op: true})
+		case '<', '>':
+			flush()
+			op := string(c)
+			if i+1 < len(runes) && (runes[i+1] == c || (c == '>' && runes[i+1] == '|')) {
+				op = string([]rune{c, runes[i+1]})
+				i++
+			}
+			out = append(out, shellToken{text: op, op: true})
+		default:
+			word.WriteRune(c)
+			hasWord = true
+		}
+	}
+	flush()
+	return out
+}
+
+func splitShellStatements(toks []shellToken) [][]string {
+	var stmts [][]string
+	var cur []string
+	flush := func() {
+		if len(cur) > 0 {
+			stmts = append(stmts, cur)
+			cur = nil
+		}
+	}
+	for _, tok := range toks {
+		if tok.op {
+			switch tok.text {
+			case ";", "&&", "||", "|", "&", "(", ")", "\n":
+				flush()
+			}
+			continue
+		}
+		cur = append(cur, tok.text)
+	}
+	flush()
+	return stmts
+}
+
+func shellSegmentReferencesGit(words []string) bool {
+	for _, w := range words {
+		if gitMetadataWordPattern.MatchString(w) {
+			return true
+		}
+	}
+	return false
+}
+
+func shellInlineCode(words []string) (string, bool) {
+	if len(words) == 0 {
+		return "", false
+	}
+	cmd := commandBase(words[0])
+	args := words[1:]
+	switch cmd {
+	case "sh", "bash", "zsh", "dash", "ksh", "fish", "ash":
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			if a == "-o" || a == "+o" || a == "-O" || a == "+O" || a == "--rcfile" || a == "--init-file" {
+				i++
+				continue
+			}
+			if a == "--" || (!strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "+")) {
+				break
+			}
+			if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsRune(a[1:], 'c') {
+				if i+1 < len(args) {
+					return strings.Join(args[i+1:], " "), true
+				}
+				return "", false
+			}
+		}
+	case "pwsh", "powershell":
+		for i := 0; i < len(args); i++ {
+			a := strings.ToLower(args[i])
+			if (a == "-command" || a == "-c" || a == "--command") && i+1 < len(args) {
+				return strings.Join(args[i+1:], " "), true
+			}
+		}
+	case "cmd":
+		for i := 0; i < len(args); i++ {
+			a := strings.ToLower(args[i])
+			if (a == "/c" || a == "/k") && i+1 < len(args) {
+				return strings.Join(args[i+1:], " "), true
+			}
+		}
+	}
+	return "", false
+}
+
+func interpreterWriteMarkers(segment string) bool {
+	compact := strings.NewReplacer("'", "", `"`, "", " ", "", "\t", "").Replace(strings.ToLower(segment))
+	for _, marker := range []string{
+		"write", "append", "truncate", "unlink", "remove", "rename", "replace",
+		"copyfile", "rmtree", "rmsync", "rmdir", "file_put_contents", "fwrite",
+		"createwritestream", "shutil.", "mkdir",
+	} {
+		if strings.Contains(compact, marker) {
+			return true
+		}
+	}
+	if strings.Contains(compact, "open(") || strings.Contains(compact, "opensync(") || strings.Contains(compact, "fdopen(") {
+		for _, mode := range []string{
+			",w", ",a", ",r+", ",w+", ",a+",
+			"mode=w", "mode=a", "mode=r+", "mode=w+", "mode=a+",
+			".open(w)", ".open(a)", ".open(r+)", ".open(w+)", ".open(a+)",
+		} {
+			if strings.Contains(compact, mode) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasInPlaceFlag(args []string) bool {
+	for _, a := range args {
+		if strings.HasPrefix(a, "--") {
+			if strings.HasPrefix(strings.ToLower(a), "--in-place") {
+				return true
+			}
+			continue
+		}
+		if !strings.HasPrefix(a, "-") || len(a) < 2 {
+			continue
+		}
+		// Short flag cluster: -i, -pi, -i.bak, -ni, ...
+		if strings.ContainsRune(a[1:], 'i') {
+			return true
+		}
+	}
+	return false
+}
+
+func gitGlobalOptionTakesValue(w string) bool {
+	switch w {
+	case "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix":
+		return true
+	}
+	return false
+}
+
+func gitConfigInvocationWrites(rest []string) bool {
+	readMode, writeMode := false, false
+	var positional []string
+	for i := 0; i < len(rest); i++ {
+		raw := rest[i]
+		t := strings.ToLower(raw)
+		switch {
+		case t == "--get" || t == "--get-all" || t == "--get-regexp" || t == "--get-urlmatch" ||
+			t == "--get-color" || t == "--get-colorbool" || t == "--list" || t == "-l" ||
+			t == "--show-origin" || t == "--show-scope" || t == "--name-only" || t == "--show-names":
+			readMode = true
+		case t == "--unset" || t == "--unset-all" || t == "--add" || t == "--replace-all" ||
+			t == "--rename-section" || t == "--remove-section" || t == "--edit" || t == "-e":
+			writeMode = true
+		case t == "-f" || t == "--file" || t == "--blob" || t == "--type" || t == "--default" || t == "--comment" || t == "--value":
+			i++
+		case strings.HasPrefix(t, "--get=") || strings.HasPrefix(t, "--get-all=") ||
+			strings.HasPrefix(t, "--get-regexp=") || strings.HasPrefix(t, "--get-urlmatch=") ||
+			strings.HasPrefix(t, "--get-color=") || strings.HasPrefix(t, "--get-colorbool="):
+			readMode = true
+		case strings.HasPrefix(t, "--file=") || strings.HasPrefix(t, "--blob=") ||
+			strings.HasPrefix(t, "--type=") || strings.HasPrefix(t, "--default=") ||
+			strings.HasPrefix(t, "--comment=") || strings.HasPrefix(t, "--value="):
+			// Flag with attached value; no positional key/value.
+		case strings.HasPrefix(t, "-f") && len(t) > 2:
+			// -f<file> attached value.
+		case strings.HasPrefix(t, "--unset") || strings.HasPrefix(t, "--add=") || strings.HasPrefix(t, "--replace-all=") ||
+			strings.HasPrefix(t, "--rename-section=") || strings.HasPrefix(t, "--remove-section="):
+			writeMode = true
+		case strings.HasPrefix(t, "-") && t != "-":
+			// Boolean or formatting flag.
+		default:
+			positional = append(positional, raw)
+		}
+	}
+	if writeMode {
+		return true
+	}
+	if readMode {
+		return false
+	}
+	return len(positional) >= 2
+}
+
+func isMutatingGitConfigCommand(words []string) bool {
+	if len(words) == 0 || commandBase(words[0]) != "git" {
+		return false
+	}
+	i := 1
+	for i < len(words) {
+		w := words[i]
+		if !strings.HasPrefix(w, "-") {
+			break
+		}
+		if gitGlobalOptionTakesValue(w) {
+			i += 2
+			continue
+		}
+		i++
+	}
+	if i >= len(words) || !strings.EqualFold(words[i], "config") {
+		return false
+	}
+	return gitConfigInvocationWrites(words[i+1:])
+}
+
+func mutatingCommandTouchesGit(words []string, i int) (string, bool) {
+	if !shellSegmentReferencesGit(words[i:]) {
+		return "", false
+	}
+	cmd := commandBase(words[i])
+	args := words[i+1:]
+	segment := strings.Join(words[i:], " ")
+	switch cmd {
+	case "tee", "cp", "mv", "install", "ln", "link", "rm", "unlink", "touch", "truncate",
+		"mkdir", "rmdir", "chmod", "chown", "chgrp", "dd", "patch", "rsync", "scp",
+		"ed", "ex", "vi", "vim", "nvim", "nano", "emacs", "sponge":
+		return "shell command modifies protected Git metadata", true
+	case "sed":
+		if hasInPlaceFlag(args) {
+			return "shell command modifies protected Git metadata", true
+		}
+		return "", false
+	case "perl", "ruby":
+		if hasInPlaceFlag(args) || interpreterWriteMarkers(segment) {
+			return "shell command modifies protected Git metadata", true
+		}
+		return "", false
+	case "awk", "gawk", "mawk":
+		for _, a := range args {
+			l := strings.ToLower(a)
+			if l == "-i" || strings.HasPrefix(l, "--in-place") || strings.Contains(l, "inplace") {
+				return "shell command modifies protected Git metadata", true
+			}
+		}
+		if interpreterWriteMarkers(segment) {
+			return "shell command modifies protected Git metadata", true
+		}
+		return "", false
+	case "find":
+		for _, a := range args {
+			l := strings.ToLower(a)
+			if l == "-delete" || l == "-exec" || l == "-execdir" || l == "-ok" || l == "-okdir" {
+				return "shell command modifies protected Git metadata", true
+			}
+		}
+		return "", false
+	}
+	if cmd == "python" || strings.HasPrefix(cmd, "python") || strings.HasPrefix(cmd, "pypy") ||
+		cmd == "node" || cmd == "nodejs" || cmd == "deno" || cmd == "bun" ||
+		cmd == "php" || cmd == "lua" || cmd == "luajit" {
+		if interpreterWriteMarkers(segment) {
+			return "shell command modifies protected Git metadata", true
+		}
+	}
+	return "", false
+}
+
+func classifyProtectedGitCommandDepth(cmd string, depth int) (string, bool) {
+	if depth > 4 || strings.TrimSpace(cmd) == "" {
+		return "", false
+	}
+	toks := lexShellCommand(cmd)
+	if len(toks) == 0 {
+		return "", false
+	}
+	for i, tok := range toks {
+		if !tok.op || (tok.text != ">" && tok.text != ">>" && tok.text != ">|") {
+			continue
+		}
+		if i+1 < len(toks) && !toks[i+1].op && gitMetadataWordPattern.MatchString(toks[i+1].text) {
+			return "shell redirection writes protected Git metadata", true
+		}
+	}
+	for _, stmt := range splitShellStatements(toks) {
+		i := skipCommandWrappers(stmt)
+		if i >= len(stmt) {
+			continue
+		}
+		if isMutatingGitConfigCommand(stmt[i:]) {
+			return "command modifies protected Git configuration", true
+		}
+		if code, ok := shellInlineCode(stmt[i:]); ok {
+			if why, matched := classifyProtectedGitCommandDepth(code, depth+1); matched {
+				return why, true
+			}
+			continue
+		}
+		if why, matched := mutatingCommandTouchesGit(stmt, i); matched {
+			return why, true
+		}
+	}
+	return "", false
+}
+
+// classifyProtectedGitCommand detects shell writes to `.git` metadata
+// (configuration, hooks, and other direct metadata files). Reads such as
+// `cat .git/config`, `git status`, or `git config --list` remain allowed.
+// This boundary holds in every permission mode, including yolo.
+func classifyProtectedGitCommand(cmd string) (string, bool) {
+	return classifyProtectedGitCommandDepth(cmd, 0)
 }
 
 var credentialCommandPatterns = []struct {

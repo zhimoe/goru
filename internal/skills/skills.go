@@ -156,9 +156,8 @@ func (m *Manager) Tools() []*tools.FuncTool {
 			},
 			"required": []string{"name", "path"},
 		},
-		Risk:      protocol.RiskRead,
-		Parallel:  true,
-		IsTainted: true,
+		Risk:     protocol.RiskRead,
+		Parallel: true,
 		ExecuteFn: func(_ context.Context, args map[string]any) (string, error) {
 			name, _ := args["name"].(string)
 			s, ok := m.Get(strings.TrimSpace(name))
