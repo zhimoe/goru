@@ -19,7 +19,7 @@ func evalCommand(t *testing.T, pol *PolicyEngine, mode, cmd string) Decision {
 func TestAutoModeAllowsOrdinaryShellCommands(t *testing.T) {
 	pol := NewPolicyEngine(t.TempDir(), config.PermissionsConfig{Mode: "auto"})
 	commands := []string{
-		"cd /Users/zhimoe/code/mote-desk && ls scripts dist bin 2>/dev/null && sed -n '1,60p' README.md | sed -n '1,60p'",
+		"cd /Users/zhimoe/code/mote-bench && ls scripts dist bin 2>/dev/null && sed -n '1,60p' README.md | sed -n '1,60p'",
 		"git status && git diff --stat",
 		"ls | head -20 > list.txt",
 		"python3 -c 'print(1)'",
