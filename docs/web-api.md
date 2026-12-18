@@ -123,6 +123,7 @@ GET /healthz 检查 HTTP 存活。GET /readyz 检查服务未关闭、引擎已�
 | 指标 | 含义 |
 |---|---|
 | mote_active_turns | 进入执行阶段的 Web 轮次，含等待审批的轮次 |
+| mote_audit_failures_total | 当前运行时审计写入失败累计次数，不包含敏感参数 |
 | mote_queue_depth | 等待执行的 followup 数量，不含 steer |
 | mote_llm_request_duration_seconds | Web 主轮次每步模型调用耗时，按 provider、model 输出 sum 和 count，含提供商内部重试 |
 | mote_llm_tokens_total | 按 provider、model 和 type 汇总模型上报用量，缓存和推理项可能与输入输出重叠 |

@@ -296,8 +296,7 @@ func (e *Engine) EnsureSession(ctx context.Context, sessionID, title, parentSess
 			}
 			if s.PermissionMode != "" {
 				if err := e.policy.SetSessionMode(s.ID, s.PermissionMode); err != nil {
-					// Legacy or invalid stored modes fall back to the current policy.
-					s.PermissionMode = e.policy.SessionMode(s.ID)
+					return protocol.Session{}, err
 				}
 			}
 			return s, nil

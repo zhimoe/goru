@@ -61,7 +61,7 @@ func (r *Runtime) recordUserCommandAudit(ctx context.Context, sessionID, outcome
 	if r.Auditor == nil {
 		return
 	}
-	_ = r.Auditor.Record(ctx, protocol.AuditEvent{
+	r.Auditor.Observe(ctx, protocol.AuditEvent{
 		Timestamp: time.Now().UTC(),
 		SessionID: sessionID,
 		Category:  "tool",

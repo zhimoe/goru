@@ -404,6 +404,9 @@ func TestAuditAndTracePersistenceUnderCancelAndFailure(t *testing.T) {
 		}); err == nil || strings.Contains(err.Error(), "secret-token-999999") {
 			t.Fatalf("expected redacted audit error, got %v", err)
 		}
+		if auditor.FailureCount() != 1 {
+			t.Fatalf("audit failure count = %d", auditor.FailureCount())
+		}
 
 		cfg := config.Default()
 		cfg.Workspace = ws

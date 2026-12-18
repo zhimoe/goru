@@ -101,7 +101,7 @@ type Runtime struct {
 	customProvider bool
 	uploadMu       sync.RWMutex
 	reloadMu       sync.Mutex
-	modeMu         sync.Mutex
+	modeMu         sync.RWMutex
 	settingsMu     sync.Mutex
 	baseCtx        context.Context
 	baseCancel     context.CancelFunc
@@ -880,7 +880,7 @@ func (r *Runtime) recordModelSwitch(target string) {
 	if r.Auditor == nil {
 		return
 	}
-	_ = r.Auditor.Record(context.Background(), protocol.AuditEvent{
+	r.Auditor.Observe(context.Background(), protocol.AuditEvent{
 		Category: "auth",
 		Action:   "switch_model",
 		Outcome:  "ok",

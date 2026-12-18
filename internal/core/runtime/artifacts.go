@@ -27,14 +27,30 @@ func validUploadName(name string) bool {
 		!strings.ContainsAny(name, "/\\:") && strings.IndexFunc(name, unicode.IsControl) < 0 && filepath.IsLocal(name)
 }
 
+// A file request can be the first access after restart, before policy hydration.
+// Hold modeMu through the write so SetSessionMode cannot interleave.
+func (r *Runtime) checkInputWrite(ctx context.Context, sid string) error {
+	if !r.filesEnabled || config.IsReadOnlyMode(r.Policy.SessionMode(sid)) {
+		return os.ErrPermission
+	}
+	session, err := r.Store.GetSession(ctx, sid)
+	if err != nil {
+		return err
+	}
+	mode, err := config.ParsePermissionMode(session.PermissionMode)
+	if err != nil || config.IsReadOnlyMode(mode) {
+		return os.ErrPermission
+	}
+	return nil
+}
+
 func (r *Runtime) Upload(ctx context.Context, sid, name string, data []byte) (protocol.Artifact, error) {
 	r.uploadMu.RLock()
 	defer r.uploadMu.RUnlock()
 	var a protocol.Artifact
-	if !r.filesEnabled || config.IsReadOnlyMode(r.Policy.SessionMode(sid)) {
-		return a, os.ErrPermission
-	}
-	if _, err := r.Store.GetSession(ctx, sid); err != nil {
+	r.modeMu.RLock()
+	defer r.modeMu.RUnlock()
+	if err := r.checkInputWrite(ctx, sid); err != nil {
 		return a, err
 	}
 	if !validUploadName(name) {
@@ -120,10 +136,9 @@ func (r *Runtime) RegisterInput(ctx context.Context, sid, path, digest string) (
 	r.uploadMu.RLock()
 	defer r.uploadMu.RUnlock()
 	var a protocol.Artifact
-	if !r.filesEnabled || config.IsReadOnlyMode(r.Policy.SessionMode(sid)) {
-		return a, os.ErrPermission
-	}
-	if _, err := r.Store.GetSession(ctx, sid); err != nil {
+	r.modeMu.RLock()
+	defer r.modeMu.RUnlock()
+	if err := r.checkInputWrite(ctx, sid); err != nil {
 		return a, err
 	}
 	name, ok := strings.CutPrefix(path, "inputs/")

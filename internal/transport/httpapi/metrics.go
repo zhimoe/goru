@@ -102,6 +102,9 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	m.mu.Unlock()
 	var b strings.Builder
 	fmt.Fprintf(&b, "# TYPE mote_active_turns gauge\nmote_active_turns %d\n# TYPE mote_queue_depth gauge\nmote_queue_depth %d\n", m.active.Load(), depth)
+	if s.rt.Auditor != nil {
+		fmt.Fprintf(&b, "# TYPE mote_audit_failures_total counter\nmote_audit_failures_total %d\n", s.rt.Auditor.FailureCount())
+	}
 	keys := slices.Sorted(maps.Keys(requests))
 	b.WriteString("# TYPE mote_llm_request_duration_seconds summary\n")
 	for _, labels := range keys {

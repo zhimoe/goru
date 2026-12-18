@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"strings"
 	"sync"
@@ -360,7 +359,7 @@ func (e *Engine) recordAudit(ctx context.Context, sessionID, turnID, category, a
 			details[k] = v
 		}
 	}
-	if err := e.auditor.Record(ctx, protocol.AuditEvent{
+	e.auditor.Observe(ctx, protocol.AuditEvent{
 		SessionID: sessionID,
 		TurnID:    turnID,
 		Category:  category,
@@ -369,7 +368,5 @@ func (e *Engine) recordAudit(ctx context.Context, sessionID, turnID, category, a
 		RiskLevel: risk,
 		Actor:     "agent",
 		Details:   details,
-	}); err != nil {
-		slog.Error("persist audit event failed", "session_id", sessionID, "turn_id", turnID, "operation", "append_audit", "action", action, "error", err.Error())
-	}
+	})
 }

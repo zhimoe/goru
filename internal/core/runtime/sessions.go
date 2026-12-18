@@ -64,7 +64,9 @@ func (r *Runtime) HydrateSession(ctx context.Context, id string) error {
 
 func (r *Runtime) hydrateSession(_ context.Context, sess protocol.Session) error {
 	if sess.PermissionMode != "" {
-		_ = r.Policy.SetSessionMode(sess.ID, sess.PermissionMode)
+		if err := r.Policy.SetSessionMode(sess.ID, sess.PermissionMode); err != nil {
+			return err
+		}
 	}
 	if strings.TrimSpace(sess.Provider) == "" {
 		return nil
