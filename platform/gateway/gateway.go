@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -107,7 +108,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/workspaces/{wid}/sessions/{sid}/cancel", s.auth(s.handleProxySessionPost))
 	mux.HandleFunc("POST /api/workspaces/{wid}/sessions/{sid}/steer", s.auth(s.handleProxySessionPost))
 	mux.HandleFunc("POST /api/workspaces/{wid}/sessions/{sid}/compact", s.auth(s.handleProxySessionPost))
-	mux.HandleFunc("POST /api/workspaces/{wid}/sessions/{sid}/fork", s.auth(s.handleProxySessionPost))
+	mux.HandleFunc("POST /api/workspaces/{wid}/sessions/{sid}/fork", s.auth(s.handleFork))
 	mux.HandleFunc("POST /api/workspaces/{wid}/sessions/{sid}/rewind", s.auth(s.handleProxySessionPost))
 	mux.HandleFunc("POST /api/workspaces/{wid}/sessions/{sid}/rename", s.auth(s.handleRenameSession))
 	mux.HandleFunc("GET /api/workspaces/{wid}/sessions/{sid}/events", s.auth(s.handleSessionEvents))
@@ -371,7 +372,62 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_session_id", "session id may contain letters, digits, dot, underscore, and hyphen")
 		return
 	}
-	resp, err := s.callWorker(r, ws, http.MethodPost, "/sessions", body, http.Header{"Content-Type": {"application/json"}})
+	if requested.ID == "" {
+		requested.ID = newID()
+	}
+	body, err := marshalJSON(requested)
+	if err != nil {
+		writeError(w, 400, "invalid_json", "invalid session")
+		return
+	}
+	s.createOwnedSession(w, r, ws, requested.ID, "/sessions", body, false)
+}
+
+func (s *Server) handleFork(w http.ResponseWriter, r *http.Request) {
+	ws, rec, _, apiE := s.sessionAccess(r, r.PathValue("wid"), r.PathValue("sid"), RoleMember)
+	if apiE != nil {
+		writeError(w, apiE.Status, apiE.Code, apiE.Message)
+		return
+	}
+	body, apiE := readBodyLimited(w, r, 1<<20)
+	if apiE != nil {
+		writeError(w, apiE.Status, apiE.Code, apiE.Message)
+		return
+	}
+	// The worker generates the branch UUID. Reserve a quota slot until it replies.
+	s.createOwnedSession(w, r, ws, newID(), workerSessionPath(rec.ID, "/fork"), body, true)
+}
+
+func (s *Server) createOwnedSession(w http.ResponseWriter, r *http.Request, ws Workspace, id, path string, body []byte, fork bool) {
+	nonce := newID()
+	if err := s.store.reserveSession(r.Context(), ws.ID, id, nonce, ws.Quotas.MaxSessions); err != nil {
+		switch {
+		case errors.Is(err, ErrQuota):
+			writeError(w, 429, "quota_exceeded", "workspace session quota exceeded")
+		case errors.Is(err, ErrConflict):
+			writeError(w, 409, "session_exists", "session id already exists")
+		default:
+			writeError(w, 500, "internal_error", "could not reserve session")
+		}
+		return
+	}
+	committed := false
+	defer func() {
+		if committed {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+		defer cancel()
+		if err := s.store.releaseReservation(ctx, ws.ID, id, nonce); err != nil {
+			slog.Error("release session reservation", "workspace_id", ws.ID, "session_id", id, "error", err)
+		}
+	}()
+	headers := forwardedHeaders(r)
+	headers.Set("Content-Type", "application/json")
+	if !fork {
+		headers.Set("If-None-Match", "*")
+	}
+	resp, err := s.callWorker(r, ws, http.MethodPost, path, body, headers)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "worker_error", "workspace worker unavailable")
 		return
@@ -392,18 +448,28 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		ID    string `json:"id"`
 		Title string `json:"title"`
 	}
-	if err := unmarshalJSON(respBody, &session); err != nil || session.ID == "" {
+	if err := unmarshalJSON(respBody, &session); err != nil || !validSessionID(session.ID) || resp.StatusCode != http.StatusCreated || (!fork && (session.ID != id || resp.Header.Get("Mote-Session-Created") != "true")) {
 		writeError(w, http.StatusBadGateway, "worker_error", "worker returned an invalid session")
 		return
 	}
 	now := s.now().UTC()
 	rec := SessionRecord{ID: session.ID, WorkspaceID: ws.ID, UserID: currentPrincipal(r).User.ID, Title: session.Title, CreatedAt: now, UpdatedAt: now}
-	if err := s.store.CreateSession(r.Context(), rec, ws.Quotas.MaxSessions); err != nil {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+	defer cancel()
+	if err := s.store.finishSession(ctx, rec, id, nonce); err != nil {
 		// Roll back the worker session when ownership could not be recorded.
-		_, _ = s.callWorker(r, ws, http.MethodDelete, workerSessionPath(session.ID, ""), nil, nil)
-		if errors.Is(err, ErrQuota) {
-			writeError(w, http.StatusTooManyRequests, "quota_exceeded", "workspace session quota exceeded")
-			return
+		if !errors.Is(err, ErrConflict) {
+			cleanup, stop := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+			defer stop()
+			rollback, e := s.callWorker(r.WithContext(cleanup), ws, http.MethodDelete, workerSessionPath(session.ID, ""), nil, nil)
+			if e != nil {
+				slog.Error("session rollback failed", "session_id", session.ID, "error", e)
+			} else {
+				defer rollback.Body.Close()
+				if rollback.StatusCode >= 300 {
+					slog.Error("session rollback rejected", "session_id", session.ID, "status", rollback.StatusCode)
+				}
+			}
 		}
 		if errors.Is(err, ErrConflict) {
 			writeError(w, http.StatusConflict, "session_exists", "session id already exists")
@@ -412,6 +478,7 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not record session ownership")
 		return
 	}
+	committed = true
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(resp.StatusCode)
 	_, _ = w.Write(respBody)

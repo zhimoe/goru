@@ -12,6 +12,8 @@ import (
 	"github.com/zhimoe/mote/internal/protocol"
 )
 
+var ErrSessionExists = errors.New("session already exists")
+
 var ErrNotFound = errors.New("store: not found")
 
 // Store abstracts persistence for sessions, tree-structured messages, content-addressed
@@ -20,6 +22,7 @@ type Store interface {
 	Close() error
 
 	// Sessions
+	CreateBranch(context.Context, protocol.Session, []protocol.Message, map[string]string) error
 	CreateSession(ctx context.Context, s protocol.Session) error
 	GetSession(ctx context.Context, id string) (protocol.Session, error)
 	ListSessions(ctx context.Context, limit int) ([]protocol.Session, error)

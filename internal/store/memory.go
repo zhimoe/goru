@@ -57,6 +57,9 @@ func cloneSession(s protocol.Session) protocol.Session {
 func (m *MemoryStore) CreateSession(_ context.Context, s protocol.Session) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if _, ok := m.sessions[s.ID]; ok {
+		return ErrSessionExists
+	}
 	m.sessions[s.ID] = cloneSession(s)
 	return nil
 }

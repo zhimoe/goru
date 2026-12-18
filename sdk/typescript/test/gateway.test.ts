@@ -94,6 +94,9 @@ test("gateway client: auth, workspace lifecycle, streaming run with approval pro
         return jsonResponse(session, 201);
       case "GET /api/workspaces/w1/sessions/s1/state":
         return jsonResponse({ busy: false, last_seq: 3, pending_approvals: [], pending_asks: [] });
+      case "POST /api/workspaces/w1/sessions/s1/fork":
+        assert.deepEqual(body, { message_id: "m1", title: "branch" });
+        return jsonResponse({ ...session, id: "s2", title: "branch" }, 201);
       case "POST /api/workspaces/w1/sessions/s1/prompt":
         return jsonResponse(
           {
@@ -291,6 +294,8 @@ test("gateway client: auth, workspace lifecycle, streaming run with approval pro
 
   const sessionResult = await client.createSession("w1", { title: "cloud" });
   assert.equal(sessionResult.id, "s1");
+  const branch = await client.forkSession("w1", "s1", { messageId: "m1", title: "branch" });
+  assert.equal(branch.id, "s2");
 
   const approvals: ApprovalRequest[] = [];
   const events: MoteEvent[] = [];

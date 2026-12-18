@@ -305,6 +305,11 @@ func (e *Engine) EnsureSession(ctx context.Context, sessionID, title, parentSess
 			return protocol.Session{}, err
 		}
 	}
+	return e.CreateSession(ctx, sessionID, title, parentSession, agentProfile)
+}
+
+// CreateSession never adopts an existing session, even under concurrent creation.
+func (e *Engine) CreateSession(ctx context.Context, sessionID, title, parentSession, agentProfile string) (protocol.Session, error) {
 	if sessionID == "" {
 		sessionID = uuid.New().String()
 	}

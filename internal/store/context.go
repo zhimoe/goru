@@ -2,8 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"time"
 )
 
@@ -25,7 +23,6 @@ type ContextReplacement struct {
 type ContextReplacementStore interface {
 	SaveContextReplacement(context.Context, ContextReplacement) error
 	ListContextReplacements(context.Context, string) ([]ContextReplacement, error)
-	CopyContextReplacements(context.Context, string, string, map[string]string) error
 }
 
 func (s *SQLiteStore) SaveContextReplacement(ctx context.Context, r ContextReplacement) error {
@@ -70,36 +67,6 @@ func (s *SQLiteStore) ListContextReplacements(ctx context.Context, sid string) (
 	return out, rows.Err()
 }
 
-func (s *SQLiteStore) CopyContextReplacements(ctx context.Context, fromSID, toSID string, idMap map[string]string) (err error) {
-	items, err := s.ListContextReplacements(ctx, fromSID)
-	if err != nil {
-		return err
-	}
-	if len(items) == 0 || len(idMap) == 0 {
-		return nil
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if e := tx.Rollback(); e != nil && !errors.Is(e, sql.ErrTxDone) {
-			err = errors.Join(err, e)
-		}
-	}()
-	for _, item := range items {
-		newID := idMap[item.MessageID]
-		if newID == "" {
-			continue
-		}
-		if _, err = tx.ExecContext(ctx, `INSERT OR REPLACE INTO context_replacements(session_id,message_id,reason,replacement,original_bytes,spill_path,created_at)
- VALUES(?,?,?,?,?,?,?)`, toSID, newID, item.Reason, item.Replacement, item.OriginalBytes, item.SpillPath, queueTime(item.CreatedAt)); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
-}
-
 func (m *MemoryStore) SaveContextReplacement(_ context.Context, r ContextReplacement) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -129,9 +96,7 @@ func (m *MemoryStore) ListContextReplacements(_ context.Context, sid string) ([]
 	return out, nil
 }
 
-func (m *MemoryStore) CopyContextReplacements(_ context.Context, fromSID, toSID string, idMap map[string]string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *MemoryStore) copyReplacementsLocked(fromSID, toSID string, idMap map[string]string) error {
 	src := m.replacements[fromSID]
 	if len(src) == 0 || len(idMap) == 0 {
 		return nil

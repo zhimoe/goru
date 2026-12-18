@@ -36,7 +36,18 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sid := cmp.Or(body.ID, uuid.New().String())
-	sess, err := s.rt.EnsureSession(r.Context(), sid, body.Title, "", "")
+	create := s.rt.EnsureSession
+	if r.Header.Get("If-None-Match") == "*" {
+		create = s.rt.Engine.CreateSession
+	}
+	sess, err := create(r.Context(), sid, body.Title, "", "")
+	if errors.Is(err, store.ErrSessionExists) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "session already exists", "code": "session_exists"})
+		return
+	}
+	if err == nil && r.Header.Get("If-None-Match") == "*" {
+		w.Header().Set("Mote-Session-Created", "true")
+	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return

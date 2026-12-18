@@ -6,8 +6,8 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/zhimoe/mote/internal/config"
 	"github.com/zhimoe/mote/internal/protocol"
-	"github.com/zhimoe/mote/internal/store"
 )
 
 // Fork creates a new session branched from sessionID at atMsgID (or current head if empty).
@@ -41,14 +41,12 @@ func (e *Engine) Fork(ctx context.Context, sessionID, atMsgID, title string) (pr
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
-	if err := e.store.CreateSession(ctx, forked); err != nil {
-		return protocol.Session{}, err
-	}
 	if forked.PermissionMode != "" {
-		if err := e.policy.SetSessionMode(forked.ID, forked.PermissionMode); err != nil {
+		if _, err := config.ParsePermissionMode(forked.PermissionMode); err != nil {
 			return protocol.Session{}, err
 		}
 	}
+	copies := make([]protocol.Message, 0, len(msgs))
 	var parentID string
 	idMap := make(map[string]string, len(msgs))
 	for _, m := range msgs {
@@ -56,18 +54,19 @@ func (e *Engine) Fork(ctx context.Context, sessionID, atMsgID, title string) (pr
 		nm.ID = uuid.New().String()
 		nm.ParentID = parentID
 		nm.SessionID = forked.ID
-		if err := e.store.AppendMessage(ctx, nm); err != nil {
-			return protocol.Session{}, err
-		}
+		copies = append(copies, nm)
 		idMap[m.ID] = nm.ID
 		parentID = nm.ID
 	}
-	if rs, ok := e.store.(store.ContextReplacementStore); ok && len(idMap) > 0 {
-		if err := rs.CopyContextReplacements(ctx, sessionID, forked.ID, idMap); err != nil {
+	forked.HeadEventID = parentID
+	if err := e.store.CreateBranch(ctx, forked, copies, idMap); err != nil {
+		return protocol.Session{}, err
+	}
+	if forked.PermissionMode != "" {
+		if err := e.policy.SetSessionMode(forked.ID, forked.PermissionMode); err != nil {
 			return protocol.Session{}, err
 		}
 	}
-	forked.HeadEventID = parentID
 	e.mu.RLock()
 	choice, ok := e.sessions[sessionID]
 	e.mu.RUnlock()

@@ -68,6 +68,10 @@ CREATE TABLE IF NOT EXISTS sessions (
 	updated_at INTEGER NOT NULL,
 	PRIMARY KEY (workspace_id, id)
 );
+CREATE TABLE IF NOT EXISTS session_reservations (
+ workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+ id TEXT NOT NULL, nonce TEXT NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY(workspace_id,id)
+);
 CREATE TABLE IF NOT EXISTS files (
 	id TEXT PRIMARY KEY,
 	workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
@@ -227,7 +231,7 @@ func (s *Store) CreateMember(ctx context.Context, tenantID, email, name, passwor
 }
 
 func isUniqueViolation(err error) bool {
-	return err != nil && (strings.Contains(err.Error(), "UNIQUE constraint failed") || strings.Contains(err.Error(), "constraint failed"))
+	return err != nil && (strings.Contains(err.Error(), "UNIQUE constraint failed"))
 }
 
 // UserAuth returns the user and password hash by email.
@@ -417,17 +421,56 @@ func (s *Store) DeleteWorkspace(ctx context.Context, id string) error {
 	return nil
 }
 
-// CreateSession records session ownership, enforcing the workspace session quota.
-func (s *Store) CreateSession(ctx context.Context, rec SessionRecord, maxSessions int) error {
+// reserveSession keeps in-flight creates out of the visible session list.
+func (s *Store) reserveSession(ctx context.Context, wid, id, nonce string, maxSessions int) error {
 	return s.withTx(ctx, func(tx *sql.Tx) error {
-		var count int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sessions WHERE workspace_id=?`, rec.WorkspaceID).Scan(&count); err != nil {
+		now := time.Now()
+		if _, err := tx.ExecContext(ctx, "DELETE FROM session_reservations WHERE expires_at<=?", toNanos(now)); err != nil {
 			return err
 		}
-		if maxSessions > 0 && count >= maxSessions {
+		var exists bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sessions WHERE workspace_id=? AND id=?)", wid, id).Scan(&exists); err != nil {
+			return err
+		}
+		if exists {
+			return ErrConflict
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO session_reservations VALUES(?,?,?,?)", wid, id, nonce, toNanos(now.Add(5*time.Minute))); err != nil {
+			if isUniqueViolation(err) {
+				return ErrConflict
+			}
+			return err
+		}
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM sessions WHERE workspace_id=?)+(SELECT count(*) FROM session_reservations WHERE workspace_id=?)`, wid, wid).Scan(&n); err != nil {
+			return err
+		}
+		if maxSessions > 0 && n > maxSessions {
 			return ErrQuota
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO sessions(workspace_id,id,user_id,title,created_at,updated_at) VALUES(?,?,?,?,?,?)`,
+		return nil
+	})
+}
+
+func (s *Store) releaseReservation(ctx context.Context, wid, id, nonce string) error {
+	_, err := s.db.ExecContext(ctx, "DELETE FROM session_reservations WHERE workspace_id=? AND id=? AND nonce=?", wid, id, nonce)
+	return err
+}
+
+func (s *Store) finishSession(ctx context.Context, rec SessionRecord, id, nonce string) error {
+	return s.withTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, "DELETE FROM session_reservations WHERE workspace_id=? AND id=? AND nonce=?", rec.WorkspaceID, id, nonce)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return ErrConflict
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO sessions(workspace_id,id,user_id,title,created_at,updated_at) VALUES(?,?,?,?,?,?)`,
 			rec.WorkspaceID, rec.ID, rec.UserID, rec.Title, toNanos(rec.CreatedAt), toNanos(rec.UpdatedAt))
 		if isUniqueViolation(err) {
 			return ErrConflict

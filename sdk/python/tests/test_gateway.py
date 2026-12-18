@@ -111,6 +111,8 @@ def make_handler(state: GatewayState):
                 self._json(WORKSPACE, 201)
             elif path == "/api/workspaces/w1/sessions":
                 self._json(SESSION, 201)
+            elif path == "/api/workspaces/w1/sessions/s1/fork":
+                self._json({**SESSION, "id": "s2", **body}, 201)
             elif path == "/api/workspaces/w1/sessions/s1/prompt":
                 self._json(
                     {
@@ -341,6 +343,8 @@ class TestGatewayClient(unittest.TestCase):
 
         session = self.client.create_session("w1", "cloud")
         self.assertEqual(session["id"], "s1")
+        branch = self.client.fork("w1", "s1", "m1", "branch")
+        self.assertEqual((branch["id"], branch["message_id"], branch["title"]), ("s2", "m1", "branch"))
 
         approvals = []
         events = []

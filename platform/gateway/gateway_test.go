@@ -65,6 +65,12 @@ func newFakeWorker(token string) *fakeWorker {
 			id = newID()
 		}
 		fw.mu.Lock()
+		if fw.sessions[id] && r.Header.Get("If-None-Match") == "*" {
+			fw.mu.Unlock()
+			w.WriteHeader(409)
+			return
+		}
+		w.Header().Set("Mote-Session-Created", "true")
 		fw.sessions[id] = true
 		fw.mu.Unlock()
 		writeJSON(w, http.StatusCreated, map[string]any{"id": id, "title": body.Title})
@@ -546,7 +552,10 @@ func TestWorkspaceQuotasPromptUsageAndTeardown(t *testing.T) {
 	if reply := g.do("POST", "/api/workspaces/"+wid+"/sessions", token, map[string]any{"id": "s2"}); reply.status != http.StatusTooManyRequests || !strings.Contains(string(reply.body), "quota_exceeded") {
 		t.Fatalf("session quota = %d %s", reply.status, reply.body)
 	}
-	if worker.sessionCount() != 1 {
+	worker.mu.Lock()
+	original, rejected := worker.sessions["s1"], worker.sessions["s2"]
+	worker.mu.Unlock()
+	if !original || rejected || worker.sessionCount() != 1 {
 		t.Fatalf("rejected session remained on worker: %d", worker.sessionCount())
 	}
 	// Raw upload: per-file and workspace storage quotas.
@@ -779,7 +788,7 @@ func TestSignedUploadsObjectStorageArtifactsAndSignedDownloads(t *testing.T) {
 		t.Fatalf("completed file = %v", completed)
 	}
 	// Idempotent complete returns the same record.
-	if reply := g.do("POST", "/api/workspaces/"+wid+"/sessions/s1/uploads/"+fileID+"/complete", aliceToken, nil); reply.status != http.StatusOK {
+	if reply := g.do("POST", "/api/workspaces/"+wid+"/sessions/s1/uploads/"+fileID+"/complete", aliceToken, nil); reply.status != http.StatusOK || !bytes.Equal(reply.body, complete.body) {
 		t.Fatalf("idempotent complete = %d %s", reply.status, reply.body)
 	}
 	// Digest mismatch is rejected and leaves the pending record unusable.

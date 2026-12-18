@@ -317,6 +317,11 @@ func decodeSessionSettings(raw string) (protocol.SessionSettings, error) {
 }
 
 func (s *SQLiteStore) CreateSession(ctx context.Context, sess protocol.Session) error {
+	return s.insertSession(ctx, s.db, sess)
+}
+func (s *SQLiteStore) insertSession(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, sess protocol.Session) error {
 	if s.workspace != "" && !sameWorkspace(sess.Workspace, s.workspace) {
 		return ErrNotFound
 	}
@@ -324,14 +329,21 @@ func (s *SQLiteStore) CreateSession(ctx context.Context, sess protocol.Session) 
 	if err != nil {
 		return fmt.Errorf("encode session settings: %w", err)
 	}
-	_, err = s.db.ExecContext(ctx,
+	res, err := db.ExecContext(ctx,
 		`INSERT INTO sessions (id, title, workspace, provider, model, head_event_id, parent_session, agent_profile, permission_mode, settings_json, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
 		sess.ID, sess.Title, sess.Workspace, sess.Provider, sess.Model,
 		sess.HeadEventID, sess.ParentSession, sess.AgentProfile, sess.PermissionMode, settingsJSON,
 		sess.CreatedAt.UTC().Format(time.RFC3339Nano),
 		sess.UpdatedAt.UTC().Format(time.RFC3339Nano),
 	)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return ErrSessionExists
+	}
 	return err
 }
 
@@ -521,10 +533,10 @@ func (s *SQLiteStore) DeleteSession(ctx context.Context, id string) (err error) 
 	return tx.Commit()
 }
 
-func (s *SQLiteStore) AppendMessage(ctx context.Context, msg protocol.Message) (err error) {
-	if err := s.checkOwner(ctx, msg.SessionID); err != nil {
-		return err
-	}
+func (s *SQLiteStore) AppendMessage(ctx context.Context, msg protocol.Message) error {
+	return s.snapshotTx(ctx, msg.SessionID, func(tx *sql.Tx) error { return appendMessageTx(ctx, tx, msg) })
+}
+func appendMessageTx(ctx context.Context, tx *sql.Tx, msg protocol.Message) error {
 	var imgJSON, tcJSON, trJSON, metaJSON string
 	if len(msg.Images) > 0 {
 		b, err := json.Marshal(msg.Images)
@@ -555,16 +567,7 @@ func (s *SQLiteStore) AppendMessage(ctx context.Context, msg protocol.Message) (
 		metaJSON = string(b)
 	}
 	ts := msg.CreatedAt.UTC().Format(time.RFC3339Nano)
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-			err = errors.Join(err, rbErr)
-		}
-	}()
-	_, err = tx.ExecContext(ctx,
+	_, err := tx.ExecContext(ctx,
 		`INSERT INTO messages (id, parent_id, session_id, role, content, thinking, images_json, tool_calls_json, tool_result_json, kind, metadata_json, search_text, created_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		msg.ID, msg.ParentID, msg.SessionID, string(msg.Role), msg.Content, msg.Thinking,
@@ -593,7 +596,7 @@ func (s *SQLiteStore) AppendMessage(ctx context.Context, msg protocol.Message) (
 	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (s *SQLiteStore) GetMessage(ctx context.Context, id string) (protocol.Message, error) {
