@@ -476,7 +476,11 @@ func (s *Server) createOwnedSession(w http.ResponseWriter, r *http.Request, ws W
 			if e != nil {
 				slog.Error("session rollback failed", "session_id", session.ID, "error", e)
 			} else {
-				defer rollback.Body.Close()
+				defer func() {
+					if closeErr := rollback.Body.Close(); closeErr != nil {
+						slog.Warn("close rollback response", "error", closeErr)
+					}
+				}()
 				if rollback.StatusCode >= 300 {
 					slog.Error("session rollback rejected", "session_id", session.ID, "status", rollback.StatusCode)
 				}

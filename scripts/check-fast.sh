@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Run from any directory with the same Go, Python and Node dependencies as CI.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+files=$(git ls-files -z -- '*.go' | xargs -0 gofmt -l)
+if [[ -n "$files" ]]; then printf '%s\n' "$files"; exit 1; fi
+go test ./internal/architecture ./internal/protocol
+python3 -B -m unittest discover -s scripts
+for doc in README.md docs/*.md docs/plans/*.md docs/research/*.md; do
+  python3 -B scripts/verify-refs.py "$doc"
+done
+ruff check sdk/python
+ruff format --check sdk/python
+python3 -m mypy --python-version 3.11 sdk/python/mote_sdk
+(cd sdk/typescript && npm run typecheck && npm run lint && npm run format:check)
+if [[ -n "${1:-}" ]]; then
+  golangci-lint run -c .golangci-changes.yml --new-from-rev="$1" ./...
+fi

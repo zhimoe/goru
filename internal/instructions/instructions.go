@@ -58,7 +58,11 @@ func LoadProjectInstructions(workspace string) string {
 		slog.Warn("open instruction root", "error", err)
 		return ""
 	}
-	defer root.Close()
+	defer func() {
+		if err := root.Close(); err != nil {
+			slog.Warn("close instruction root", "error", err)
+		}
+	}()
 	const budget = 32 << 10
 	var b strings.Builder
 	for _, name := range []string{"MOTE.md", "AGENTS.md", "AGENTS.override.md", "CLAUDE.md"} {
@@ -113,8 +117,8 @@ func readInstruction(root *os.Root, name string, limit int) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
-	return io.ReadAll(io.LimitReader(file, int64(limit)))
+	data, readErr := io.ReadAll(io.LimitReader(file, int64(limit)))
+	return data, errors.Join(readErr, file.Close())
 }
 
 // LoadCustomCommands discovers Markdown commands from ~/.config/mote/commands and (when trusted) .mote/commands.
