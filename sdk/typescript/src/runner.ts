@@ -63,7 +63,7 @@ function normalizeDecision(value: ApprovalDecision | boolean | undefined): Appro
     return {
       approved: Boolean(value.approved),
       always_allow: Boolean(value.always_allow),
-      reason: value.reason,
+      ...(value.reason !== undefined ? { reason: value.reason } : {}),
     };
   }
   return { approved: false, reason: "no approval handler registered" };
@@ -107,8 +107,8 @@ function approvalFromEvent(event: MoteEvent<Record<string, any>>): ApprovalReque
     tool_name: String(p.tool_name ?? ""),
     risk_level: (p.risk_level ?? "exec") as RiskLevel,
     summary: String(p.summary ?? ""),
-    diff: typeof p.diff === "string" ? p.diff : undefined,
-    args,
+    ...(typeof p.diff === "string" ? { diff: p.diff } : {}),
+    ...(args !== undefined ? { args } : {}),
   };
 }
 
@@ -118,11 +118,11 @@ function askFromEvent(event: MoteEvent<Record<string, any>>): AskRequest {
     ask_id: String(p.ask_id ?? ""),
     session_id: p.session_id ?? event.session_id,
     turn_id: p.turn_id ?? event.turn_id,
-    question: typeof p.question === "string" ? p.question : undefined,
-    options: Array.isArray(p.options) ? p.options : undefined,
+    ...(typeof p.question === "string" ? { question: p.question } : {}),
+    ...(Array.isArray(p.options) ? { options: p.options } : {}),
     multiple: Boolean(p.multiple),
     allow_other: Boolean(p.allow_other),
-    questions: Array.isArray(p.questions) ? p.questions : undefined,
+    ...(Array.isArray(p.questions) ? { questions: p.questions } : {}),
   };
 }
 
@@ -154,11 +154,11 @@ export async function runStreamedTurn(
   const promptResponse: PromptResponse = await adapter.startPrompt(sessionId, prompt, {
     wait: false,
     queueMode: options.queueMode ?? "reject",
-    outputSchema: options.outputSchema,
-    images: options.images,
-    idempotencyKey: options.idempotencyKey,
-    requestId: options.requestId,
-    signal: options.signal,
+    ...(options.outputSchema !== undefined ? { outputSchema: options.outputSchema } : {}),
+    ...(options.images !== undefined ? { images: options.images } : {}),
+    ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+    ...(options.requestId !== undefined ? { requestId: options.requestId } : {}),
+    ...(options.signal !== undefined ? { signal: options.signal } : {}),
   });
   const turnId = promptResponse.trace.turn_id;
 
@@ -221,10 +221,7 @@ export async function runStreamedTurn(
   let errorMessage: string | undefined;
   let doneSeen = false;
 
-  const reconnect =
-    options.autoReconnect === false
-      ? false
-      : { attempts: 8, baseDelayMs: 200, maxDelayMs: 4000 };
+  const reconnect = options.autoReconnect === false ? false : { attempts: 8, baseDelayMs: 200, maxDelayMs: 4000 };
 
   const streamController = new AbortController();
   const external = options.signal;
@@ -429,9 +426,7 @@ export async function waitForTurn(
       return last;
     }
     if (Date.now() >= deadline) {
-      throw new MoteTimeoutError(
-        `turn ${turnId} did not finish within ${timeoutMs}ms (status: ${last.status})`,
-      );
+      throw new MoteTimeoutError(`turn ${turnId} did not finish within ${timeoutMs}ms (status: ${last.status})`);
     }
     await abortableSleep(pollMs, options.signal);
   }

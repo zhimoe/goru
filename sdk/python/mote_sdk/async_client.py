@@ -1,4 +1,5 @@
 """Optional async HTTP transport for Python web servers."""
+
 from __future__ import annotations
 
 import asyncio
@@ -94,9 +95,7 @@ class AsyncMoteHTTPClient:
             kwargs["content"] = content
         if timeout is not None:
             kwargs["timeout"] = timeout
-        response = await self._client.request(
-            method, path, headers=request_headers or None, **kwargs
-        )
+        response = await self._client.request(method, path, headers=request_headers or None, **kwargs)
         if response.status_code >= 400:
             raise http_error(
                 str(response.request.url),
@@ -130,9 +129,7 @@ class AsyncMoteHTTPClient:
         return await self._request("GET", "/api/v1/capabilities")
 
     async def models(self, session_id: str = "") -> dict:
-        return await self._request(
-            "GET", "/api/v1/models", params={"session_id": session_id or None}
-        )
+        return await self._request("GET", "/api/v1/models", params={"session_id": session_id or None})
 
     async def skills(self) -> list[dict]:
         return (await self._request("GET", "/api/v1/skills")).get("skills") or []
@@ -160,15 +157,11 @@ class AsyncMoteHTTPClient:
         )
 
     async def set_mode(self, session_id: str, mode: str) -> str:
-        res = await self._request(
-            "POST", "/api/v1/mode", json_body={"session_id": session_id, "mode": mode}
-        )
+        res = await self._request("POST", "/api/v1/mode", json_body={"session_id": session_id, "mode": mode})
         return str(res.get("mode", ""))
 
     async def set_effort(self, session_id: str, level: str) -> str:
-        res = await self._request(
-            "POST", _session(session_id, "effort"), json_body={"level": level}
-        )
+        res = await self._request("POST", _session(session_id, "effort"), json_body={"level": level})
         return str(res.get("level", ""))
 
     # ------------------------------------------------------------------
@@ -189,9 +182,7 @@ class AsyncMoteHTTPClient:
         await self._request("DELETE", _session_base(session_id), params=params)
 
     async def rename_session(self, session_id: str, title: str) -> dict:
-        res = await self._request(
-            "POST", _session(session_id, "rename"), json_body={"title": title}
-        )
+        res = await self._request("POST", _session(session_id, "rename"), json_body={"title": title})
         return res.get("session") or res
 
     async def state(self, session_id: str) -> dict:
@@ -210,19 +201,13 @@ class AsyncMoteHTTPClient:
         params: dict[str, Any] = {"q": query}
         if limit > 0:
             params["limit"] = limit
-        return (
-            await self._request("GET", "/api/v1/sessions/search", params=params)
-        ).get("hits") or []
+        return (await self._request("GET", "/api/v1/sessions/search", params=params)).get("hits") or []
 
     async def changes(self, session_id: str, message_id: str = "") -> list[dict]:
         params = {"message_id": message_id} if message_id else None
-        return (
-            await self._request("GET", _session(session_id, "changes"), params=params)
-        ).get("changes") or []
+        return (await self._request("GET", _session(session_id, "changes"), params=params)).get("changes") or []
 
-    async def diff(
-        self, session_id: str, message_id: str = "", max_preview_bytes: int = 0
-    ) -> dict:
+    async def diff(self, session_id: str, message_id: str = "", max_preview_bytes: int = 0) -> dict:
         params: dict[str, Any] = {}
         if message_id:
             params["message_id"] = message_id
@@ -231,14 +216,10 @@ class AsyncMoteHTTPClient:
         return await self._request("GET", _session(session_id, "diff"), params=params or None)
 
     async def preview_rewind(self, session_id: str, message_id: str) -> dict:
-        return await self._request(
-            "POST", _session(session_id, "rewind/preview"), json_body={"message_id": message_id}
-        )
+        return await self._request("POST", _session(session_id, "rewind/preview"), json_body={"message_id": message_id})
 
     async def export_session(self, session_id: str, format: str = "markdown") -> dict:
-        return await self._request(
-            "GET", _session(session_id, "export"), params={"format": format}
-        )
+        return await self._request("GET", _session(session_id, "export"), params={"format": format})
 
     async def fork(self, session_id: str, message_id: str = "", title: str = "") -> dict:
         return await self._request(
@@ -248,9 +229,7 @@ class AsyncMoteHTTPClient:
         )
 
     async def rewind(self, session_id: str, message_id: str) -> dict:
-        return await self._request(
-            "POST", _session(session_id, "rewind"), json_body={"message_id": message_id}
-        )
+        return await self._request("POST", _session(session_id, "rewind"), json_body={"message_id": message_id})
 
     async def compact(self, session_id: str) -> dict:
         return await self._request("POST", _session(session_id, "compact"), json_body={})
@@ -479,7 +458,8 @@ class AsyncMoteHTTPClient:
             text=text,
             thinking=thinking,
             tool_calls=tool_calls,
-            stop_reason=stop_reason or str((trace_obj or {}).get("stop_reason") or (run_obj or {}).get("stop_reason") or ""),
+            stop_reason=stop_reason
+            or str((trace_obj or {}).get("stop_reason") or (run_obj or {}).get("stop_reason") or ""),
             steps=steps or int((trace_obj or {}).get("steps") or 0),
             duration_ms=duration_ms or int((trace_obj or {}).get("duration_ms") or 0),
             usage=usage or dict((trace_obj or {}).get("usage") or {}),
@@ -488,9 +468,7 @@ class AsyncMoteHTTPClient:
             run=run_obj,
         )
 
-    async def _collect_terminal(
-        self, session_id: str, turn_id: str, run: dict[str, Any]
-    ) -> TurnResult:
+    async def _collect_terminal(self, session_id: str, turn_id: str, run: dict[str, Any]) -> TurnResult:
         trace_obj: dict[str, Any] | None = None
         try:
             for item in await self.traces(session_id):
@@ -526,17 +504,13 @@ class AsyncMoteHTTPClient:
         )
 
     async def steer(self, session_id: str, instruction: str) -> dict:
-        return await self._request(
-            "POST", _session(session_id, "steer"), json_body={"instruction": instruction}
-        )
+        return await self._request("POST", _session(session_id, "steer"), json_body={"instruction": instruction})
 
     async def cancel(self, session_id: str) -> dict:
         return await self._request("POST", _session(session_id, "cancel"), json_body={})
 
     async def run_status(self, session_id: str, turn_id: str) -> dict:
-        return await self._request(
-            "GET", _session(session_id, "runs/" + quote(turn_id, safe=""))
-        )
+        return await self._request("GET", _session(session_id, "runs/" + quote(turn_id, safe="")))
 
     async def wait_for_turn(
         self, session_id: str, turn_id: str, timeout: float = 600.0, poll_interval: float = 0.2
@@ -547,9 +521,7 @@ class AsyncMoteHTTPClient:
             if run.get("status") in ("finished", "interrupted"):
                 return run
             if asyncio.get_running_loop().time() >= deadline:
-                raise MoteTimeoutError(
-                    f"turn {turn_id} did not finish within {timeout}s (status: {run.get('status')})"
-                )
+                raise MoteTimeoutError(f"turn {turn_id} did not finish within {timeout}s (status: {run.get('status')})")
             await asyncio.sleep(poll_interval)
 
     async def retry(self, session_id: str, turn_id: str, *, idempotency_key: str) -> dict:
@@ -593,9 +565,7 @@ class AsyncMoteHTTPClient:
     async def clear_queue(self, session_id: str) -> dict:
         return await self._request("POST", _session(session_id, "queue/clear"), json_body={})
 
-    async def followup(
-        self, session_id: str, prompt: str, images: list[dict] | None = None
-    ) -> dict:
+    async def followup(self, session_id: str, prompt: str, images: list[dict] | None = None) -> dict:
         body: dict[str, Any] = {"prompt": prompt}
         if images:
             body["images"] = images
@@ -620,15 +590,11 @@ class AsyncMoteHTTPClient:
                 "always_allow": bool(always_allow),
                 "reason": reason,
             }
-        return await self._request(
-            "POST", "/api/v1/approvals/" + quote(approval_id, safe=""), json_body=body
-        )
+        return await self._request("POST", "/api/v1/approvals/" + quote(approval_id, safe=""), json_body=body)
 
     async def answer(self, ask_id: str, answer: str | dict) -> dict:
         body = {"answer": answer} if isinstance(answer, str) else dict(answer)
-        return await self._request(
-            "POST", "/api/v1/asks/" + quote(ask_id, safe=""), json_body=body
-        )
+        return await self._request("POST", "/api/v1/asks/" + quote(ask_id, safe=""), json_body=body)
 
     # ------------------------------------------------------------------
     # Files and artifacts
@@ -636,9 +602,7 @@ class AsyncMoteHTTPClient:
 
     async def upload(self, session_id: str, name: str, content: bytes | AsyncIterator[bytes]) -> dict:
         path = _session(session_id, "uploads") + "?" + urlencode({"name": name})
-        return await self._request(
-            "POST", path, content=content, headers={"Content-Type": "application/octet-stream"}
-        )
+        return await self._request("POST", path, content=content, headers={"Content-Type": "application/octet-stream"})
 
     async def register_input(self, session_id: str, path: str, sha256: str) -> dict:
         return await self._request(
@@ -662,9 +626,7 @@ class AsyncMoteHTTPClient:
         return (await self._request("GET", _session(session_id, "agents"))).get("agents") or []
 
     async def agent_report(self, session_id: str, agent_id: str) -> dict:
-        return await self._request(
-            "GET", _session(session_id, "agents/" + quote(agent_id, safe=""))
-        )
+        return await self._request("GET", _session(session_id, "agents/" + quote(agent_id, safe="")))
 
     async def steer_agent(self, session_id: str, agent_id: str, instruction: str) -> dict:
         return await self._request(
@@ -706,9 +668,7 @@ class AsyncMoteHTTPClient:
                 headers = {"Accept": "text/event-stream"}
                 if cursor:
                     headers["Last-Event-ID"] = cursor
-                async with self._client.stream(
-                    "GET", _session(session_id, "events"), headers=headers
-                ) as response:
+                async with self._client.stream("GET", _session(session_id, "events"), headers=headers) as response:
                     if response.status_code >= 400:
                         raw = await response.aread()
                         converted = http_error(

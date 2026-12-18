@@ -3,16 +3,10 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { access, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
-import {
-  MoteClient,
-  MoteHTTPError,
-  type ApprovalRequest,
-  type AskRequest,
-  type MoteEvent,
-} from "../src/index.js";
+import { MoteClient, MoteHTTPError, type ApprovalRequest, type AskRequest, type MoteEvent } from "../src/index.js";
 import { createModelServer, freePort, makeHome, startServe, until } from "./helpers.js";
 
-test("run streams text, assembles trace, and caps expose metadata", async () => {
+void test("run streams text, assembles trace, and caps expose metadata", async () => {
   const model = await createModelServer();
   const tmp = await makeHome(model.url);
   const serve = await startServe(tmp.home);
@@ -58,7 +52,7 @@ test("run streams text, assembles trace, and caps expose metadata", async () => 
   }
 });
 
-test("approval callbacks allow and deny write_file; ask callbacks answer questions", async () => {
+void test("approval callbacks allow and deny write_file; ask callbacks answer questions", async () => {
   const model = await createModelServer();
   const tmp = await makeHome(model.url);
   const serve = await startServe(tmp.home);
@@ -111,7 +105,7 @@ test("approval callbacks allow and deny write_file; ask callbacks answer questio
   }
 });
 
-test("queueing, withdrawing, manual approval, and waitForTurn", async () => {
+void test("queueing, withdrawing, manual approval, and waitForTurn", async () => {
   const model = await createModelServer();
   const tmp = await makeHome(model.url);
   const serve = await startServe(tmp.home);
@@ -173,7 +167,7 @@ test("queueing, withdrawing, manual approval, and waitForTurn", async () => {
   }
 });
 
-test("session management, files, artifacts, and restart persistence", async () => {
+void test("session management, files, artifacts, and restart persistence", async () => {
   const model = await createModelServer();
   const tmp = await makeHome(model.url);
   let serve = await startServe(tmp.home);
@@ -209,12 +203,12 @@ test("session management, files, artifacts, and restart persistence", async () =
     serve = await startServe(tmp.home);
     const afterRestart = await serve.client.artifacts(session.id);
     assert.deepEqual(afterRestart, beforeRestart);
-    assert.deepEqual(
-      await serve.client.download(session.id, artifact.id),
-      new Uint8Array([0, 1, 2, 255]),
-    );
+    assert.deepEqual(await serve.client.download(session.id, artifact.id), new Uint8Array([0, 1, 2, 255]));
     await serve.client.deleteSession(session.id);
-    assert.equal((await serve.client.listSessions()).some((item) => item.id === session.id), false);
+    assert.equal(
+      (await serve.client.listSessions()).some((item) => item.id === session.id),
+      false,
+    );
   } finally {
     await serve.stop();
     await model.close();
@@ -222,8 +216,7 @@ test("session management, files, artifacts, and restart persistence", async () =
   }
 });
 
-test("streamEvents resumes with Last-Event-ID and reconnects with backoff", async () => {
-  const encoder = new TextEncoder();
+void test("streamEvents resumes with Last-Event-ID and reconnects with backoff", async () => {
   let connections = 0;
   let lastEventHeader: string | undefined;
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
@@ -266,7 +259,10 @@ test("streamEvents resumes with Last-Event-ID and reconnects with backoff", asyn
     }
     assert.equal(connections, 2);
     assert.equal(lastEventHeader, "1");
-    assert.deepEqual(events.map((event) => event.seq), [1, 2]);
+    assert.deepEqual(
+      events.map((event) => event.seq),
+      [1, 2],
+    );
     assert.deepEqual(reconnects, [1]);
   } finally {
     await new Promise<void>((resolve) => {
@@ -276,7 +272,7 @@ test("streamEvents resumes with Last-Event-ID and reconnects with backoff", asyn
   }
 });
 
-test("HTTP errors carry status, code, server message, and request id", async () => {
+void test("HTTP errors carry status, code, server message, and request id", async () => {
   const port = await freePort();
   const server = createServer((_req: IncomingMessage, res: ServerResponse) => {
     res.writeHead(409, {

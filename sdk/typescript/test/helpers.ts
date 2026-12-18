@@ -54,14 +54,10 @@ function chooseResponse(body: Record<string, any>): ModelResponseSpec {
   const last = messages[messages.length - 1] ?? {};
   const content = typeof last.content === "string" ? last.content : "";
   const callsAsk = messages.some(
-    (m) =>
-      Array.isArray(m.tool_calls) &&
-      m.tool_calls.some((c: any) => c?.function?.name === "ask_question"),
+    (m) => Array.isArray(m.tool_calls) && m.tool_calls.some((c: any) => c?.function?.name === "ask_question"),
   );
   const callsSearch = messages.some(
-    (m) =>
-      Array.isArray(m.tool_calls) &&
-      m.tool_calls.some((c: any) => c?.function?.name === "tool_search"),
+    (m) => Array.isArray(m.tool_calls) && m.tool_calls.some((c: any) => c?.function?.name === "tool_search"),
   );
   if (last.role === "user" && content === "fail") {
     return { status: 400 };
@@ -281,15 +277,7 @@ export async function startServe(home: string): Promise<RunningServe> {
 export async function startRpc(home: string): Promise<MoteRpcClient> {
   return MoteRpcClient.start({
     binary: moteBinary(),
-    args: [
-      "--workspace",
-      home,
-      "--provider",
-      "deepseek",
-      "--model",
-      "deepseek-flash",
-      "--no-mcp",
-    ],
+    args: ["--workspace", home, "--provider", "deepseek", "--model", "deepseek-flash", "--no-mcp"],
     cwd: home,
     env: baseEnv(home),
   });

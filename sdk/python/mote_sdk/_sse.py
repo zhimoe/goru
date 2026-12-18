@@ -1,4 +1,5 @@
 """Dependency-free Server-Sent Events parsing helpers."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass

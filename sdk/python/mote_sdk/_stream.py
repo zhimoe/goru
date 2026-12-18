@@ -1,4 +1,5 @@
 """Shared streaming turn runner and result models for Python clients."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -151,9 +152,7 @@ def _upsert_call(calls: list[dict[str, Any]], call_id: str, tool_name: str) -> d
     return record
 
 
-def collect_terminal_result(
-    adapter: StreamAdapter, session_id: str, turn_id: str, run: dict[str, Any]
-) -> TurnResult:
+def collect_terminal_result(adapter: StreamAdapter, session_id: str, turn_id: str, run: dict[str, Any]) -> TurnResult:
     trace: dict[str, Any] | None = None
     try:
         for item in adapter.get_traces(session_id):
@@ -362,7 +361,8 @@ def run_streamed_turn(
         text=text,
         thinking=thinking,
         tool_calls=tool_calls,
-        stop_reason=stop_reason or str((final_trace or {}).get("stop_reason") or (run_obj or {}).get("stop_reason") or ""),
+        stop_reason=stop_reason
+        or str((final_trace or {}).get("stop_reason") or (run_obj or {}).get("stop_reason") or ""),
         steps=steps or int((final_trace or {}).get("steps") or 0),
         duration_ms=duration_ms or int((final_trace or {}).get("duration_ms") or 0),
         usage=usage or dict((final_trace or {}).get("usage") or {}),

@@ -1,4 +1,5 @@
 """Typed exceptions shared by the Python SDK transports."""
+
 from __future__ import annotations
 
 import io

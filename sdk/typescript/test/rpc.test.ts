@@ -2,17 +2,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { access, readFile, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
-import {
-  MoteProcessError,
-  MoteRPCError,
-  type ApprovalRequest,
-  type AskRequest,
-  type MoteEvent,
-} from "../src/index.js";
+import { MoteProcessError, MoteRPCError, type ApprovalRequest, type AskRequest, type MoteEvent } from "../src/index.js";
 import { MoteRpcClient } from "../src/rpc.js";
 import { createModelServer, makeHome, startRpc } from "./helpers.js";
 
-test("RPC lifecycle: capabilities, sessions, models, history, audit, export, delete", async () => {
+void test("RPC lifecycle: capabilities, sessions, models, history, audit, export, delete", async () => {
   const model = await createModelServer();
   const tmp = await makeHome(model.url);
   const rpc = await startRpc(tmp.home);
@@ -71,7 +65,10 @@ test("RPC lifecycle: capabilities, sessions, models, history, audit, export, del
     assert.ok(exported.content.includes("hello"));
 
     assert.equal(await rpc.deleteSession(session.id), true);
-    assert.equal((await rpc.listSessions()).some((item) => item.id === session.id), false);
+    assert.equal(
+      (await rpc.listSessions()).some((item) => item.id === session.id),
+      false,
+    );
   } finally {
     await rpc.close();
     await model.close();
@@ -79,7 +76,7 @@ test("RPC lifecycle: capabilities, sessions, models, history, audit, export, del
   }
 });
 
-test("RPC approvals, questions, and concurrent turn event routing", async () => {
+void test("RPC approvals, questions, and concurrent turn event routing", async () => {
   const model = await createModelServer();
   const tmp = await makeHome(model.url);
   const rpc = await startRpc(tmp.home);
@@ -124,11 +121,7 @@ test("RPC approvals, questions, and concurrent turn event routing", async () => 
     assert.ok(question);
     assert.equal(question?.question, "Pick a color");
     assert.deepEqual(question?.options, ["red", "blue"]);
-    assert.ok(
-      askEvents.some(
-        (event) => event.type === "text_delta" && event.payload?.text === "answered",
-      ),
-    );
+    assert.ok(askEvents.some((event) => event.type === "text_delta" && event.payload?.text === "answered"));
 
     const left = await rpc.createSession("left");
     const right = await rpc.createSession("right");
@@ -159,7 +152,7 @@ test("RPC approvals, questions, and concurrent turn event routing", async () => 
   }
 });
 
-test("RPC errors are typed and closed clients reject calls", async () => {
+void test("RPC errors are typed and closed clients reject calls", async () => {
   const model = await createModelServer();
   const tmp = await makeHome(model.url);
   const rpc = await startRpc(tmp.home);
@@ -177,10 +170,13 @@ test("RPC errors are typed and closed clients reject calls", async () => {
     await rpc.close();
   }
   try {
-    await assert.rejects(() => rpc.doctor(), (error: unknown) => {
-      assert.ok(error instanceof MoteProcessError);
-      return true;
-    });
+    await assert.rejects(
+      () => rpc.doctor(),
+      (error: unknown) => {
+        assert.ok(error instanceof MoteProcessError);
+        return true;
+      },
+    );
     await rpc.close(); // idempotent
   } finally {
     await model.close();
@@ -188,21 +184,15 @@ test("RPC errors are typed and closed clients reject calls", async () => {
   }
 });
 
-test("RPC timeout and abort reject pending calls cleanly", async () => {
+void test("RPC timeout and abort reject pending calls cleanly", async () => {
   const model = await createModelServer();
   const tmp = await makeHome(model.url);
   const rpc: MoteRpcClient = await startRpc(tmp.home);
   try {
-    await assert.rejects(
-      () => rpc.call("doctor", {}, { timeoutMs: 0.001 }),
-      /timed out/,
-    );
+    await assert.rejects(() => rpc.call("doctor", {}, { timeoutMs: 0.001 }), /timed out/);
     const controller = new AbortController();
     controller.abort(new Error("cancelled by caller"));
-    await assert.rejects(
-      () => rpc.call("doctor", {}, { signal: controller.signal }),
-      /cancelled by caller/,
-    );
+    await assert.rejects(() => rpc.call("doctor", {}, { signal: controller.signal }), /cancelled by caller/);
     const doctor = await rpc.doctor();
     assert.ok(doctor.active_tools > 0);
   } finally {

@@ -3,19 +3,16 @@
 
 export interface SSEMessage {
   /** Last event ID seen on the stream (persists across events per spec). */
-  id?: string;
+  id?: string | undefined;
   /** Named event (`event:` field), e.g. `text_delta` or `resync_required`. */
-  event?: string;
+  event?: string | undefined;
   /** Joined `data:` lines. */
   data: string;
   /** Reconnection delay in milliseconds (`retry:` field). */
-  retry?: number;
+  retry?: number | undefined;
 }
 
-export async function* parseSSE(
-  stream: ReadableStream<Uint8Array>,
-  signal?: AbortSignal,
-): AsyncGenerator<SSEMessage> {
+export async function* parseSSE(stream: ReadableStream<Uint8Array>, signal?: AbortSignal): AsyncGenerator<SSEMessage> {
   const reader = stream.getReader();
   const decoder = new TextDecoder("utf-8");
   let buffer = "";

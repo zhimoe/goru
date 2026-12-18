@@ -60,9 +60,7 @@ class _HTTPStreamAdapter:
         reconnect: bool = False,
         timeout: float | None = None,
     ) -> Iterator[dict[str, Any]]:
-        return self.client.stream_events(
-            session_id, last_event_id, reconnect=reconnect, timeout=timeout
-        )
+        return self.client.stream_events(session_id, last_event_id, reconnect=reconnect, timeout=timeout)
 
     def approve(self, approval_id: str, decision: dict[str, Any]) -> Any:
         return self.client.approve(approval_id, decision)
@@ -270,14 +268,10 @@ class MoteHTTPClient:
         return self._request("GET", _session_path(session_id, "diff"), query=query or None)
 
     def preview_rewind(self, session_id: str, message_id: str) -> dict[str, Any]:
-        return self._request(
-            "POST", _session_path(session_id, "rewind/preview"), {"message_id": message_id}
-        )
+        return self._request("POST", _session_path(session_id, "rewind/preview"), {"message_id": message_id})
 
     def export_session(self, session_id: str, format: str = "markdown") -> dict[str, Any]:
-        return self._request(
-            "GET", _session_path(session_id, "export"), query={"format": format}
-        )
+        return self._request("GET", _session_path(session_id, "export"), query={"format": format})
 
     def fork(self, session_id: str, message_id: str = "", title: str = "") -> dict[str, Any]:
         return self._request(
@@ -364,17 +358,13 @@ class MoteHTTPClient:
         )
 
     def steer(self, session_id: str, instruction: str) -> dict[str, Any]:
-        return self._request(
-            "POST", _session_path(session_id, "steer"), {"instruction": instruction}
-        )
+        return self._request("POST", _session_path(session_id, "steer"), {"instruction": instruction})
 
     def cancel(self, session_id: str) -> dict[str, Any]:
         return self._request("POST", _session_path(session_id, "cancel"), {})
 
     def run_status(self, session_id: str, turn_id: str) -> dict[str, Any]:
-        return self._request(
-            "GET", _session_path(session_id, "runs/" + quote(turn_id, safe=""))
-        )
+        return self._request("GET", _session_path(session_id, "runs/" + quote(turn_id, safe="")))
 
     def wait_for_turn(
         self, session_id: str, turn_id: str, timeout: float = 600.0, poll_interval: float = 0.2
@@ -385,9 +375,7 @@ class MoteHTTPClient:
             if run.get("status") in ("finished", "interrupted"):
                 return run
             if time.monotonic() >= deadline:
-                raise MoteTimeoutError(
-                    f"turn {turn_id} did not finish within {timeout}s (status: {run.get('status')})"
-                )
+                raise MoteTimeoutError(f"turn {turn_id} did not finish within {timeout}s (status: {run.get('status')})")
             time.sleep(poll_interval)
 
     def retry(self, session_id: str, turn_id: str, idempotency_key: str) -> dict[str, Any]:
@@ -435,9 +423,7 @@ class MoteHTTPClient:
     def clear_queue(self, session_id: str) -> dict[str, Any]:
         return self._request("POST", _session_path(session_id, "queue/clear"), {})
 
-    def followup(
-        self, session_id: str, prompt: str, images: list[dict[str, Any]] | None = None
-    ) -> dict[str, Any]:
+    def followup(self, session_id: str, prompt: str, images: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         body: dict[str, Any] = {"prompt": prompt}
         if images:
             body["images"] = images
@@ -462,9 +448,7 @@ class MoteHTTPClient:
                 "always_allow": bool(always_allow),
                 "reason": reason,
             }
-        return self._request(
-            "POST", f"/api/v1/approvals/{quote(approval_id, safe='')}", decision
-        )
+        return self._request("POST", f"/api/v1/approvals/{quote(approval_id, safe='')}", decision)
 
     def answer(self, ask_id: str, answer: str | dict[str, Any]) -> dict[str, Any]:
         body = {"answer": answer} if isinstance(answer, str) else dict(answer)
@@ -478,9 +462,7 @@ class MoteHTTPClient:
         return self._request("GET", _session_path(session_id, "agents")).get("agents") or []
 
     def agent_report(self, session_id: str, agent_id: str) -> dict[str, Any]:
-        return self._request(
-            "GET", _session_path(session_id, "agents/" + quote(agent_id, safe=""))
-        )
+        return self._request("GET", _session_path(session_id, "agents/" + quote(agent_id, safe="")))
 
     def steer_agent(self, session_id: str, agent_id: str, instruction: str) -> dict[str, Any]:
         return self._request(
@@ -510,9 +492,7 @@ class MoteHTTPClient:
         )
 
     def register_input(self, session_id: str, path: str, sha256: str) -> dict[str, Any]:
-        return self._request(
-            "POST", _session_path(session_id, "uploads/register"), {"path": path, "sha256": sha256}
-        )
+        return self._request("POST", _session_path(session_id, "uploads/register"), {"path": path, "sha256": sha256})
 
     def artifacts(self, session_id: str) -> list[dict[str, Any]]:
         return self._request("GET", _session_path(session_id, "artifacts"))["artifacts"]
@@ -666,7 +646,9 @@ class MoteSubprocessClient:
             self._proc.stdin.write(line)
             self._proc.stdin.flush()
 
-    def _callbacks_for(self, session_id: str) -> tuple[Callable[[dict[str, Any]], Any] | None, Callable[[dict[str, Any]], Any] | None]:
+    def _callbacks_for(
+        self, session_id: str
+    ) -> tuple[Callable[[dict[str, Any]], Any] | None, Callable[[dict[str, Any]], Any] | None]:
         with self._callback_lock:
             override = self._session_callbacks.get(session_id)
         if override is not None:
@@ -794,9 +776,7 @@ class MoteSubprocessClient:
     def create_session(self, title: str = "", session_id: str = "") -> dict[str, Any]:
         return self.call("session.create", {"title": title, "session_id": session_id})
 
-    def list_sessions(
-        self, limit: int | None = None, include_subagents: bool = False
-    ) -> list[dict[str, Any]]:
+    def list_sessions(self, limit: int | None = None, include_subagents: bool = False) -> list[dict[str, Any]]:
         params: dict[str, Any] = {}
         if limit is not None:
             params["limit"] = limit
@@ -816,9 +796,7 @@ class MoteSubprocessClient:
         return str(self.call("session.mode", {"session_id": session_id, "mode": mode}).get("mode", ""))
 
     def set_effort(self, session_id: str, level: str) -> str:
-        return str(
-            self.call("session.effort", {"session_id": session_id, "level": level}).get("level", "")
-        )
+        return str(self.call("session.effort", {"session_id": session_id, "level": level}).get("level", ""))
 
     def session_usage(self, session_id: str) -> dict[str, Any]:
         return self.call("session.usage", {"session_id": session_id})
@@ -841,9 +819,7 @@ class MoteSubprocessClient:
         )
 
     def preview_rewind(self, session_id: str, message_id: str) -> dict[str, Any]:
-        return self.call(
-            "session.rewind_preview", {"session_id": session_id, "message_id": message_id}
-        )
+        return self.call("session.rewind_preview", {"session_id": session_id, "message_id": message_id})
 
     def export_session(self, session_id: str, format: str = "markdown") -> dict[str, Any]:
         return self.call("session.export", {"session_id": session_id, "format": format})
@@ -871,9 +847,7 @@ class MoteSubprocessClient:
 
     def switch_model(self, session_id: str, provider: str, model: str) -> bool:
         return bool(
-            self.call(
-                "model.switch", {"session_id": session_id, "provider": provider, "model": model}
-            ).get("ok")
+            self.call("model.switch", {"session_id": session_id, "provider": provider, "model": model}).get("ok")
         )
 
     def run_turn(
@@ -923,9 +897,7 @@ class MoteSubprocessClient:
     def steer(self, session_id: str, instruction: str) -> dict[str, Any]:
         return self.call("turn.steer", {"session_id": session_id, "instruction": instruction})
 
-    def followup(
-        self, session_id: str, prompt: str, images: list[dict[str, Any]] | None = None
-    ) -> dict[str, Any]:
+    def followup(self, session_id: str, prompt: str, images: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         params: dict[str, Any] = {"session_id": session_id, "prompt": prompt}
         if images:
             params["images"] = images
@@ -958,9 +930,7 @@ class MoteSubprocessClient:
         return self.call("queue.update", params)
 
     def queue_remove(self, session_id: str, item_id: str) -> bool:
-        return bool(
-            self.call("queue.remove", {"session_id": session_id, "id": item_id}).get("removed")
-        )
+        return bool(self.call("queue.remove", {"session_id": session_id, "id": item_id}).get("removed"))
 
     def queue_clear(self, session_id: str) -> bool:
         return bool(self.call("queue.clear", {"session_id": session_id}).get("ok"))
@@ -995,11 +965,7 @@ class MoteSubprocessClient:
         )
 
     def agents_stop(self, session_id: str, agent_id: str) -> bool:
-        return bool(
-            self.call(
-                "agents.stop", {"session_id": session_id, "agent_id": agent_id}
-            ).get("stopped")
-        )
+        return bool(self.call("agents.stop", {"session_id": session_id, "agent_id": agent_id}).get("stopped"))
 
     def doctor(self) -> dict[str, Any]:
         return self.call("doctor")

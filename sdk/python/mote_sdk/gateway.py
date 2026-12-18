@@ -1,4 +1,5 @@
 """Synchronous client for `mote-gateway` — the multi-tenant cloud control plane."""
+
 from __future__ import annotations
 
 import hashlib
@@ -53,9 +54,7 @@ class _GatewayAdapter:
         reconnect: bool = False,
         timeout: float | None = None,
     ) -> Iterator[dict[str, Any]]:
-        return self.client.stream_events(
-            self.wid, session_id, last_event_id, reconnect=reconnect, timeout=timeout
-        )
+        return self.client.stream_events(self.wid, session_id, last_event_id, reconnect=reconnect, timeout=timeout)
 
     def approve(self, approval_id: str, decision: dict[str, Any]) -> Any:
         return self.client.approve(self.wid, approval_id, decision)
@@ -172,9 +171,7 @@ class MoteGatewayClient:
     # Authentication
     # ------------------------------------------------------------------
 
-    def register(
-        self, email: str, password: str, name: str = "", tenant_name: str = ""
-    ) -> dict[str, Any]:
+    def register(self, email: str, password: str, name: str = "", tenant_name: str = "") -> dict[str, Any]:
         result = self._request(
             "POST",
             "/api/auth/register",
@@ -202,9 +199,7 @@ class MoteGatewayClient:
     # ------------------------------------------------------------------
 
     def list_members(self, tenant_id: str) -> list[dict[str, Any]]:
-        return (
-            self._request("GET", f"/api/tenants/{_enc(tenant_id)}/members")
-        ).get("members") or []
+        return (self._request("GET", f"/api/tenants/{_enc(tenant_id)}/members")).get("members") or []
 
     def create_member(
         self, tenant_id: str, email: str, password: str, name: str = "", role: str = "member"
@@ -216,13 +211,9 @@ class MoteGatewayClient:
         )
 
     def list_workspaces(self, tenant_id: str) -> list[dict[str, Any]]:
-        return (
-            self._request("GET", f"/api/tenants/{_enc(tenant_id)}/workspaces")
-        ).get("workspaces") or []
+        return (self._request("GET", f"/api/tenants/{_enc(tenant_id)}/workspaces")).get("workspaces") or []
 
-    def create_workspace(
-        self, tenant_id: str, name: str, quotas: dict[str, Any] | None = None
-    ) -> dict[str, Any]:
+    def create_workspace(self, tenant_id: str, name: str, quotas: dict[str, Any] | None = None) -> dict[str, Any]:
         return self._request(
             "POST",
             f"/api/tenants/{_enc(tenant_id)}/workspaces",
@@ -243,9 +234,7 @@ class MoteGatewayClient:
     # ------------------------------------------------------------------
 
     def list_sessions(self, workspace_id: str) -> list[dict[str, Any]]:
-        return (
-            self._request("GET", self._ws(workspace_id, "sessions")).get("sessions") or []
-        )
+        return self._request("GET", self._ws(workspace_id, "sessions")).get("sessions") or []
 
     def create_session(self, workspace_id: str, title: str = "", *, id: str = "") -> dict[str, Any]:
         body: dict[str, Any] = {"title": title}
@@ -257,9 +246,7 @@ class MoteGatewayClient:
         self._request("DELETE", self._session(workspace_id, session_id))
 
     def rename_session(self, workspace_id: str, session_id: str, title: str) -> dict[str, Any]:
-        result = self._request(
-            "POST", self._session(workspace_id, session_id, "rename"), {"title": title}
-        )
+        result = self._request("POST", self._session(workspace_id, session_id, "rename"), {"title": title})
         return result.get("session") or result
 
     def state(self, workspace_id: str, session_id: str) -> dict[str, Any]:
@@ -269,10 +256,7 @@ class MoteGatewayClient:
         return self._request("GET", self._session(workspace_id, session_id, "messages"))
 
     def traces(self, workspace_id: str, session_id: str) -> list[dict[str, Any]]:
-        return (
-            self._request("GET", self._session(workspace_id, session_id, "traces")).get("traces")
-            or []
-        )
+        return self._request("GET", self._session(workspace_id, session_id, "traces")).get("traces") or []
 
     def queue(self, workspace_id: str, session_id: str) -> dict[str, Any]:
         data = self._request("GET", self._session(workspace_id, session_id, "queue"))
@@ -369,17 +353,11 @@ class MoteGatewayClient:
                 "always_allow": bool(always_allow),
                 "reason": reason,
             }
-        return self._request(
-            "POST", f"{self._ws(workspace_id, 'approvals')}/{_enc(approval_id)}", body
-        )
+        return self._request("POST", f"{self._ws(workspace_id, 'approvals')}/{_enc(approval_id)}", body)
 
-    def answer(
-        self, workspace_id: str, ask_id: str, answer: str | dict[str, Any]
-    ) -> dict[str, Any]:
+    def answer(self, workspace_id: str, ask_id: str, answer: str | dict[str, Any]) -> dict[str, Any]:
         body = {"answer": answer} if isinstance(answer, str) else dict(answer)
-        return self._request(
-            "POST", f"{self._ws(workspace_id, 'asks')}/{_enc(ask_id)}", body
-        )
+        return self._request("POST", f"{self._ws(workspace_id, 'asks')}/{_enc(ask_id)}", body)
 
     # ------------------------------------------------------------------
     # Event streaming and high-level run
@@ -402,9 +380,7 @@ class MoteGatewayClient:
         attempts = 0
         read_timeout = self.timeout if timeout is None else timeout
         while True:
-            url = self._absolute(
-                self._session(workspace_id, session_id, "events")
-            )
+            url = self._absolute(self._session(workspace_id, session_id, "events"))
             headers = self._headers(accept="text/event-stream")
             headers.pop("Content-Type", None)
             if cursor:
@@ -460,9 +436,7 @@ class MoteGatewayClient:
                 return
             delay = min(max_delay, base_delay * (2 ** (attempts - 1)))
             if on_reconnect is not None:
-                on_reconnect(
-                    {"attempt": attempts, "delay": delay, "last_event_id": cursor, "error": error}
-                )
+                on_reconnect({"attempt": attempts, "delay": delay, "last_event_id": cursor, "error": error})
             time.sleep(delay)
 
     def run(
@@ -502,9 +476,7 @@ class MoteGatewayClient:
     # Files and signed object URLs
     # ------------------------------------------------------------------
 
-    def upload(
-        self, workspace_id: str, session_id: str, name: str, content: bytes
-    ) -> dict[str, Any]:
+    def upload(self, workspace_id: str, session_id: str, name: str, content: bytes) -> dict[str, Any]:
         return self._request(
             "POST",
             self._session(workspace_id, session_id, "uploads") + "?" + urlencode({"name": name}),
@@ -512,9 +484,7 @@ class MoteGatewayClient:
             content_type="application/octet-stream",
         )
 
-    def init_upload(
-        self, workspace_id: str, session_id: str, name: str, size: int, sha256: str
-    ) -> dict[str, Any]:
+    def init_upload(self, workspace_id: str, session_id: str, name: str, size: int, sha256: str) -> dict[str, Any]:
         return self._request(
             "POST",
             self._session(workspace_id, session_id, "uploads/init"),
@@ -535,9 +505,7 @@ class MoteGatewayClient:
         except urllib.error.HTTPError as exc:
             raise convert_http_error(exc) from None
 
-    def complete_upload(
-        self, workspace_id: str, session_id: str, file_id: str
-    ) -> dict[str, Any]:
+    def complete_upload(self, workspace_id: str, session_id: str, file_id: str) -> dict[str, Any]:
         return self._request(
             "POST",
             self._session(workspace_id, session_id, f"uploads/{_enc(file_id)}/complete"),
@@ -559,16 +527,9 @@ class MoteGatewayClient:
         return self.complete_upload(workspace_id, session_id, str(init["id"]))
 
     def artifacts(self, workspace_id: str, session_id: str) -> list[dict[str, Any]]:
-        return (
-            self._request(
-                "GET", self._session(workspace_id, session_id, "artifacts")
-            ).get("artifacts")
-            or []
-        )
+        return self._request("GET", self._session(workspace_id, session_id, "artifacts")).get("artifacts") or []
 
-    def download_artifact(
-        self, workspace_id: str, session_id: str, artifact_id: str
-    ) -> bytes:
+    def download_artifact(self, workspace_id: str, session_id: str, artifact_id: str) -> bytes:
         return self._request(
             "GET",
             self._session(workspace_id, session_id, "artifacts/" + _enc(artifact_id)),
@@ -576,9 +537,7 @@ class MoteGatewayClient:
         )
 
     def download_url(self, workspace_id: str, file_id: str) -> dict[str, Any]:
-        return self._request(
-            "POST", f"{self._ws(workspace_id, 'files')}/{_enc(file_id)}/download-url", {}
-        )
+        return self._request("POST", f"{self._ws(workspace_id, 'files')}/{_enc(file_id)}/download-url", {})
 
     def download_signed(self, url_or_path: str) -> bytes:
         url = self._absolute(url_or_path)

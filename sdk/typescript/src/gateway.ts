@@ -210,7 +210,12 @@ export class MoteGatewayClient {
       external?.removeEventListener("abort", onAbort);
     };
     try {
-      const res = await this.fetchImpl(url, { method, headers, body, signal: controller.signal });
+      const res = await this.fetchImpl(url, {
+        method,
+        headers,
+        ...(body === undefined ? {} : { body }),
+        signal: controller.signal,
+      });
       return {
         res,
         url,
@@ -386,11 +391,9 @@ export class MoteGatewayClient {
   }
 
   async renameSession(workspaceId: string, sessionId: string, title: string): Promise<Session> {
-    const data = await this.request<{ session: Session }>(
-      "POST",
-      this.sessionPath(workspaceId, sessionId, "rename"),
-      { json: { title } },
-    );
+    const data = await this.request<{ session: Session }>("POST", this.sessionPath(workspaceId, sessionId, "rename"), {
+      json: { title },
+    });
     return data.session;
   }
 
@@ -403,26 +406,17 @@ export class MoteGatewayClient {
   }
 
   async getTraces(workspaceId: string, sessionId: string): Promise<TurnTrace[]> {
-    const data = await this.request<{ traces: TurnTrace[] }>(
-      "GET",
-      this.sessionPath(workspaceId, sessionId, "traces"),
-    );
+    const data = await this.request<{ traces: TurnTrace[] }>("GET", this.sessionPath(workspaceId, sessionId, "traces"));
     return data.traces ?? [];
   }
 
   async getQueue(workspaceId: string, sessionId: string): Promise<QueueState> {
-    const data = await this.request<Partial<QueueState>>(
-      "GET",
-      this.sessionPath(workspaceId, sessionId, "queue"),
-    );
+    const data = await this.request<Partial<QueueState>>("GET", this.sessionPath(workspaceId, sessionId, "queue"));
     return { steering: data.steering ?? [], followup: data.followup ?? [] };
   }
 
   getRun(workspaceId: string, sessionId: string, turnId: string): Promise<TurnRun> {
-    return this.request(
-      "GET",
-      this.sessionPath(workspaceId, sessionId, `runs/${encodeURIComponent(turnId)}`),
-    );
+    return this.request("GET", this.sessionPath(workspaceId, sessionId, `runs/${encodeURIComponent(turnId)}`));
   }
 
   prompt(
@@ -441,29 +435,15 @@ export class MoteGatewayClient {
       },
       idempotencyKey: options.idempotencyKey ?? "",
       requestId: options.requestId ?? "",
-      signal: options.signal,
+      ...(options.signal !== undefined ? { signal: options.signal } : {}),
     });
   }
 
   /** High-level streaming turn through the gateway (approvals/asks answered via workspace proxies). */
-  run(
-    workspaceId: string,
-    sessionId: string,
-    prompt: string,
-    options: RunOptions = {},
-  ): Promise<TurnResult> {
+  run(workspaceId: string, sessionId: string, prompt: string, options: RunOptions = {}): Promise<TurnResult> {
     const adapter: RunAdapter = {
       getState: (sid) => this.getState(workspaceId, sid),
-      startPrompt: (sid, text, opts: StartPromptOptions) =>
-        this.prompt(workspaceId, sid, text, {
-          wait: opts.wait,
-          queueMode: opts.queueMode,
-          outputSchema: opts.outputSchema,
-          images: opts.images,
-          idempotencyKey: opts.idempotencyKey,
-          requestId: opts.requestId,
-          signal: opts.signal,
-        }),
+      startPrompt: (sid, text, opts: StartPromptOptions) => this.prompt(workspaceId, sid, text, opts),
       streamEvents: (sid, opts) => this.streamEvents(workspaceId, sid, opts),
       approve: (id, decision) => this.approve(workspaceId, id, decision),
       answer: (id, response) => this.answer(workspaceId, id, response),
@@ -475,18 +455,8 @@ export class MoteGatewayClient {
     return runStreamedTurn(adapter, sessionId, prompt, options);
   }
 
-  waitForTurn(
-    workspaceId: string,
-    sessionId: string,
-    turnId: string,
-    options?: WaitForTurnOptions,
-  ): Promise<TurnRun> {
-    return waitForTurn(
-      { getRun: (sid, tid) => this.getRun(workspaceId, sid, tid) },
-      sessionId,
-      turnId,
-      options,
-    );
+  waitForTurn(workspaceId: string, sessionId: string, turnId: string, options?: WaitForTurnOptions): Promise<TurnRun> {
+    return waitForTurn({ getRun: (sid, tid) => this.getRun(workspaceId, sid, tid) }, sessionId, turnId, options);
   }
 
   cancel(workspaceId: string, sessionId: string): Promise<{ cancelled: boolean }> {
@@ -519,45 +489,35 @@ export class MoteGatewayClient {
     });
   }
 
-  approve(
-    workspaceId: string,
-    approvalId: string,
-    decision: boolean | ApprovalDecision,
-  ): Promise<{ ok: boolean }> {
+  approve(workspaceId: string, approvalId: string, decision: boolean | ApprovalDecision): Promise<{ ok: boolean }> {
     const body: ApprovalDecision =
       typeof decision === "boolean"
         ? { approved: decision }
-        : { approved: decision.approved, always_allow: decision.always_allow, reason: decision.reason };
-    return this.request(
-      "POST",
-      `${this.workspacePath(workspaceId, "approvals")}/${encodeURIComponent(approvalId)}`,
-      { json: body },
-    );
+        : {
+            approved: decision.approved,
+            ...(decision.always_allow !== undefined ? { always_allow: decision.always_allow } : {}),
+            ...(decision.reason !== undefined ? { reason: decision.reason } : {}),
+          };
+    return this.request("POST", `${this.workspacePath(workspaceId, "approvals")}/${encodeURIComponent(approvalId)}`, {
+      json: body,
+    });
   }
 
-  answer(
-    workspaceId: string,
-    askId: string,
-    answer: string | AskResponse,
-  ): Promise<{ ok: boolean }> {
+  answer(workspaceId: string, askId: string, answer: string | AskResponse): Promise<{ ok: boolean }> {
     const body: AskResponse = typeof answer === "string" ? { answer } : answer;
-    return this.request(
-      "POST",
-      `${this.workspacePath(workspaceId, "asks")}/${encodeURIComponent(askId)}`,
-      { json: body },
-    );
+    return this.request("POST", `${this.workspacePath(workspaceId, "asks")}/${encodeURIComponent(askId)}`, {
+      json: body,
+    });
   }
 
   // -------------------------------------------------------------------------
   // Event streaming
   // -------------------------------------------------------------------------
 
-  streamEvents(
-    workspaceId: string,
-    sessionId: string,
-    options: StreamEventsOptions = {},
-  ): AsyncGenerator<MoteEvent> {
-    const url = this.url(`/api/workspaces/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/events`);
+  streamEvents(workspaceId: string, sessionId: string, options: StreamEventsOptions = {}): AsyncGenerator<MoteEvent> {
+    const url = this.url(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/events`,
+    );
     return streamEventEndpoint({
       fetchImpl: this.fetchImpl,
       url,
@@ -601,7 +561,10 @@ export class MoteGatewayClient {
   }
 
   /** PUT bytes to a signed upload URL (no Bearer token required). */
-  async putUpload(uploadUrl: string, content: GatewayUploadContent): Promise<{ id: string; size: number; sha256: string; status: string }> {
+  async putUpload(
+    uploadUrl: string,
+    content: GatewayUploadContent,
+  ): Promise<{ id: string; size: number; sha256: string; status: string }> {
     const res = await this.fetchImpl(this.absolute(uploadUrl), {
       method: "PUT",
       headers: { "Content-Type": "application/octet-stream" },
@@ -650,9 +613,7 @@ export class MoteGatewayClient {
   }
 
   downloadArtifact(workspaceId: string, sessionId: string, artifactId: string): Promise<Uint8Array> {
-    return this.requestBytes(
-      this.sessionPath(workspaceId, sessionId, `artifacts/${encodeURIComponent(artifactId)}`),
-    );
+    return this.requestBytes(this.sessionPath(workspaceId, sessionId, `artifacts/${encodeURIComponent(artifactId)}`));
   }
 
   downloadUrl(workspaceId: string, fileId: string): Promise<GatewayDownloadURL> {

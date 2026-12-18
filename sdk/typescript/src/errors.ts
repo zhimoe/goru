@@ -3,10 +3,10 @@ export class MoteError extends Error {
   /** Stable machine-readable error code when the transport provides one. */
   code?: string;
 
-  constructor(message: string, options?: { code?: string; cause?: unknown }) {
+  constructor(message: string, options?: { code?: string | undefined; cause?: unknown }) {
     super(message, options?.cause === undefined ? undefined : { cause: options.cause });
     this.name = "MoteError";
-    this.code = options?.code;
+    if (options?.code !== undefined) this.code = options.code;
     Object.setPrototypeOf(this, new.target.prototype);
   }
 }
@@ -21,22 +21,22 @@ export class MoteHTTPError extends MoteError {
   readonly retryAfter?: string;
   readonly url: string;
 
-  constructor(
-    url: string,
-    status: number,
-    body: unknown,
-    headers: Headers,
-    serverMessage?: string,
-  ) {
+  constructor(url: string, status: number, body: unknown, headers: Headers, serverMessage?: string) {
     const parsedMessage =
       serverMessage ??
-      (typeof body === "object" && body !== null && "error" in body && typeof (body as { error: unknown }).error === "string"
+      (typeof body === "object" &&
+      body !== null &&
+      "error" in body &&
+      typeof (body as { error: unknown }).error === "string"
         ? (body as { error: string }).error
         : undefined) ??
       `HTTP ${status}`;
     super(parsedMessage, {
       code:
-        typeof body === "object" && body !== null && "code" in body && typeof (body as { code: unknown }).code === "string"
+        typeof body === "object" &&
+        body !== null &&
+        "code" in body &&
+        typeof (body as { code: unknown }).code === "string"
           ? (body as { code: string }).code
           : undefined,
     });
@@ -45,8 +45,10 @@ export class MoteHTTPError extends MoteError {
     this.body = body;
     this.serverMessage = parsedMessage;
     this.url = url;
-    this.requestId = headers.get("x-request-id") ?? undefined;
-    this.retryAfter = headers.get("retry-after") ?? undefined;
+    const requestId = headers.get("x-request-id");
+    if (requestId !== null) this.requestId = requestId;
+    const retryAfter = headers.get("retry-after");
+    if (retryAfter !== null) this.retryAfter = retryAfter;
   }
 }
 
@@ -90,7 +92,7 @@ export class MoteProcessError extends MoteError {
   constructor(message: string, options?: { exitCode?: number | null; signal?: string | null; cause?: unknown }) {
     super(message, { code: "process_closed", cause: options?.cause });
     this.name = "MoteProcessError";
-    this.exitCode = options?.exitCode;
-    this.signal = options?.signal;
+    if (options?.exitCode !== undefined) this.exitCode = options.exitCode;
+    if (options?.signal !== undefined) this.signal = options.signal;
   }
 }

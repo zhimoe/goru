@@ -30,7 +30,6 @@ import type {
   SessionDiff,
   SessionState,
   SkillInfo,
-  TurnTrace,
 } from "./types.js";
 
 export interface MoteRpcClientOptions {
@@ -99,7 +98,7 @@ export class MoteRpcClient {
   private readonly turnContexts = new Map<string, TurnContext>();
   private readonly defaults: TurnContext;
   private readonly defaultTimeoutMs: number;
-  private readonly onStderr?: (chunk: string) => void;
+  private readonly onStderr: MoteRpcClientOptions["onStderr"];
   private buffer = "";
   private stderrTail = "";
   private nextId = 0;
@@ -110,9 +109,9 @@ export class MoteRpcClient {
     this.child = child;
     this.defaultTimeoutMs = options.timeoutMs ?? 0;
     this.defaults = {
-      onApproval: options.onApproval,
-      onAsk: options.onAsk,
-      onEvent: options.onEvent,
+      ...(options.onApproval !== undefined ? { onApproval: options.onApproval } : {}),
+      ...(options.onAsk !== undefined ? { onAsk: options.onAsk } : {}),
+      ...(options.onEvent !== undefined ? { onEvent: options.onEvent } : {}),
     };
     this.onStderr = options.onStderr;
 
@@ -162,7 +161,7 @@ export class MoteRpcClient {
     const binary = options.binary ?? process.env.MOTE_BIN ?? "mote";
     const args = ["rpc", ...(options.args ?? [])];
     const child = spawn(binary, args, {
-      cwd: options.cwd,
+      ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
       env: options.env ?? process.env,
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -207,10 +206,9 @@ export class MoteRpcClient {
         });
       } catch (error) {
         reject(
-          new MoteProcessError(
-            `write to mote rpc failed: ${error instanceof Error ? error.message : String(error)}`,
-            { cause: error },
-          ),
+          new MoteProcessError(`write to mote rpc failed: ${error instanceof Error ? error.message : String(error)}`, {
+            cause: error,
+          }),
         );
       }
     });
@@ -234,7 +232,11 @@ export class MoteRpcClient {
         if (event) this.dispatchEvent(event);
         return;
       }
-      if ((message.method === "approval.request" || message.method === "ask.request") && message.id !== undefined && message.id !== null) {
+      if (
+        (message.method === "approval.request" || message.method === "ask.request") &&
+        message.id !== undefined &&
+        message.id !== null
+      ) {
         void this.handleServerCallback(message);
         return;
       }
@@ -246,11 +248,7 @@ export class MoteRpcClient {
       this.pending.delete(key);
       if (message.error) {
         pending.reject(
-          new MoteRPCError(
-            message.error.code ?? -32000,
-            message.error.message ?? "rpc error",
-            message.error.data,
-          ),
+          new MoteRPCError(message.error.code ?? -32000, message.error.message ?? "rpc error", message.error.data),
         );
       } else {
         pending.resolve(message.result);
@@ -279,13 +277,13 @@ export class MoteRpcClient {
     if (message.method === "approval.request") {
       const request: ApprovalRequest = {
         approval_id: String(params.approval_id ?? ""),
-        session_id: typeof params.session_id === "string" ? params.session_id : undefined,
-        turn_id: typeof params.turn_id === "string" ? params.turn_id : undefined,
+        ...(typeof params.session_id === "string" ? { session_id: params.session_id } : {}),
+        ...(typeof params.turn_id === "string" ? { turn_id: params.turn_id } : {}),
         tool_name: String(params.tool_name ?? ""),
         risk_level: (params.risk_level ?? "exec") as RiskLevel,
         summary: String(params.summary ?? ""),
-        diff: typeof params.diff === "string" ? params.diff : undefined,
-        args: params.args && typeof params.args === "object" ? (params.args as JsonObject) : undefined,
+        ...(typeof params.diff === "string" ? { diff: params.diff } : {}),
+        ...(params.args && typeof params.args === "object" ? { args: params.args as JsonObject } : {}),
       };
       const decision = await resolveApproval(context?.onApproval ?? this.defaults.onApproval, request);
       await this.write({
@@ -302,13 +300,13 @@ export class MoteRpcClient {
     if (message.method === "ask.request") {
       const request: AskRequest = {
         ask_id: String(params.ask_id ?? ""),
-        session_id: typeof params.session_id === "string" ? params.session_id : undefined,
-        turn_id: typeof params.turn_id === "string" ? params.turn_id : undefined,
-        question: typeof params.question === "string" ? params.question : undefined,
-        options: Array.isArray(params.options) ? params.options : undefined,
+        ...(typeof params.session_id === "string" ? { session_id: params.session_id } : {}),
+        ...(typeof params.turn_id === "string" ? { turn_id: params.turn_id } : {}),
+        ...(typeof params.question === "string" ? { question: params.question } : {}),
+        ...(Array.isArray(params.options) ? { options: params.options } : {}),
         multiple: Boolean(params.multiple),
         allow_other: Boolean(params.allow_other),
-        questions: Array.isArray(params.questions) ? params.questions : undefined,
+        ...(Array.isArray(params.questions) ? { questions: params.questions } : {}),
       };
       const response = await resolveAsk(context?.onAsk ?? this.defaults.onAsk, request);
       await this.write({
@@ -439,7 +437,9 @@ export class MoteRpcClient {
   }
 
   renameSession(sessionId: string, title: string): Promise<Session> {
-    return this.call<{ session: Session }>("session.rename", { session_id: sessionId, title }).then((data) => data.session);
+    return this.call<{ session: Session }>("session.rename", { session_id: sessionId, title }).then(
+      (data) => data.session,
+    );
   }
 
   deleteSession(sessionId: string): Promise<boolean> {
@@ -534,15 +534,11 @@ export class MoteRpcClient {
   // Turns, queues, interactions, subagents
   // -------------------------------------------------------------------------
 
-  async runTurn(
-    sessionId: string,
-    prompt: string,
-    options: RpcTurnOptions = {},
-  ): Promise<PromptResponse> {
+  async runTurn(sessionId: string, prompt: string, options: RpcTurnOptions = {}): Promise<PromptResponse> {
     const context: TurnContext = {
-      onEvent: options.onEvent,
-      onApproval: options.onApproval,
-      onAsk: options.onAsk,
+      ...(options.onEvent !== undefined ? { onEvent: options.onEvent } : {}),
+      ...(options.onApproval !== undefined ? { onApproval: options.onApproval } : {}),
+      ...(options.onAsk !== undefined ? { onAsk: options.onAsk } : {}),
     };
     const key = sessionId;
     const previous = this.turnContexts.get(key);
@@ -552,8 +548,8 @@ export class MoteRpcClient {
       if (options.outputSchema !== undefined) params.output_schema = options.outputSchema;
       if (options.images !== undefined) params.images = options.images;
       return await this.call<PromptResponse>("turn.run", params, {
-        timeoutMs: options.timeoutMs,
-        signal: options.signal,
+        ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+        ...(options.signal !== undefined ? { signal: options.signal } : {}),
       });
     } finally {
       if (previous) this.turnContexts.set(key, previous);

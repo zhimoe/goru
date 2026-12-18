@@ -5,7 +5,6 @@ import http.server
 import json
 import threading
 import unittest
-from pathlib import Path
 
 from mote_sdk import MoteGatewayClient, MoteHTTPError
 
@@ -71,9 +70,7 @@ def make_handler(state: GatewayState):
                 "type": kind,
                 "payload": payload,
             }
-            self.wfile.write(
-                f"id: {seq}\nevent: {kind}\ndata: {json.dumps(event)}\n\n".encode("utf-8")
-            )
+            self.wfile.write(f"id: {seq}\nevent: {kind}\ndata: {json.dumps(event)}\n\n".encode("utf-8"))
             self.wfile.flush()
 
         def do_POST(self):
@@ -210,9 +207,7 @@ def make_handler(state: GatewayState):
             elif path == "/api/tenants/t1/workspaces":
                 self._json({"workspaces": [WORKSPACE]})
             elif path == "/api/workspaces/w1/sessions/s1/state":
-                self._json(
-                    {"busy": False, "last_seq": 3, "pending_approvals": [], "pending_asks": []}
-                )
+                self._json({"busy": False, "last_seq": 3, "pending_approvals": [], "pending_asks": []})
             elif path == "/api/workspaces/w1/sessions/s1/runs/turn-1":
                 self._json(
                     {
@@ -328,9 +323,7 @@ class TestGatewayClient(unittest.TestCase):
         self.thread.join(timeout=3)
 
     def test_auth_workspace_streaming_and_signed_files(self):
-        auth = self.client.register(
-            "ada@example.com", "correct horse battery", name="Ada", tenant_name="Acme"
-        )
+        auth = self.client.register("ada@example.com", "correct horse battery", name="Ada", tenant_name="Acme")
         self.assertEqual(auth["token"], "gw-token")
         self.assertEqual(self.client.bearer_token, "gw-token")
         self.assertEqual(self.client.me()["user"]["email"], "ada@example.com")
@@ -371,11 +364,7 @@ class TestGatewayClient(unittest.TestCase):
         self.assertTrue(any(e["type"] == "approval_required" for e in events))
         self.assertTrue(any(e["type"] == "done" for e in events))
         self.assertEqual(self.state.last_event_id, "3")
-        prompt_call = next(
-            call
-            for call in self.state.calls
-            if call[1] == "/api/workspaces/w1/sessions/s1/prompt"
-        )
+        prompt_call = next(call for call in self.state.calls if call[1] == "/api/workspaces/w1/sessions/s1/prompt")
         self.assertEqual(prompt_call[2].get("authorization"), "Bearer gw-token")
         self.assertEqual(prompt_call[2].get("idempotency-key"), "idem-1")
 
@@ -383,9 +372,7 @@ class TestGatewayClient(unittest.TestCase):
         self.assertEqual(record["id"], "f1")
         self.assertEqual(record["status"], "complete")
         self.assertEqual(record["size"], 10)
-        self.assertEqual(
-            record["sha256"], hashlib.sha256(b"cloud file").hexdigest()
-        )
+        self.assertEqual(record["sha256"], hashlib.sha256(b"cloud file").hexdigest())
         self.assertIsNone(self.state.put_auth)
 
         download = self.client.download_url("w1", "f1")

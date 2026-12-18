@@ -17,11 +17,11 @@ async function collect(stream: ReadableStream<Uint8Array>, signal?: AbortSignal)
   return out;
 }
 
-test("parses events, comments, multiline data, ids, and retries", async () => {
+void test("parses events, comments, multiline data, ids, and retries", async () => {
   const encoder = new TextEncoder();
   const payload = [
     ": heartbeat\n\n",
-    "id: 1\nevent: text_delta\ndata: {\"text\":\"hi\"}\n\n",
+    'id: 1\nevent: text_delta\ndata: {"text":"hi"}\n\n',
     "id: 2\ndata: line one\ndata: line two\nretry: 1500\n\n",
     "event: done\ndata: {}\n\n",
   ].join("");
@@ -33,9 +33,9 @@ test("parses events, comments, multiline data, ids, and retries", async () => {
   ]);
 });
 
-test("reassembles frames split across chunks and multibyte characters", async () => {
+void test("reassembles frames split across chunks and multibyte characters", async () => {
   const encoder = new TextEncoder();
-  const text = "id: 7\nevent: text_delta\ndata: {\"text\":\"你好，世界\"}\r\n\r\n";
+  const text = 'id: 7\nevent: text_delta\ndata: {"text":"你好，世界"}\r\n\r\n';
   const bytes = encoder.encode(text);
   const chunks: Uint8Array[] = [];
   // Split inside the multibyte sequence and inside the field prefix.
@@ -49,14 +49,14 @@ test("reassembles frames split across chunks and multibyte characters", async ()
   assert.deepEqual(JSON.parse(messages[0]!.data), { text: "你好，世界" });
 });
 
-test("flushes a trailing frame without a final blank line", async () => {
+void test("flushes a trailing frame without a final blank line", async () => {
   const encoder = new TextEncoder();
   const messages = await collect(streamFrom([encoder.encode("data: tail")]));
   assert.equal(messages.length, 1);
   assert.equal(messages[0]?.data, "tail");
 });
 
-test("stops when the abort signal fires", async () => {
+void test("stops when the abort signal fires", async () => {
   const controller = new AbortController();
   controller.abort(new Error("stop"));
   await assert.rejects(async () => {

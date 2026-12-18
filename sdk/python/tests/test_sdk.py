@@ -35,8 +35,13 @@ class TestMoteSubprocessSDK(unittest.TestCase):
             }
             with patch.dict(os.environ, env):
                 args = [
-                    "--workspace", home, "--provider", "deepseek",
-                    "--model", "deepseek-flash", "--no-mcp",
+                    "--workspace",
+                    home,
+                    "--provider",
+                    "deepseek",
+                    "--model",
+                    "deepseek-flash",
+                    "--no-mcp",
                 ]
                 with MoteSubprocessClient(binary=binary, extra_args=args) as rpc:
                     caps = rpc.capabilities()
@@ -53,10 +58,7 @@ class TestMoteSubprocessSDK(unittest.TestCase):
                     result = rpc.run_turn(sid, "hello", on_event=events.append)
                     self.assertEqual(result["session_id"], sid)
                     self.assertTrue(result["trace"]["stop_reason"])
-                    self.assertTrue(any(
-                        e["type"] == "text_delta" and e["payload"].get("text") == "ok"
-                        for e in events
-                    ))
+                    self.assertTrue(any(e["type"] == "text_delta" and e["payload"].get("text") == "ok" for e in events))
                     self.assertTrue(rpc.history(sid)["messages"])
                     self.assertFalse(rpc.state(sid)["busy"])
                     self.assertGreaterEqual(rpc.session_usage(sid)["turns"], 1)
@@ -94,10 +96,9 @@ class TestMoteSubprocessSDK(unittest.TestCase):
 
                     rpc.run_turn(ask_sid, "ask", on_event=ask_events.append, on_ask=ask)
                     self.assertEqual(question.get("question"), "Pick a color")
-                    self.assertTrue(any(
-                        e["type"] == "text_delta" and e["payload"].get("text") == "answered"
-                        for e in ask_events
-                    ))
+                    self.assertTrue(
+                        any(e["type"] == "text_delta" and e["payload"].get("text") == "answered" for e in ask_events)
+                    )
 
     def test_rpc_error_is_typed(self):
         binary = os.environ.get("MOTE_TEST_BIN", "mote")

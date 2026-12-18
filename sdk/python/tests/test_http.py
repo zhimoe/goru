@@ -23,12 +23,21 @@ def serve(home):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     token = secrets.token_hex(24)
-    env = dict(PATH=os.environ["PATH"], HOME=home, MOTE_DATA_DIR=home, MOTE_CONFIG_DIR=home,
-               MOTE_SERVE_TOKEN=token)
+    env = dict(PATH=os.environ["PATH"], HOME=home, MOTE_DATA_DIR=home, MOTE_CONFIG_DIR=home, MOTE_SERVE_TOKEN=token)
     env["DEEPSEEK_API_KEY"] = "local-fixture"
-    args = [os.environ.get("MOTE_TEST_BIN", "mote"), "serve", "--port", str(port),
-            "--workspace", home, "--files",
-            "--provider", "deepseek", "--model", "deepseek-flash"]
+    args = [
+        os.environ.get("MOTE_TEST_BIN", "mote"),
+        "serve",
+        "--port",
+        str(port),
+        "--workspace",
+        home,
+        "--files",
+        "--provider",
+        "deepseek",
+        "--model",
+        "deepseek-flash",
+    ]
     args.append("--no-mcp")
     client = MoteHTTPClient(f"http://127.0.0.1:{port}", token)
     with subprocess.Popen(args, env=env, stdout=subprocess.DEVNULL) as proc:
@@ -131,19 +140,46 @@ class Model(BaseHTTPRequestHandler):
             delta = {"content": "answered"}
         elif last.get("role") == "tool" and calls_search and not calls_ask:
             reason = "tool_calls"
-            delta = {"tool_calls": [{"index": 0, "id": "call_ask", "type": "function",
-                      "function": {"name": "ask_question", "arguments": json.dumps(
-                          {"question": "Pick a color", "options": ["red", "blue"]})}}]}
+            delta = {
+                "tool_calls": [
+                    {
+                        "index": 0,
+                        "id": "call_ask",
+                        "type": "function",
+                        "function": {
+                            "name": "ask_question",
+                            "arguments": json.dumps({"question": "Pick a color", "options": ["red", "blue"]}),
+                        },
+                    }
+                ]
+            }
         elif last.get("role") == "user" and content == "ask":
             reason = "tool_calls"
-            delta = {"tool_calls": [{"index": 0, "id": "call_search", "type": "function",
-                      "function": {"name": "tool_search", "arguments": json.dumps(
-                          {"query": "ask_question"})}}]}
+            delta = {
+                "tool_calls": [
+                    {
+                        "index": 0,
+                        "id": "call_search",
+                        "type": "function",
+                        "function": {"name": "tool_search", "arguments": json.dumps({"query": "ask_question"})},
+                    }
+                ]
+            }
         elif last.get("role") == "user" and content == "write":
             reason = "tool_calls"
-            delta = {"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
-                      "function": {"name": "write_file", "arguments": json.dumps(
-                          {"path": "out.txt", "content": "ok"})}}]}
+            delta = {
+                "tool_calls": [
+                    {
+                        "index": 0,
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {
+                            "name": "write_file",
+                            "arguments": json.dumps({"path": "out.txt", "content": "ok"}),
+                        },
+                    }
+                ]
+            }
         frame = {"choices": [{"delta": delta, "finish_reason": reason}]}
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -155,10 +191,14 @@ class Model(BaseHTTPRequestHandler):
 def fixture(home):
     with ThreadingHTTPServer(("127.0.0.1", 0), Model) as server:
         url = f"http://127.0.0.1:{server.server_port}"
-        Path(home, "config.json").write_text(json.dumps({
-            "profiles": {"deepseek": {"base_url": url}},
-            "permissions": {"mode": "auto", "ask": ["write_file"]},
-        }))
+        Path(home, "config.json").write_text(
+            json.dumps(
+                {
+                    "profiles": {"deepseek": {"base_url": url}},
+                    "permissions": {"mode": "auto", "ask": ["write_file"]},
+                }
+            )
+        )
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
         try:
@@ -223,9 +263,7 @@ class TestAsyncHTTP(unittest.IsolatedAsyncioTestCase):
                 async def on_event(event):
                     seen.append(event["type"])
 
-                result = await api.run(
-                    sid, "write", on_approval=lambda req: True, on_event=on_event
-                )
+                result = await api.run(sid, "write", on_approval=lambda req: True, on_event=on_event)
                 self.assertEqual(result.text, "ok")
                 self.assertIn("done", seen)
                 self.assertEqual(Path(home, "out.txt").read_text(), "ok")
@@ -321,6 +359,7 @@ class TestStreaming(unittest.TestCase):
 
     def test_stream_events_reconnect_uses_last_event_id(self):
         import http.server
+
         headers_seen = []
         connections = []
 
@@ -342,9 +381,7 @@ class TestStreaming(unittest.TestCase):
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
-                self.wfile.write(
-                    f"id: {seq}\nevent: {event['type']}\ndata: {json.dumps(event)}\n\n".encode()
-                )
+                self.wfile.write(f"id: {seq}\nevent: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
                 self.wfile.flush()
 
         with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:

@@ -8,9 +8,12 @@ from mote_sdk import MoteSubprocessClient
 class TestRPC(unittest.TestCase):
     def child(self, code):
         import subprocess
+
         original = subprocess.Popen
-        with patch("mote_sdk.client.subprocess.Popen",
-                   side_effect=lambda args, **kwargs: original([sys.executable, "-c", code], **kwargs)):
+        with patch(
+            "mote_sdk.client.subprocess.Popen",
+            side_effect=lambda args, **kwargs: original([sys.executable, "-c", code], **kwargs),
+        ):
             return MoteSubprocessClient()
 
     def test_eof_wakes_request(self):

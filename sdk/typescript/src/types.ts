@@ -635,22 +635,20 @@ export interface TurnResult {
   text: string;
   thinking: string;
   toolCalls: ToolCallRecord[];
-  stopReason?: StopReason;
-  steps?: number;
-  durationMs?: number;
-  usage?: Usage;
-  error?: string;
-  trace?: TurnTrace;
-  run?: TurnRun;
+  stopReason?: StopReason | undefined;
+  steps?: number | undefined;
+  durationMs?: number | undefined;
+  usage?: Usage | undefined;
+  error?: string | undefined;
+  trace?: TurnTrace | undefined;
+  run?: TurnRun | undefined;
 }
 
 export type ApprovalHandler = (
   request: ApprovalRequest,
 ) => ApprovalDecision | boolean | Promise<ApprovalDecision | boolean>;
 
-export type AskHandler = (
-  request: AskRequest,
-) => string | AskResponse | Promise<string | AskResponse>;
+export type AskHandler = (request: AskRequest) => string | AskResponse | Promise<string | AskResponse>;
 
 export type EventHandler = (event: MoteEvent) => void | Promise<void>;
 

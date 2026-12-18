@@ -195,7 +195,12 @@ export class MoteClient {
       external?.removeEventListener("abort", onAbort);
     };
     try {
-      const res = await this.fetchImpl(url, { method, headers, body, signal: controller.signal });
+      const res = await this.fetchImpl(url, {
+        method,
+        headers,
+        ...(body === undefined ? {} : { body }),
+        signal: controller.signal,
+      });
       return {
         res,
         url,
@@ -357,7 +362,7 @@ export class MoteClient {
 
   deleteSession(sessionId: string, options: { purgeFiles?: boolean } = {}): Promise<void> {
     return this.request("DELETE", this.sessionPath(sessionId), {
-      query: options.purgeFiles ? { purge_files: "true" } : undefined,
+      ...(options.purgeFiles ? { query: { purge_files: "true" } } : {}),
     });
   }
 
@@ -400,18 +405,13 @@ export class MoteClient {
   }
 
   async getChanges(sessionId: string, messageId?: string): Promise<FileSnapshot[]> {
-    const data = await this.request<{ changes: FileSnapshot[] }>(
-      "GET",
-      this.sessionPath(sessionId, "changes"),
-      { query: { message_id: messageId } },
-    );
+    const data = await this.request<{ changes: FileSnapshot[] }>("GET", this.sessionPath(sessionId, "changes"), {
+      query: { message_id: messageId },
+    });
     return data.changes ?? [];
   }
 
-  getDiff(
-    sessionId: string,
-    options: { messageId?: string; maxPreviewBytes?: number } = {},
-  ): Promise<SessionDiff> {
+  getDiff(sessionId: string, options: { messageId?: string; maxPreviewBytes?: number } = {}): Promise<SessionDiff> {
     return this.request("GET", this.sessionPath(sessionId, "diff"), {
       query: {
         message_id: options.messageId,
@@ -426,7 +426,10 @@ export class MoteClient {
     });
   }
 
-  exportSession(sessionId: string, format: "markdown" | "json" | (string & {}) = "markdown"): Promise<{ format: string; content: string }> {
+  exportSession(
+    sessionId: string,
+    format: "markdown" | "json" | (string & {}) = "markdown",
+  ): Promise<{ format: string; content: string }> {
     return this.request("GET", this.sessionPath(sessionId, "export"), {
       query: { format },
     });
@@ -463,7 +466,7 @@ export class MoteClient {
       },
       idempotencyKey: options.idempotencyKey ?? "",
       requestId: options.requestId ?? "",
-      signal: options.signal,
+      ...(options.signal !== undefined ? { signal: options.signal } : {}),
     });
   }
 
@@ -475,16 +478,7 @@ export class MoteClient {
   run(sessionId: string, prompt: string, options: RunOptions = {}): Promise<TurnResult> {
     const adapter: RunAdapter = {
       getState: (sid) => this.getState(sid),
-      startPrompt: (sid, text, opts: StartPromptOptions) =>
-        this.prompt(sid, text, {
-          wait: opts.wait,
-          queueMode: opts.queueMode,
-          outputSchema: opts.outputSchema,
-          images: opts.images,
-          idempotencyKey: opts.idempotencyKey,
-          requestId: opts.requestId,
-          signal: opts.signal,
-        }),
+      startPrompt: (sid, text, opts: StartPromptOptions) => this.prompt(sid, text, opts),
       streamEvents: (sid, opts) => this.streamEvents(sid, opts),
       approve: (id, decision) => this.approve(id, decision),
       answer: (id, response) => this.answer(id, response),
@@ -563,7 +557,11 @@ export class MoteClient {
     const body: ApprovalDecision =
       typeof decision === "boolean"
         ? { approved: decision }
-        : { approved: decision.approved, always_allow: decision.always_allow, reason: decision.reason };
+        : {
+            approved: decision.approved,
+            ...(decision.always_allow !== undefined ? { always_allow: decision.always_allow } : {}),
+            ...(decision.reason !== undefined ? { reason: decision.reason } : {}),
+          };
     return this.request("POST", `/api/v1/approvals/${encodeURIComponent(approvalId)}`, { json: body });
   }
 
@@ -619,17 +617,12 @@ export class MoteClient {
   }
 
   async artifacts(sessionId: string): Promise<FileUpload[]> {
-    const data = await this.request<{ artifacts: FileUpload[] }>(
-      "GET",
-      this.sessionPath(sessionId, "artifacts"),
-    );
+    const data = await this.request<{ artifacts: FileUpload[] }>("GET", this.sessionPath(sessionId, "artifacts"));
     return data.artifacts ?? [];
   }
 
   download(sessionId: string, artifactId: string): Promise<Uint8Array> {
-    return this.requestBytes(
-      this.sessionPath(sessionId, `artifacts/${encodeURIComponent(artifactId)}`),
-    );
+    return this.requestBytes(this.sessionPath(sessionId, `artifacts/${encodeURIComponent(artifactId)}`));
   }
 
   // -------------------------------------------------------------------------

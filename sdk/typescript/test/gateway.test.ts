@@ -26,12 +26,10 @@ function jsonResponse(body: unknown, status = 200, headers: Record<string, strin
 const encoder = new TextEncoder();
 
 function eventFrame(event: Record<string, unknown>): Uint8Array {
-  return encoder.encode(
-    `id: ${String(event.seq)}\nevent: ${String(event.type)}\ndata: ${JSON.stringify(event)}\n\n`,
-  );
+  return encoder.encode(`id: ${String(event.seq)}\nevent: ${String(event.type)}\ndata: ${JSON.stringify(event)}\n\n`);
 }
 
-test("gateway client: auth, workspace lifecycle, streaming run with approval proxy, and signed files", async () => {
+void test("gateway client: auth, workspace lifecycle, streaming run with approval proxy, and signed files", async () => {
   const calls: RecordedCall[] = [];
   let sseController: ReadableStreamDefaultController<Uint8Array> | undefined;
   let turnFinished = false;
@@ -54,7 +52,7 @@ test("gateway client: auth, workspace lifecycle, streaming run with approval pro
       rawBody = init.body;
       body = rawBody;
     }
-    calls.push({ method, path: url.pathname, headers, body, rawBody });
+    calls.push({ method, path: url.pathname, headers, body, ...(rawBody ? { rawBody } : {}) });
 
     switch (`${method} ${url.pathname}`) {
       case "POST /api/auth/register":
@@ -194,7 +192,9 @@ test("gateway client: auth, workspace lifecycle, streaming run with approval pro
       }
       case "GET /api/workspaces/w1/sessions/s1/messages":
         return jsonResponse({
-          messages: [{ id: "m1", session_id: "s1", role: "assistant", content: "hi", created_at: "2026-12-16T00:00:00Z" }],
+          messages: [
+            { id: "m1", session_id: "s1", role: "assistant", content: "hi", created_at: "2026-12-16T00:00:00Z" },
+          ],
           last_seq: 8,
         });
       case "GET /api/workspaces/w1/sessions/s1/traces":

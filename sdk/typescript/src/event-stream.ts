@@ -30,21 +30,14 @@ async function readErrorBody(res: Response): Promise<unknown> {
   }
 }
 
-export async function* streamEventEndpoint(
-  endpoint: EventStreamEndpoint,
-): AsyncGenerator<MoteEvent> {
+export async function* streamEventEndpoint(endpoint: EventStreamEndpoint): AsyncGenerator<MoteEvent> {
   const { fetchImpl, url, buildHeaders, options } = endpoint;
   const reconnectOpt: ReconnectOptions | undefined =
-    typeof options.reconnect === "object"
-      ? options.reconnect
-      : options.reconnect
-        ? {}
-        : undefined;
+    typeof options.reconnect === "object" ? options.reconnect : options.reconnect ? {} : undefined;
   const maxAttempts = reconnectOpt?.attempts ?? 5;
   const baseDelay = reconnectOpt?.baseDelayMs ?? 250;
   const maxDelay = reconnectOpt?.maxDelayMs ?? 5000;
-  let lastEventId =
-    options.lastEventId !== undefined ? String(options.lastEventId) : undefined;
+  let lastEventId = options.lastEventId !== undefined ? String(options.lastEventId) : undefined;
   let attempt = 0;
 
   const controller = new AbortController();
@@ -77,10 +70,10 @@ export async function* streamEventEndpoint(
           if (!res.body) throw new MoteStreamError("event stream response has no body");
           for await (const message of parseSSE(res.body, controller.signal)) {
             if (message.event === "resync_required") {
-              throw new MoteStreamError(
-                "event cursor is too old; fetch session state and resume from last_seq",
-                { code: "resync_required", resyncRequired: true },
-              );
+              throw new MoteStreamError("event cursor is too old; fetch session state and resume from last_seq", {
+                code: "resync_required",
+                resyncRequired: true,
+              });
             }
             if (!message.data) continue;
             let event: MoteEvent;
@@ -90,10 +83,10 @@ export async function* streamEventEndpoint(
               throw new MoteStreamError("invalid JSON in event stream", { cause: error });
             }
             if ((event as { type?: string }).type === "resync_required") {
-              throw new MoteStreamError(
-                "event cursor is too old; fetch session state and resume from last_seq",
-                { code: "resync_required", resyncRequired: true },
-              );
+              throw new MoteStreamError("event cursor is too old; fetch session state and resume from last_seq", {
+                code: "resync_required",
+                resyncRequired: true,
+              });
             }
             if (typeof event.seq === "number") lastEventId = String(event.seq);
             else if (message.id !== undefined) lastEventId = message.id;
@@ -123,7 +116,12 @@ export async function* streamEventEndpoint(
           : new MoteStreamError("event stream reconnect attempts exhausted");
       }
       const delay = Math.min(maxDelay, baseDelay * 2 ** (attempt - 1));
-      reconnectOpt?.onReconnect?.({ attempt, delayMs: delay, lastEventId, error: retryError });
+      reconnectOpt?.onReconnect?.({
+        attempt,
+        delayMs: delay,
+        ...(lastEventId !== undefined ? { lastEventId } : {}),
+        error: retryError,
+      });
       try {
         await abortableSleep(delay, controller.signal);
       } catch (error) {
